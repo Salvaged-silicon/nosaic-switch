@@ -594,6 +594,10 @@ static int run_daemon(const char *bdf, char **confs, int nconf)
 		} else if (nosaic_tap_start(unit, specs, ntap) < 0) {
 			fprintf(stderr, "nosd: could not bridge ports to Linux\n");
 			return 1;
+		} else {
+			/* Linkscan has been running since sdk.c's settle sleep.
+			 * Ports already up never fire the callback, so sync once. */
+			nosaic_tap_sync_carrier(unit);
 		}
 
 		/* Give the chip a router interface matching each tap, so the routes

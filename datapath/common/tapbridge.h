@@ -104,6 +104,12 @@ int  nosaic_tap_svi_xmit(int vid, const unsigned char *frame, int len);
 /* Send a frame the datapath originates (an LACPDU) out of one port. */
 int  nosaic_tap_xmit(int port, int vid, const unsigned char *frame, int len);
 
+/* Sync the Linux carrier state on every TAP to the BCM SDK's current link
+ * state. Call once after linkscan has settled (i.e. after the link-settle
+ * sleep in nosaic_sdk_ports). The linkscan callback registered by
+ * nosaic_tap_start handles all subsequent changes. */
+void nosaic_tap_sync_carrier(int unit);
+
 /* Print what the chip did with each bridged port: frames in and out, and the
  * discards and errors that separate "never sent" from "sent and rejected". */
 void nosaic_tap_stats(void);

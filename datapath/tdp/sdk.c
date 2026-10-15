@@ -940,6 +940,7 @@ int nosaic_tdp_sdk_run(int unit)
 		fprintf(stderr, "nosd-tdp: could not bridge ports to Linux\n");
 		return -1;
 	}
+	nosaic_tap_sync_carrier(unit);
 
 	/* A router interface per tap, with the tap's own MAC read back rather
 	 * than the one we think we asked for: an interface whose MAC differs
