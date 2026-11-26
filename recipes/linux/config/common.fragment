@@ -85,11 +85,13 @@ CONFIG_DEVTMPFS_MOUNT=y
 # accepts y where m was requested, but not the other way round.
 CONFIG_VETH=m
 # Built-in (not modules): minimal images have no auto-modprobe, and EVPN/VXLAN
-# creates bridge, 802.1Q, and VXLAN devices directly from apply-network.sh.
+# creates bridge, 802.1Q, VXLAN, and local dummy FDB devices directly from
+# apply-network.sh.
 CONFIG_BRIDGE=y
 CONFIG_BRIDGE_VLAN_FILTERING=y
 CONFIG_VLAN_8021Q=y
 CONFIG_VXLAN=y
+CONFIG_DUMMY=y
 
 # A management VRF: the management port in a routing table of its own.
 #

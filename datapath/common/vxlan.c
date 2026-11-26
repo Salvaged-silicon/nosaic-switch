@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <linux/if_link.h>
+#include <linux/neighbour.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
@@ -36,10 +37,21 @@
 #define MAX_VTEPS        128
 #define MAX_VNI_VTEPS    64
 #define MAX_ACCESS_PORTS 132
+#define MAX_LOCAL_MACS   2048
+#define MAX_SVI_BINDS    256
 #define VXLAN_UDP_PORT   4789
 
 #ifndef IFLA_VRF_TABLE
 #define IFLA_VRF_TABLE 1
+#endif
+#ifndef NTF_MASTER
+#define NTF_MASTER 0x04
+#endif
+#ifndef NTF_EXT_LEARNED
+#define NTF_EXT_LEARNED 0x10
+#endif
+#ifndef NUD_NOARP
+#define NUD_NOARP 0x40
 #endif
 
 struct vtep_entry {
@@ -48,6 +60,8 @@ struct vtep_entry {
 	bcm_if_t    ul_egr;       /* underlay L3 egress object */
 	bcm_if_t    tnl_intf;     /* L3 intf carrying the tunnel initiator */
 	bcm_if_t    l3_egr;       /* L3 VXLAN overlay egress (for Type-5) */
+	uint8_t     rmac[6];      /* remote VTEP Router MAC (from EVPN Type-5) */
+	int         has_rmac;
 	bcm_gport_t init_id;      /* tunnel initiator gport */
 	bcm_gport_t term_id;      /* tunnel terminator gport */
 };
@@ -73,11 +87,25 @@ struct vni_entry {
 	char             vrf[32];
 	uint32_t         table_id;  /* Linux VRF routing table ID */
 	bcm_vrf_t        vrf_id;    /* hardware bcm_vrf_t (1..255) */
+	bcm_if_t         l3_ing_if; /* hardware bcm_l3_ingress_t for VRF */
 	bcm_vpn_t        vpn;
 	bcm_multicast_t  mcast;
 	struct vni_vtep  peers[MAX_VNI_VTEPS];
 	struct access_vp access[MAX_ACCESS_PORTS];
 	unsigned long    macs_synced;
+};
+
+struct local_mac_entry {
+	int     used;
+	int     vid;
+	uint8_t mac[6];
+	int     seen;
+};
+
+struct svi_vrf_bind {
+	int        used;
+	bcm_vlan_t vid;
+	bcm_if_t   l3_ing_if;
 };
 
 static int vxlan_unit = -1;
@@ -87,6 +115,8 @@ static char vtep_ip[32];
 static uint32_t local_vtep_hbo = 0;
 static struct vni_entry vnis[MAX_VNIS];
 static struct vtep_entry vteps[MAX_VTEPS];
+static struct local_mac_entry local_macs[MAX_LOCAL_MACS];
+static struct svi_vrf_bind svi_binds[MAX_SVI_BINDS];
 
 int nosaic_vxlan_supported(void)
 {
@@ -401,6 +431,184 @@ static void request_fdb_dump(int fd)
 	(void)send(fd, &req, sizeof(req), 0);
 }
 
+/* Push or remove a locally learned hardware MAC on vxloc<vid> (a bridge slave
+ * of br<vid>) so FRR zebra/bgpd originates or withdraws an EVPN Type-2 route. */
+static void linux_fdb_sync_mac(int is_add, int vid, const uint8_t mac[6])
+{
+	struct {
+		struct nlmsghdr nlh;
+		struct ndmsg    ndm;
+		struct rtattr   rta;
+		uint8_t         mac[6];
+		uint8_t         pad[2];
+	} req;
+	char ifname[IF_NAMESIZE];
+	int fd, ifx;
+
+	snprintf(ifname, sizeof(ifname), "vxloc%d", vid);
+	ifx = (int)if_nametoindex(ifname);
+	if (ifx <= 0)
+		return;
+
+	fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+	if (fd < 0)
+		return;
+	memset(&req, 0, sizeof(req));
+	req.nlh.nlmsg_len = NLMSG_LENGTH(sizeof(req.ndm)) + RTA_LENGTH(6);
+	req.nlh.nlmsg_type = is_add ? RTM_NEWNEIGH : RTM_DELNEIGH;
+	req.nlh.nlmsg_flags = NLM_F_REQUEST | (is_add ? (NLM_F_CREATE | NLM_F_REPLACE) : 0);
+	req.ndm.ndm_family = AF_BRIDGE;
+	req.ndm.ndm_ifindex = ifx;
+	req.ndm.ndm_state = is_add ? NUD_NOARP : 0;
+	req.ndm.ndm_flags = is_add ? (NTF_MASTER | NTF_EXT_LEARNED) : NTF_MASTER;
+	req.rta.rta_type = NDA_LLADDR;
+	req.rta.rta_len = RTA_LENGTH(6);
+	memcpy(req.mac, mac, 6);
+	(void)send(fd, &req, req.nlh.nlmsg_len, 0);
+	close(fd);
+}
+
+struct l2_vni_snap {
+	int         vid;
+	bcm_vpn_t   vpn;
+	int         npeers;
+	bcm_gport_t peer_vp[MAX_VNI_VTEPS];
+};
+
+struct local_mac_walk_ctx {
+	struct l2_vni_snap snaps[MAX_VNIS];
+	int                nsnaps;
+};
+
+static int local_mac_cb(int unit, bcm_l2_addr_t *info, void *user_data)
+{
+	struct local_mac_walk_ctx *ctx = (struct local_mac_walk_ctx *)user_data;
+	int i, j, slot = -1;
+
+	(void)unit;
+	if (info == NULL)
+		return BCM_E_NONE;
+	/* Skip multicast/broadcast and static entries (EVPN remote MACs are static). */
+	if ((info->mac[0] & 1) != 0 || (info->flags & BCM_L2_STATIC) != 0)
+		return BCM_E_NONE;
+
+	for (i = 0; i < ctx->nsnaps; i++) {
+		if (info->vid != ctx->snaps[i].vpn && info->vid != (bcm_vlan_t)ctx->snaps[i].vid)
+			continue;
+		/* Ignore entries pointing at any remote VTEP network gport. */
+		for (j = 0; j < ctx->snaps[i].npeers; j++) {
+			if (info->port == ctx->snaps[i].peer_vp[j])
+				return BCM_E_NONE;
+		}
+		for (j = 0; j < MAX_LOCAL_MACS; j++) {
+			if (local_macs[j].used &&
+			    local_macs[j].vid == ctx->snaps[i].vid &&
+			    memcmp(local_macs[j].mac, info->mac, 6) == 0) {
+				local_macs[j].seen = 1;
+				return BCM_E_NONE;
+			}
+			if (!local_macs[j].used && slot < 0)
+				slot = j;
+		}
+		if (slot >= 0) {
+			local_macs[slot].used = 1;
+			local_macs[slot].vid = ctx->snaps[i].vid;
+			memcpy(local_macs[slot].mac, info->mac, 6);
+			local_macs[slot].seen = 1;
+			linux_fdb_sync_mac(1, ctx->snaps[i].vid, info->mac);
+		}
+		break;
+	}
+	return BCM_E_NONE;
+}
+
+static void sync_local_macs_to_linux(void)
+{
+	struct local_mac_walk_ctx *ctx;
+	int i, j;
+
+	ctx = calloc(1, sizeof(*ctx));
+	if (ctx == NULL)
+		return;
+
+	pthread_mutex_lock(&vxlan_lock);
+	for (i = 0; i < MAX_VNIS; i++) {
+		struct l2_vni_snap *s;
+
+		if (!vnis[i].used || vnis[i].l3)
+			continue;
+		s = &ctx->snaps[ctx->nsnaps++];
+		s->vid = vnis[i].vid;
+		s->vpn = vnis[i].vpn;
+		for (j = 0; j < MAX_VNI_VTEPS; j++) {
+			if (vnis[i].peers[j].used)
+				s->peer_vp[s->npeers++] = vnis[i].peers[j].vp_id;
+		}
+	}
+	pthread_mutex_unlock(&vxlan_lock);
+
+	if (ctx->nsnaps == 0) {
+		free(ctx);
+		return;
+	}
+
+	for (i = 0; i < MAX_LOCAL_MACS; i++)
+		local_macs[i].seen = 0;
+
+	(void)bcm_l2_traverse(vxlan_unit, local_mac_cb, ctx);
+
+	for (i = 0; i < MAX_LOCAL_MACS; i++) {
+		if (local_macs[i].used && !local_macs[i].seen) {
+			linux_fdb_sync_mac(0, local_macs[i].vid, local_macs[i].mac);
+			local_macs[i].used = 0;
+		}
+	}
+	free(ctx);
+}
+
+/* Refresh underlay next-hop egress objects for remote VTEPs when IGP routes shift. */
+static void vtep_refresh_underlay(void)
+{
+	int ti, vi, pi;
+
+	pthread_mutex_lock(&vxlan_lock);
+	for (ti = 0; ti < MAX_VTEPS; ti++) {
+		bcm_if_t new_ul = 0;
+
+		if (!vteps[ti].used)
+			continue;
+		if (resolve_underlay_egr(vteps[ti].dip, &new_ul) != 0)
+			continue;
+		if (new_ul == vteps[ti].ul_egr)
+			continue;
+		vteps[ti].ul_egr = new_ul;
+		for (vi = 0; vi < MAX_VNIS; vi++) {
+			if (!vnis[vi].used)
+				continue;
+			for (pi = 0; pi < MAX_VNI_VTEPS; pi++) {
+				bcm_vxlan_port_t vp;
+
+				if (!vnis[vi].peers[pi].used ||
+				    vnis[vi].peers[pi].dip != vteps[ti].dip)
+					continue;
+				bcm_vxlan_port_t_init(&vp);
+				vp.flags = BCM_VXLAN_PORT_NETWORK |
+					   BCM_VXLAN_PORT_EGRESS_TUNNEL |
+					   BCM_VXLAN_PORT_SERVICE_TAGGED |
+					   BCM_VXLAN_PORT_WITH_ID |
+					   BCM_VXLAN_PORT_REPLACE;
+				vp.vxlan_port_id = vnis[vi].peers[pi].vp_id;
+				vp.criteria = BCM_VXLAN_PORT_MATCH_VN_ID;
+				vp.match_tunnel_id = vteps[ti].term_id;
+				vp.egress_tunnel_id = vteps[ti].init_id;
+				vp.egress_if = new_ul;
+				(void)bcm_vxlan_port_add(vxlan_unit, vnis[vi].vpn, &vp);
+			}
+		}
+	}
+	pthread_mutex_unlock(&vxlan_lock);
+}
+
 static void *vxlan_nl_thread(void *arg)
 {
 	struct sockaddr_nl sa;
@@ -432,9 +640,11 @@ static void *vxlan_nl_thread(void *arg)
 					parse_nl_neigh(nlh);
 			}
 		} else {
+			sync_local_macs_to_linux();
 			ticks++;
 			if (ticks >= 6) { /* periodic reconcile every ~30s */
 				request_fdb_dump(fd);
+				vtep_refresh_underlay();
 				ticks = 0;
 			}
 		}
@@ -460,6 +670,8 @@ int nosaic_vxlan_start(int unit)
 		return -1;
 	}
 	(void)bcm_switch_control_set(unit, bcmSwitchL3EgressMode, 1);
+	(void)bcm_switch_control_set(unit, bcmSwitchL3IngressMode, 1);
+	(void)bcm_switch_control_set(unit, bcmSwitchL3IngressInterfaceMapSet, 1);
 	(void)bcm_switch_control_set(unit, bcmSwitchVxlanUdpDestPortSet, VXLAN_UDP_PORT);
 	(void)bcm_switch_control_set(unit, bcmSwitchVxlanTunnelMissToCpu, 1);
 	vxlan_ok = 1;
@@ -566,25 +778,46 @@ static uint32_t vrf_table_id(const char *vrf_name)
 
 /* Bind all front-panel ports currently in ve->vid as local VXLAN access ports
  * on ve->vpn and add them to ve->mcast so remote BUM traffic floods locally.
+ * Also detach any access ports that have left ve->vid.
  * Caller holds vxlan_lock. */
 static void vni_bind_access_ports_locked(int vi)
 {
 	struct vni_entry *ve = &vnis[vi];
 	bcm_pbmp_t pbmp, ubmp;
 	bcm_port_t p;
+	int i;
 
 	if (!ve->used || ve->vid <= 0)
 		return;
 	BCM_PBMP_CLEAR(pbmp);
 	BCM_PBMP_CLEAR(ubmp);
 	if (bcm_vlan_port_get(vxlan_unit, (bcm_vlan_t)ve->vid, &pbmp, &ubmp) != BCM_E_NONE)
-		return;
+		BCM_PBMP_CLEAR(pbmp);
+
+	/* Detach ports that are no longer members of ve->vid. */
+	for (i = 0; i < MAX_ACCESS_PORTS; i++) {
+		bcm_gport_t gp;
+		bcm_if_t encap = 0;
+
+		if (!ve->access[i].used)
+			continue;
+		if (BCM_PBMP_MEMBER(pbmp, ve->access[i].port))
+			continue;
+		if (ve->mcast != 0 &&
+		    bcm_port_gport_get(vxlan_unit, ve->access[i].port, &gp) == BCM_E_NONE &&
+		    bcm_multicast_vxlan_encap_get(vxlan_unit, ve->mcast, gp,
+						  ve->access[i].vp_id, &encap) == BCM_E_NONE) {
+			(void)bcm_multicast_egress_delete(vxlan_unit, ve->mcast, gp, encap);
+		}
+		(void)bcm_vxlan_port_delete(vxlan_unit, ve->vpn, ve->access[i].vp_id);
+		ve->access[i].used = 0;
+	}
 
 	BCM_PBMP_ITER(pbmp, p) {
 		bcm_gport_t gp;
 		bcm_vxlan_port_t vp;
 		bcm_if_t encap = 0;
-		int i, exists = 0, slot = -1;
+		int exists = 0, slot = -1;
 
 		if (p == 0) /* skip CPU port */
 			continue;
@@ -634,6 +867,133 @@ void nosaic_vxlan_sync_vlan(int vid)
 	pthread_mutex_unlock(&vxlan_lock);
 }
 
+/* Query Linux netlink (RTM_GETLINK) for an interface's master device name. */
+static int iface_master_name(const char *ifname, char *master_out, size_t master_len)
+{
+	struct {
+		struct nlmsghdr  nlh;
+		struct ifinfomsg ifi;
+	} req;
+	unsigned char buf[8192];
+	int fd, ifx;
+	ssize_t n;
+
+	if (ifname == NULL || ifname[0] == '\0' || master_out == NULL || master_len == 0)
+		return -1;
+	master_out[0] = '\0';
+	ifx = (int)if_nametoindex(ifname);
+	if (ifx <= 0)
+		return -1;
+
+	fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+	if (fd < 0)
+		return -1;
+	memset(&req, 0, sizeof(req));
+	req.nlh.nlmsg_len = sizeof(req);
+	req.nlh.nlmsg_type = RTM_GETLINK;
+	req.nlh.nlmsg_flags = NLM_F_REQUEST;
+	req.ifi.ifi_family = AF_UNSPEC;
+	req.ifi.ifi_index = ifx;
+	if (send(fd, &req, sizeof(req), 0) < 0) {
+		close(fd);
+		return -1;
+	}
+	n = recv(fd, buf, sizeof(buf), 0);
+	close(fd);
+	if (n <= 0)
+		return -1;
+
+	{
+		const struct nlmsghdr *nlh = (const struct nlmsghdr *)buf;
+		int rem = (int)n;
+		for (; NLMSG_OK(nlh, rem); nlh = NLMSG_NEXT(nlh, rem)) {
+			const struct ifinfomsg *ifi;
+			const struct rtattr *rta;
+			int rlen;
+
+			if (nlh->nlmsg_type != RTM_NEWLINK)
+				continue;
+			ifi = (const struct ifinfomsg *)NLMSG_DATA(nlh);
+			rta = (const struct rtattr *)((const char *)ifi + NLMSG_ALIGN(sizeof(*ifi)));
+			rlen = (int)nlh->nlmsg_len - (int)NLMSG_LENGTH(sizeof(*ifi));
+			for (; RTA_OK(rta, rlen); rta = RTA_NEXT(rta, rlen)) {
+				if (rta->rta_type == IFLA_MASTER && RTA_PAYLOAD(rta) == 4) {
+					uint32_t midx = 0;
+					char mname[IF_NAMESIZE];
+					memcpy(&midx, RTA_DATA(rta), 4);
+					if (if_indextoname(midx, mname) != NULL) {
+						snprintf(master_out, master_len, "%s", mname);
+						return 0;
+					}
+				}
+			}
+		}
+	}
+	return -1;
+}
+
+static void bind_vlan_ingress_if(bcm_vlan_t vid, bcm_if_t ing_if)
+{
+	bcm_vlan_control_vlan_t vctl;
+
+	if (ing_if == 0)
+		return;
+	bcm_vlan_control_vlan_t_init(&vctl);
+	if (bcm_vlan_control_vlan_get(vxlan_unit, vid, &vctl) == BCM_E_NONE) {
+		if (vctl.ingress_if != ing_if) {
+			vctl.ingress_if = ing_if;
+			(void)bcm_vlan_control_vlan_set(vxlan_unit, vid, vctl);
+		}
+	}
+}
+
+void nosaic_vxlan_bind_svi_vrf(const char *ifname, bcm_vlan_t vid)
+{
+	char master[IF_NAMESIZE];
+	bcm_if_t ing_if = 0;
+	int i, slot = -1;
+
+	if (!vxlan_ok || ifname == NULL || vid == 0)
+		return;
+	if (iface_master_name(ifname, master, sizeof(master)) != 0)
+		return;
+
+	pthread_mutex_lock(&vxlan_lock);
+	for (i = 0; i < MAX_VNIS; i++) {
+		if (vnis[i].used && vnis[i].l3 && vnis[i].l3_ing_if != 0 &&
+		    strcmp(vnis[i].vrf, master) == 0) {
+			ing_if = vnis[i].l3_ing_if;
+			break;
+		}
+	}
+	if (ing_if == 0) {
+		pthread_mutex_unlock(&vxlan_lock);
+		return;
+	}
+	for (i = 0; i < MAX_SVI_BINDS; i++) {
+		if (svi_binds[i].used && svi_binds[i].vid == vid) {
+			if (svi_binds[i].l3_ing_if == ing_if) {
+				pthread_mutex_unlock(&vxlan_lock);
+				return;
+			}
+			slot = i;
+			break;
+		}
+		if (!svi_binds[i].used && slot < 0)
+			slot = i;
+	}
+	bind_vlan_ingress_if(vid, ing_if);
+	if (slot >= 0) {
+		svi_binds[slot].used = 1;
+		svi_binds[slot].vid = vid;
+		svi_binds[slot].l3_ing_if = ing_if;
+	}
+	pthread_mutex_unlock(&vxlan_lock);
+	printf("vxlan: bound %s (vlan %u) to VRF %s ingress_if %d\n",
+	       ifname, (unsigned)vid, master, (int)ing_if);
+	fflush(stdout);
+}
+
 int nosaic_vxlan_vrf_for_table(uint32_t table_id, bcm_vrf_t *vrf_out)
 {
 	int i;
@@ -657,13 +1017,83 @@ int nosaic_vxlan_vrf_for_table(uint32_t table_id, bcm_vrf_t *vrf_out)
 	return -1;
 }
 
+/* Look up the remote VTEP's Router MAC (RMAC) from Linux's IPv4 neighbor cache
+ * (installed by FRR zebra on the L3 VNI bridge for EVPN Type-5 gateways). */
+static int lookup_vtep_rmac(uint32_t gw_hbo, uint8_t mac_out[6])
+{
+	struct {
+		struct nlmsghdr nlh;
+		struct ndmsg    ndm;
+	} req;
+	unsigned char buf[16384];
+	int fd, found = 0;
+	ssize_t n;
+	uint32_t want_nbo = htonl(gw_hbo);
+
+	fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+	if (fd < 0)
+		return -1;
+	memset(&req, 0, sizeof(req));
+	req.nlh.nlmsg_len = sizeof(req);
+	req.nlh.nlmsg_type = RTM_GETNEIGH;
+	req.nlh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+	req.ndm.ndm_family = AF_INET;
+	if (send(fd, &req, sizeof(req), 0) < 0) {
+		close(fd);
+		return -1;
+	}
+	while (!found && (n = recv(fd, buf, sizeof(buf), 0)) > 0) {
+		const struct nlmsghdr *nlh = (const struct nlmsghdr *)buf;
+		int rem = (int)n, done = 0;
+
+		for (; NLMSG_OK(nlh, rem); nlh = NLMSG_NEXT(nlh, rem)) {
+			const struct ndmsg *ndm;
+			const struct rtattr *rta;
+			int rlen;
+			const uint8_t *ll = NULL;
+			int ip_ok = 0;
+
+			if (nlh->nlmsg_type == NLMSG_DONE) {
+				done = 1;
+				break;
+			}
+			if (nlh->nlmsg_type != RTM_NEWNEIGH)
+				continue;
+			ndm = (const struct ndmsg *)NLMSG_DATA(nlh);
+			if (ndm->ndm_family != AF_INET)
+				continue;
+			rta = (const struct rtattr *)((const char *)ndm + NLMSG_ALIGN(sizeof(*ndm)));
+			rlen = (int)nlh->nlmsg_len - (int)NLMSG_LENGTH(sizeof(*ndm));
+			for (; RTA_OK(rta, rlen); rta = RTA_NEXT(rta, rlen)) {
+				if (rta->rta_type == NDA_DST && RTA_PAYLOAD(rta) == 4 &&
+				    memcmp(RTA_DATA(rta), &want_nbo, 4) == 0) {
+					ip_ok = 1;
+				} else if (rta->rta_type == NDA_LLADDR && RTA_PAYLOAD(rta) == 6) {
+					ll = (const uint8_t *)RTA_DATA(rta);
+				}
+			}
+			if (ip_ok && ll != NULL && (ll[0] & 1) == 0) {
+				memcpy(mac_out, ll, 6);
+				found = 1;
+				break;
+			}
+		}
+		if (done)
+			break;
+	}
+	close(fd);
+	return found ? 0 : -1;
+}
+
 int nosaic_vxlan_l3_egress(bcm_vrf_t vrf, uint32_t gw_hbo, bcm_if_t *egr_out)
 {
-	int ti;
+	int ti, have_rmac;
+	uint8_t rmac[6];
 	bcm_l3_egress_t egr;
 
 	if (!vxlan_ok || vrf <= 0 || gw_hbo == 0 || egr_out == NULL)
 		return -1;
+	have_rmac = (lookup_vtep_rmac(gw_hbo, rmac) == 0);
 	pthread_mutex_lock(&vxlan_lock);
 	ti = vtep_ensure_locked(gw_hbo);
 	if (ti < 0) {
@@ -675,9 +1105,27 @@ int nosaic_vxlan_l3_egress(bcm_vrf_t vrf, uint32_t gw_hbo, bcm_if_t *egr_out)
 		egr.intf = vteps[ti].tnl_intf;
 		egr.port = vteps[ti].init_id;
 		egr.flags = BCM_L3_VXLAN_ONLY;
+		if (have_rmac) {
+			memcpy(egr.mac_addr, rmac, 6);
+			memcpy(vteps[ti].rmac, rmac, 6);
+			vteps[ti].has_rmac = 1;
+		}
 		if (bcm_l3_egress_create(vxlan_unit, 0, &egr, &vteps[ti].l3_egr) != BCM_E_NONE) {
 			/* Fallback to underlay egress if chip does not support BCM_L3_VXLAN_ONLY. */
 			vteps[ti].l3_egr = vteps[ti].ul_egr;
+		}
+	} else if (have_rmac &&
+		   vteps[ti].l3_egr != vteps[ti].ul_egr &&
+		   (!vteps[ti].has_rmac || memcmp(vteps[ti].rmac, rmac, 6) != 0)) {
+		bcm_l3_egress_t_init(&egr);
+		egr.intf = vteps[ti].tnl_intf;
+		egr.port = vteps[ti].init_id;
+		egr.flags = BCM_L3_VXLAN_ONLY;
+		memcpy(egr.mac_addr, rmac, 6);
+		if (bcm_l3_egress_create(vxlan_unit, BCM_L3_REPLACE | BCM_L3_WITH_ID,
+					 &egr, &vteps[ti].l3_egr) == BCM_E_NONE) {
+			memcpy(vteps[ti].rmac, rmac, 6);
+			vteps[ti].has_rmac = 1;
 		}
 	}
 	*egr_out = vteps[ti].l3_egr;
@@ -755,12 +1203,22 @@ int nosaic_vxlan_add_vni(int vni, int vid, const char *vrf, int l3,
 	vnis[slot].l3 = l3 ? 1 : 0;
 	if (vrf != NULL)
 		snprintf(vnis[slot].vrf, sizeof(vnis[slot].vrf), "%s", vrf);
-	if (l3) {
-		vnis[slot].vrf_id = (bcm_vrf_t)(slot + 1);
-		vnis[slot].table_id = vrf_table_id(vrf);
-	}
 	vnis[slot].vpn = cfg.vpn;
 	vnis[slot].mcast = mcast;
+	if (l3) {
+		bcm_l3_ingress_t l3i;
+		bcm_if_t l3_ing_if = 0;
+
+		vnis[slot].vrf_id = (bcm_vrf_t)(slot + 1);
+		vnis[slot].table_id = vrf_table_id(vrf);
+		bcm_l3_ingress_t_init(&l3i);
+		l3i.vrf = vnis[slot].vrf_id;
+		if (bcm_l3_ingress_create(vxlan_unit, &l3i, &l3_ing_if) == BCM_E_NONE) {
+			vnis[slot].l3_ing_if = l3_ing_if;
+			bind_vlan_ingress_if(cfg.vpn, l3_ing_if);
+			bind_vlan_ingress_if((bcm_vlan_t)vid, l3_ing_if);
+		}
+	}
 	vni_bind_access_ports_locked(slot);
 	pthread_mutex_unlock(&vxlan_lock);
 
@@ -789,9 +1247,23 @@ int nosaic_vxlan_del_vni(int vni, char *err, size_t errlen)
 								    vnis[i].peers[j].vp_id);
 				}
 			}
+			for (j = 0; j < MAX_ACCESS_PORTS; j++) {
+				if (vnis[i].access[j].used) {
+					(void)bcm_vxlan_port_delete(vxlan_unit, vnis[i].vpn,
+								    vnis[i].access[j].vp_id);
+				}
+			}
 			(void)bcm_vxlan_vpn_destroy(vxlan_unit, vnis[i].vpn);
 			if (vnis[i].mcast != 0)
 				(void)bcm_multicast_destroy(vxlan_unit, vnis[i].mcast);
+			if (vnis[i].l3_ing_if != 0) {
+				for (j = 0; j < MAX_SVI_BINDS; j++) {
+					if (svi_binds[j].used &&
+					    svi_binds[j].l3_ing_if == vnis[i].l3_ing_if)
+						svi_binds[j].used = 0;
+				}
+				(void)bcm_l3_ingress_destroy(vxlan_unit, vnis[i].l3_ing_if);
+			}
 			vnis[i].used = 0;
 			vtep_gc_locked();
 			pthread_mutex_unlock(&vxlan_lock);

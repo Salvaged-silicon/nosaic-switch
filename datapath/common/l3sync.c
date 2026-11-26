@@ -1194,6 +1194,11 @@ static void poll_routes(void)
 	for (i = 0; i < necmp; i++)
 		ecmp[i].used = 0;
 
+	for (i = 0; i < nif; i++) {
+		if (!ifs[i].dead && ifs[i].vlan > 0)
+			nosaic_vxlan_bind_svi_vrf(ifs[i].ifname, ifs[i].vlan);
+	}
+
 	rt_walk(route_one, &ctx);
 	rt_sweep();
 

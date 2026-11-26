@@ -164,3 +164,10 @@ services:
     exec: /usr/lib/frr/isisd -A 127.0.0.1 -f /etc/frr/frr.conf
     after: [zebra]
     restart: always
+
+  # BGP (IPv4/IPv6 unicast and L2VPN EVPN). Configured in frr.conf; with no
+  # "router bgp" stanza it runs idle.
+  - name: bgpd
+    exec: /usr/lib/frr/bgpd -A 127.0.0.1 -f /etc/frr/frr.conf
+    after: [zebra]
+    restart: always

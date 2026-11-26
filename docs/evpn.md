@@ -16,7 +16,8 @@ NOSaic supports VXLAN overlays driven by FRR's BGP EVPN control plane
 | Trident+ (`tdp`, e.g. Edgecore AS5610-52X) | No (returns unsupported) | No |
 
 Kernel support (`CONFIG_BRIDGE=y`, `CONFIG_VLAN_8021Q=y`, `CONFIG_VXLAN=y`,
-`CONFIG_NET_VRF=y`) is built into `recipes/linux/config/common.fragment`.
+`CONFIG_DUMMY=y`, `CONFIG_NET_VRF=y`) is built into `recipes/linux/config/common.fragment`,
+and `bgpd` is supervised alongside `zebra` by `recipes/frr/recipe.yml`.
 
 ## CLI
 
@@ -75,17 +76,26 @@ router bgp 65001 vrf tenant-a
 
 ## How the Datapath Syncs
 
-- `datapath/common/vxlan.c` initializes `bcm_vxlan_init` (UDP 4789), creates
-  hardware VXLAN VPNs and BUM multicast groups, binds front-panel VLAN members
-  as local VXLAN access ports, and listens on `NETLINK_ROUTE` (`RTMGRP_NEIGH`,
-  `AF_BRIDGE`) with a 30s reconciliation dump:
-  - `00:00:00:00:00:00` → remote VTEP (EVPN Type-3 IMET) adds/removes the remote
-    VTEP tunnel on the VNI's BUM multicast group.
-  - Unicast MAC → remote VTEP (EVPN Type-2) installs/deletes `bcm_l2_addr_add`
-    entries pointing at the remote VXLAN network gport.
-- `datapath/common/l3sync.c` reads `RTA_TABLE`, maps L3 VNI VRF tables to
-  hardware `bcm_vrf_t` IDs, and installs Type-5 VRF routes via
-  `nosaic_vxlan_l3_egress()`.
+- `datapath/common/vxlan.c` initializes `bcm_vxlan_init` (UDP 4789) and L3
+  ingress VRF mode (`bcmSwitchL3IngressMode`), creates hardware VXLAN VPNs and
+  BUM multicast groups, binds/detaches front-panel VLAN members as local VXLAN
+  access ports, refreshes remote VTEP underlay egress on IGP shifts, and runs a
+  `NETLINK_ROUTE` (`RTMGRP_NEIGH`, `AF_BRIDGE`) thread:
+  - **Inbound EVPN FDBs**:
+    - `00:00:00:00:00:00` → remote VTEP (EVPN Type-3 IMET) adds/removes the remote
+      VTEP tunnel on the VNI's BUM multicast group.
+    - Unicast MAC → remote VTEP (EVPN Type-2) installs/deletes `bcm_l2_addr_add`
+      entries pointing at the remote VXLAN network gport.
+  - **Outbound local MACs**:
+    - Periodically walks the hardware L2 table (`bcm_l2_traverse`) and mirrors
+      locally learned front-panel MACs into `vxloc<vid>` (bridge slave of
+      `br<vid>`) via `RTM_NEWNEIGH`/`RTM_DELNEIGH` (`NTF_MASTER | NTF_EXT_LEARNED`)
+      so FRR `zebra`/`bgpd` originates and withdraws EVPN Type-2 routes.
+- `datapath/common/l3sync.c` binds VRF-enslaved SVIs to their L3 VNI's
+  `bcm_l3_ingress_t` VRF (`nosaic_vxlan_bind_svi_vrf()`), reads `RTA_TABLE`,
+  maps L3 VNI VRF tables to hardware `bcm_vrf_t` IDs, and installs Type-5 VRF
+  routes via `nosaic_vxlan_l3_egress()` (programming the remote VTEP's Router
+  MAC from the Linux neighbor cache).
 
 ## Verification
 

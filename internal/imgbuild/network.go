@@ -309,6 +309,16 @@ while read -r kind sub vni k1 v1 k2 v2; do
         fi
         ip link set dev "$vx" master "$br" 2>/dev/null || true
         ip link set dev "$vx" up 2>/dev/null || true
+        # For L2 VNIs, attach a local dummy port so nosd can mirror hardware-learned
+        # front-panel MACs into br<vid> for FRR EVPN Type-2 advertisement.
+        if [ -z "$vrf" ]; then
+            loc="vxloc$vid"
+            if ! ip link show "$loc" >/dev/null 2>&1; then
+                ip link add "$loc" type dummy 2>/dev/null || true
+            fi
+            ip link set dev "$loc" master "$br" 2>/dev/null || true
+            ip link set dev "$loc" up 2>/dev/null || true
+        fi
     fi
 done < "$CONF"
 }

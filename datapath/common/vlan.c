@@ -589,6 +589,8 @@ int nosaic_vlan_port_del(const char *name, int vid, char *err, size_t n)
 	if (vid >= 1 && vid < MAX_VID && user_vid[vid] && in_vlan(&f, vid))
 		rv = leave(&f, vid, err, n);
 	pthread_mutex_unlock(&vlan_lock);
+	if (rv == 0)
+		nosaic_vxlan_sync_vlan(vid);
 	return rv;
 }
 
@@ -646,6 +648,7 @@ int nosaic_vlan_del(int vid, char *err, size_t n)
 				vid, bcm_errmsg(rv));
 	}
 	pthread_mutex_unlock(&vlan_lock);
+	nosaic_vxlan_sync_vlan(vid);
 	printf("vlan: %d removed\n", vid);
 	fflush(stdout);
 	return 0;
