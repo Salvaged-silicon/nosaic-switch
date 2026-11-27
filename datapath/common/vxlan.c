@@ -59,9 +59,6 @@ struct vtep_entry {
 	uint32_t    dip;          /* host byte order */
 	bcm_if_t    ul_egr;       /* underlay L3 egress object */
 	bcm_if_t    tnl_intf;     /* L3 intf carrying the tunnel initiator */
-	bcm_if_t    l3_egr;       /* L3 VXLAN overlay egress (for Type-5) */
-	uint8_t     rmac[6];      /* remote VTEP Router MAC (from EVPN Type-5) */
-	int         has_rmac;
 	bcm_gport_t init_id;      /* tunnel initiator gport */
 	bcm_gport_t term_id;      /* tunnel terminator gport */
 };
@@ -70,6 +67,10 @@ struct vni_vtep {
 	int         used;
 	uint32_t    dip;
 	bcm_gport_t vp_id;        /* network VXLAN gport */
+	bcm_if_t    l3_egr;       /* per-(L3 VNI, VTEP) overlay egress */
+	int         l3_egr_owned; /* 1 if l3_egr was created by us (not ul_egr fallback) */
+	uint8_t     rmac[6];      /* remote VTEP Router MAC (EVPN Type-5) */
+	int         has_rmac;
 	int         in_bum;       /* added to vni->mcast */
 };
 
@@ -1085,50 +1086,99 @@ static int lookup_vtep_rmac(uint32_t gw_hbo, uint8_t mac_out[6])
 	return found ? 0 : -1;
 }
 
-int nosaic_vxlan_l3_egress(bcm_vrf_t vrf, uint32_t gw_hbo, bcm_if_t *egr_out)
+/* Resolve the target L3 VNI index for an EVPN Type-5 route.
+ * Prefer matching the outgoing bridge/vxlan device (br<vid> / vxlan<vni>) so
+ * cross-VRF Route-Target leaked routes encapsulate with the destination VRF's
+ * L3 VNI; fall back to the route's own VRF L3 VNI. Caller holds vxlan_lock. */
+static int find_l3_vni_locked(bcm_vrf_t vrf, const char *oif_name)
 {
-	int ti, have_rmac;
+	int i;
+
+	if (oif_name != NULL) {
+		if (strncmp(oif_name, "br", 2) == 0) {
+			int vid = atoi(oif_name + 2);
+			if (vid > 0) {
+				for (i = 0; i < MAX_VNIS; i++) {
+					if (vnis[i].used && vnis[i].l3 && vnis[i].vid == vid)
+						return i;
+				}
+			}
+		} else if (strncmp(oif_name, "vxlan", 5) == 0) {
+			int vni = atoi(oif_name + 5);
+			if (vni > 0) {
+				for (i = 0; i < MAX_VNIS; i++) {
+					if (vnis[i].used && vnis[i].l3 && vnis[i].vni == vni)
+						return i;
+				}
+			}
+		}
+	}
+	for (i = 0; i < MAX_VNIS; i++) {
+		if (vnis[i].used && vnis[i].l3 && vnis[i].vrf_id == vrf)
+			return i;
+	}
+	return -1;
+}
+
+int nosaic_vxlan_l3_egress(bcm_vrf_t vrf, const char *oif_name,
+			   uint32_t gw_hbo, bcm_if_t *egr_out)
+{
+	int vi, ti, have_rmac;
 	uint8_t rmac[6];
+	struct vni_vtep *peer;
 	bcm_l3_egress_t egr;
 
 	if (!vxlan_ok || vrf <= 0 || gw_hbo == 0 || egr_out == NULL)
 		return -1;
 	have_rmac = (lookup_vtep_rmac(gw_hbo, rmac) == 0);
 	pthread_mutex_lock(&vxlan_lock);
+	vi = find_l3_vni_locked(vrf, oif_name);
+	if (vi < 0) {
+		pthread_mutex_unlock(&vxlan_lock);
+		return -1;
+	}
 	ti = vtep_ensure_locked(gw_hbo);
 	if (ti < 0) {
 		pthread_mutex_unlock(&vxlan_lock);
 		return -1;
 	}
-	if (vteps[ti].l3_egr == 0) {
+	peer = vni_peer_ensure_locked(vi, gw_hbo);
+	if (peer == NULL) {
+		pthread_mutex_unlock(&vxlan_lock);
+		return -1;
+	}
+	if (peer->l3_egr == 0) {
 		bcm_l3_egress_t_init(&egr);
 		egr.intf = vteps[ti].tnl_intf;
-		egr.port = vteps[ti].init_id;
+		egr.port = peer->vp_id;
 		egr.flags = BCM_L3_VXLAN_ONLY;
 		if (have_rmac) {
 			memcpy(egr.mac_addr, rmac, 6);
-			memcpy(vteps[ti].rmac, rmac, 6);
-			vteps[ti].has_rmac = 1;
+			memcpy(peer->rmac, rmac, 6);
+			peer->has_rmac = 1;
 		}
-		if (bcm_l3_egress_create(vxlan_unit, 0, &egr, &vteps[ti].l3_egr) != BCM_E_NONE) {
+		if (bcm_l3_egress_create(vxlan_unit, 0, &egr, &peer->l3_egr) == BCM_E_NONE) {
+			peer->l3_egr_owned = 1;
+		} else {
 			/* Fallback to underlay egress if chip does not support BCM_L3_VXLAN_ONLY. */
-			vteps[ti].l3_egr = vteps[ti].ul_egr;
+			peer->l3_egr = vteps[ti].ul_egr;
+			peer->l3_egr_owned = 0;
 		}
 	} else if (have_rmac &&
-		   vteps[ti].l3_egr != vteps[ti].ul_egr &&
-		   (!vteps[ti].has_rmac || memcmp(vteps[ti].rmac, rmac, 6) != 0)) {
+		   peer->l3_egr_owned &&
+		   (!peer->has_rmac || memcmp(peer->rmac, rmac, 6) != 0)) {
 		bcm_l3_egress_t_init(&egr);
 		egr.intf = vteps[ti].tnl_intf;
-		egr.port = vteps[ti].init_id;
+		egr.port = peer->vp_id;
 		egr.flags = BCM_L3_VXLAN_ONLY;
 		memcpy(egr.mac_addr, rmac, 6);
 		if (bcm_l3_egress_create(vxlan_unit, BCM_L3_REPLACE | BCM_L3_WITH_ID,
-					 &egr, &vteps[ti].l3_egr) == BCM_E_NONE) {
-			memcpy(vteps[ti].rmac, rmac, 6);
-			vteps[ti].has_rmac = 1;
+					 &egr, &peer->l3_egr) == BCM_E_NONE) {
+			memcpy(peer->rmac, rmac, 6);
+			peer->has_rmac = 1;
 		}
 	}
-	*egr_out = vteps[ti].l3_egr;
+	*egr_out = peer->l3_egr;
 	pthread_mutex_unlock(&vxlan_lock);
 	return 0;
 }
@@ -1243,6 +1293,9 @@ int nosaic_vxlan_del_vni(int vni, char *err, size_t errlen)
 		if (vnis[i].used && vnis[i].vni == vni) {
 			for (j = 0; j < MAX_VNI_VTEPS; j++) {
 				if (vnis[i].peers[j].used) {
+					if (vnis[i].peers[j].l3_egr_owned && vnis[i].peers[j].l3_egr != 0)
+						(void)bcm_l3_egress_destroy(vxlan_unit,
+									    vnis[i].peers[j].l3_egr);
 					(void)bcm_vxlan_port_delete(vxlan_unit, vnis[i].vpn,
 								    vnis[i].peers[j].vp_id);
 				}

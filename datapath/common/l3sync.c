@@ -1109,7 +1109,7 @@ static void route_one(bcm_vrf_t vrf, uint32_t dst, int plen,
 		ifp = if_by_name(name);
 		if (ifp == NULL) {
 			if (vrf != BCM_L3_VRF_DEFAULT &&
-			    nosaic_vxlan_l3_egress(vrf, ntohl(p->gw[i]), &eg) == 0) {
+			    nosaic_vxlan_l3_egress(vrf, name, ntohl(p->gw[i]), &eg) == 0) {
 				member[n++] = eg;
 				continue;
 			}

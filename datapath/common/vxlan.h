@@ -24,7 +24,8 @@ int  nosaic_vxlan_del_vni(int vni, char *err, size_t errlen);
 void nosaic_vxlan_sync_vlan(int vid);
 void nosaic_vxlan_bind_svi_vrf(const char *ifname, bcm_vlan_t vid);
 int  nosaic_vxlan_vrf_for_table(uint32_t table_id, bcm_vrf_t *vrf_out);
-int  nosaic_vxlan_l3_egress(bcm_vrf_t vrf, uint32_t gw_hbo, bcm_if_t *egr_out);
+int  nosaic_vxlan_l3_egress(bcm_vrf_t vrf, const char *oif_name,
+			    uint32_t gw_hbo, bcm_if_t *egr_out);
 void nosaic_vxlan_query(FILE *out);
 
 #endif
