@@ -2315,6 +2315,210 @@ static int start_forwarding(struct fm6000 *d)
 
 			(void)fm_wait_link_active(2000);
 			kmsg("nosd-fm6000: install284: link active after esched [install284]");
+
+			/*
+			 * install286: when cold-boot ring_init fails (rv_ri284 < 0),
+			 * recover via SCD reset pulse.  After SOFT_RESET_PCIE (install246),
+			 * PLL_CTRL_0=0 but SPICO ROM never re-ran — without SPICO ROM
+			 * initialization the PLL hardware cannot lock regardless of
+			 * PLL_CTRL_0 value → fm_boot_freelists inside ring_init times out
+			 * → rv=-5 on all 5 tries.  Driving RESET_N via SCD forces SPICO
+			 * ROM to re-run, PLL hardware initialises, ring_init succeeds rv=0
+			 * circ=1 (pll=0x0000000f in 1 poll, same as install283).
+			 *
+			 * Sequence mirrors install270 (RESET reprogram path) exactly.
+			 * [install286, 2026-11-27]
+			 */
+			if (rv_ri284 < 0) {
+				kmsg("nosd-fm6000: install286: ring stuck on cold boot — SCD reset pulse [install286]");
+
+				/* Detach BAR0 before SCD pulse (FM6000 endpoint resets during RESET_N). */
+				fm_detach_pcie(d);
+				kmsg("nosd-fm6000: install286: BAR0 detached [install286]");
+
+				/* Drive RESET_N via SCD → SPICO ROM re-runs. */
+				{
+					int rv_pulse286 = fm_scd_reset_pulse(d);
+					char b286p[128];
+					snprintf(b286p, sizeof b286p,
+						"nosd-fm6000: install286: SCD reset pulse rv=%d [install286]",
+						rv_pulse286);
+					kmsg(b286p);
+				}
+
+				nap_ms(500);
+				fm_clear_offbus(d);
+
+				/* alive_wait: up to 10 × 1s (mirrors install273). */
+				{
+					int aw286, alive286 = 0;
+					char b286a[128];
+					for (aw286 = 0; aw286 < 10; aw286++) {
+						fm_clear_offbus(d);
+						alive286 = fm_alive(d);
+						if (alive286)
+							break;
+						nap_ms(1000);
+					}
+					snprintf(b286a, sizeof b286a,
+						"nosd-fm6000: install286: alive_wait aw=%d alive=%d [install286]",
+						aw286, alive286);
+					kmsg(b286a);
+				}
+
+				{
+					int rv286_lnk1 = fm_wait_link_active(10000);
+					char b286b[128];
+					snprintf(b286b, sizeof b286b,
+						"nosd-fm6000: install286: post-pulse DLLLA rv=%d [install286]",
+						rv286_lnk1);
+					kmsg(b286b);
+				}
+
+				/* Rescan1 + BAR0 remap (endpoint reset cleared BAR0). */
+				{
+					int rfd286 = open("/sys/class/pci_bus/0000:02/rescan", O_WRONLY);
+					if (rfd286 >= 0) {
+						(void)write(rfd286, "1\n", 2);
+						close(rfd286);
+						kmsg("nosd-fm6000: install286: rescan1 done [install286]");
+					} else {
+						kmsg("nosd-fm6000: install286: WARNING rescan1 failed [install286]");
+					}
+					nap_ms(300);
+					if (fm_attach_pcie(d) == FM_OK)
+						kmsg("nosd-fm6000: install286: BAR0 remapped [install286]");
+					else
+						kmsg("nosd-fm6000: install286: WARNING BAR0 remap failed [install286]");
+				}
+
+				/* Link-disable pulse to restore PD credits (install270c pattern). */
+				(void)fm_upstream_link_disable(1);
+				usleep(150000);
+				(void)fm_upstream_link_disable(0);
+				{
+					int rv286_lnk2 = fm_wait_link_active(10000);
+					char b286c[128];
+					snprintf(b286c, sizeof b286c,
+						"nosd-fm6000: install286: post-linktoggle DLLLA rv=%d [install286]",
+						rv286_lnk2);
+					kmsg(b286c);
+				}
+
+				/* Rescan2 + BAR0 remap2 + PCI_DMA_CFG=0x35 (mirrors install270c). */
+				{
+					int rfd286b = open("/sys/class/pci_bus/0000:02/rescan", O_WRONLY);
+					if (rfd286b >= 0) {
+						(void)write(rfd286b, "1\n", 2);
+						close(rfd286b);
+						kmsg("nosd-fm6000: install286: rescan2 done [install286]");
+					} else {
+						kmsg("nosd-fm6000: install286: WARNING rescan2 failed [install286]");
+					}
+					nap_ms(300);
+					fm_detach_pcie(d);
+					if (fm_attach_pcie(d) == FM_OK)
+						kmsg("nosd-fm6000: install286: BAR0 remapped2 [install286]");
+					else
+						kmsg("nosd-fm6000: install286: WARNING BAR0 remap2 failed [install286]");
+					(void)fm_wr(d, FM6000_PCI_DMA_CFG, 0x35u);
+					kmsg("nosd-fm6000: install286: PCI_DMA_CFG=0x35 [install286]");
+				}
+
+				fm_clear_offbus(d);
+
+				/* JSS-hold + PLL wait + ring_init (mirrors install283). */
+				{
+					char spll286[128];
+					(void)fm_wr(d, FM6000_SOFT_RESET, FM6000_SOFT_RESET_JSS);
+					kmsg("nosd-fm6000: install286: JSS held in SOFT_RESET [install286]");
+
+					(void)fm_wr(d, FM6000_PLL_CTRL_0, FM6000_PLL_CTRL_0_GOLDEN);
+					(void)fm_wr(d, FM6000_PLL_CTRL_1, FM6000_PLL_CTRL_1_GOLDEN);
+					(void)fm_wr(d, FM6000_DLL_CTRL,   FM6000_DLL_CTRL_ENABLE);
+
+					{
+						uint32_t pll286 = 0;
+						unsigned w286;
+						for (w286 = 0;
+						     w286 < FM6000_PLL_LOCK_MAX_MS;
+						     w286++) {
+							if (fm_rd_hazardous(d,
+							    FM6000_PLL_STATUS,
+							    &pll286) == FM_OK &&
+							    (pll286 & FM6000_PLL_STATUS_LOCKED_ALL) ==
+							    FM6000_PLL_STATUS_LOCKED_ALL)
+								break;
+							usleep(1000);
+						}
+						snprintf(spll286, sizeof spll286,
+							"nosd-fm6000: install286: pre-ring PLL waited=%u pll=0x%08x [install286]",
+							w286, pll286);
+						kmsg(spll286);
+					}
+
+					(void)fm_wr(d, FM6000_SOFT_RESET, 0);
+					kmsg("nosd-fm6000: install286: JSS released [install286]");
+				}
+
+				{
+					struct fm_ssched_report srep286 = {0};
+					int circ286 = 0;
+					char sri286[128];
+					int rv_ri286 = FM_EOFFBUS;
+
+					for (int ring_try286 = 0;
+					     ring_try286 < 5 &&
+					     rv_ri286 < 0 && rv_ri286 != FM_ERR;
+					     ring_try286++) {
+						fm_clear_offbus(d);
+						memset(&srep286, 0, sizeof srep286);
+						circ286 = 0;
+						rv_ri286 = fm_ssched_ring_init(d,
+							FM_SSCHED_NEXT_CHAIN |
+							FM_SSCHED_NO_SWEEPER |
+							FM_SSCHED_NEXT_SKIP_PLL,
+							&circ286, &srep286);
+						snprintf(sri286, sizeof sri286,
+							"nosd-fm6000: install286: ring_init try=%d rv=%d circ=%d lf=0x%08x [install286]",
+							ring_try286, rv_ri286, circ286,
+							srep286.last_fatal);
+						kmsg(sri286);
+						if (rv_ri286 < 0)
+							nap_ms(2000);
+					}
+				}
+
+				/* esched_set_cfg2 all ports: ring circulating, no EPL lanes active. */
+				{
+					int rv_cfg2_286 = fm_esched_set_cfg2(d, 0);
+					char b286e[128];
+					snprintf(b286e, sizeof b286e,
+						"nosd-fm6000: install286: esched_set_cfg2(all) rv=%d [install286]",
+						rv_cfg2_286);
+					kmsg(b286e);
+				}
+
+				/* Chip SRAM wiped by SCD-pulse watchdog resets: re-init pipeline + L2F. */
+				{
+					int rv_fill4k_286 = fm_mem_fill(d, 0x180000u, 16384u, 0u);
+					int rv_fill256_286 = fm_mem_fill(d, 0x1a0000u, 4096u, 0u);
+					int rv_l2f286;
+					char b286f[128];
+					snprintf(b286f, sizeof b286f,
+						"nosd-fm6000: install286: L2F pre-fill rv4k=%d rv256=%d [install286]",
+						rv_fill4k_286, rv_fill256_286);
+					kmsg(b286f);
+					rv_l2f286 = fm_l2f_init(d);
+					snprintf(b286f, sizeof b286f,
+						"nosd-fm6000: install286: l2f_init rv=%d [install286]",
+						rv_l2f286);
+					kmsg(b286f);
+				}
+
+				pipeline_init(d);
+				kmsg("nosd-fm6000: install286: pipeline_init done [install286]");
+			}
 		}
 	}
 
