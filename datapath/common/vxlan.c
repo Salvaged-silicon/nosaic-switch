@@ -191,11 +191,13 @@ static void vtep_gc_locked(void)
  * Caller holds vxlan_lock. Returns index into vteps[] or -1. */
 static int vtep_ensure_locked(uint32_t dip_hbo)
 {
+	static int err_logged = 0;
 	int i, slot = -1, rv;
 	bcm_if_t ul_egr = 0;
 	bcm_l3_intf_t intf;
 	bcm_tunnel_initiator_t tinit;
 	bcm_tunnel_terminator_t tterm;
+	bcm_port_config_t pcfg;
 	struct in_addr ia;
 
 	if (local_vtep_hbo == 0 || dip_hbo == 0 || dip_hbo == local_vtep_hbo)
@@ -210,16 +212,29 @@ static int vtep_ensure_locked(uint32_t dip_hbo)
 	if (slot < 0)
 		return -1;
 
-	if (resolve_underlay_egr(dip_hbo, &ul_egr) != 0)
+	ia.s_addr = htonl(dip_hbo);
+	if (resolve_underlay_egr(dip_hbo, &ul_egr) != 0) {
+		if (err_logged < 8) {
+			err_logged++;
+			fprintf(stderr, "vxlan: no hardware underlay route to VTEP %s yet\n",
+				inet_ntoa(ia));
+			fflush(stderr);
+		}
 		return -1;
+	}
 
 	bcm_l3_intf_t_init(&intf);
-	intf.l3a_vid = 4094;
+	intf.l3a_vid = 1;
 	intf.l3a_mac_addr[0] = 0x02;
+	intf.l3a_mac_addr[1] = 0xfe;
 	intf.l3a_mac_addr[5] = (uint8)(slot + 1);
 	rv = bcm_l3_intf_create(vxlan_unit, &intf);
-	if (rv != BCM_E_NONE)
+	if (rv != BCM_E_NONE) {
+		fprintf(stderr, "vxlan: bcm_l3_intf_create(%s): %s\n",
+			inet_ntoa(ia), bcm_errmsg(rv));
+		fflush(stderr);
 		return -1;
+	}
 
 	bcm_tunnel_initiator_t_init(&tinit);
 	tinit.type = bcmTunnelTypeVxlan;
@@ -231,6 +246,9 @@ static int vtep_ensure_locked(uint32_t dip_hbo)
 	tinit.flags = BCM_TUNNEL_INIT_USE_INNER_DF;
 	rv = bcm_tunnel_initiator_set(vxlan_unit, &intf, &tinit);
 	if (rv != BCM_E_NONE) {
+		fprintf(stderr, "vxlan: bcm_tunnel_initiator_set(%s): %s\n",
+			inet_ntoa(ia), bcm_errmsg(rv));
+		fflush(stderr);
 		(void)bcm_l3_intf_delete(vxlan_unit, &intf);
 		return -1;
 	}
@@ -242,8 +260,13 @@ static int vtep_ensure_locked(uint32_t dip_hbo)
 	tterm.dip = local_vtep_hbo;
 	tterm.dip_mask = 0xffffffffU;
 	tterm.udp_dst_port = VXLAN_UDP_PORT;
+	if (bcm_port_config_get(vxlan_unit, &pcfg) == BCM_E_NONE)
+		BCM_PBMP_ASSIGN(tterm.pbmp, pcfg.e);
 	rv = bcm_tunnel_terminator_add(vxlan_unit, &tterm);
 	if (rv != BCM_E_NONE && rv != BCM_E_EXISTS) {
+		fprintf(stderr, "vxlan: bcm_tunnel_terminator_add(%s): %s\n",
+			inet_ntoa(ia), bcm_errmsg(rv));
+		fflush(stderr);
 		(void)bcm_tunnel_initiator_clear(vxlan_unit, &intf);
 		(void)bcm_l3_intf_delete(vxlan_unit, &intf);
 		return -1;
@@ -257,7 +280,6 @@ static int vtep_ensure_locked(uint32_t dip_hbo)
 	vteps[slot].init_id = tinit.tunnel_id;
 	vteps[slot].term_id = tterm.tunnel_id;
 
-	ia.s_addr = htonl(dip_hbo);
 	printf("vxlan: created VTEP tunnel to %s (egr 0x%x)\n", inet_ntoa(ia), (unsigned)ul_egr);
 	fflush(stdout);
 	return slot;
@@ -285,16 +307,21 @@ static struct vni_vtep *vni_peer_ensure_locked(int vi, uint32_t dip_hbo)
 		return NULL;
 
 	bcm_vxlan_port_t_init(&vp);
-	vp.flags = BCM_VXLAN_PORT_NETWORK | BCM_VXLAN_PORT_EGRESS_TUNNEL |
-		   BCM_VXLAN_PORT_SERVICE_TAGGED;
+	vp.flags = BCM_VXLAN_PORT_NETWORK | BCM_VXLAN_PORT_EGRESS_TUNNEL;
 	vp.criteria = BCM_VXLAN_PORT_MATCH_VN_ID;
 	vp.match_tunnel_id = vteps[ti].term_id;
 	vp.egress_tunnel_id = vteps[ti].init_id;
 	vp.egress_if = vteps[ti].ul_egr;
 
 	rv = bcm_vxlan_port_add(vxlan_unit, ve->vpn, &vp);
-	if (rv != BCM_E_NONE)
+	if (rv != BCM_E_NONE) {
+		struct in_addr ia;
+		ia.s_addr = htonl(dip_hbo);
+		fprintf(stderr, "vxlan: bcm_vxlan_port_add(vni %d, peer %s): %s\n",
+			ve->vni, inet_ntoa(ia), bcm_errmsg(rv));
+		fflush(stderr);
 		return NULL;
+	}
 
 	ve->peers[slot].used = 1;
 	ve->peers[slot].dip = dip_hbo;
@@ -697,6 +724,10 @@ int nosaic_vxlan_set_vtep(const char *ip, char *err, size_t errlen)
 		return -1;
 	}
 	pthread_mutex_lock(&vxlan_lock);
+	if (local_vtep_hbo == ntohl(a.s_addr)) {
+		pthread_mutex_unlock(&vxlan_lock);
+		return 0;
+	}
 	snprintf(vtep_ip, sizeof(vtep_ip), "%s", ip);
 	local_vtep_hbo = ntohl(a.s_addr);
 	pthread_mutex_unlock(&vxlan_lock);
