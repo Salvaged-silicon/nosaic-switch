@@ -835,12 +835,14 @@ static void vni_bind_access_ports_locked(int vi)
 		if (bcm_port_gport_get(vxlan_unit, p, &gp) != BCM_E_NONE)
 			continue;
 		bcm_vxlan_port_t_init(&vp);
-		vp.flags = BCM_VXLAN_PORT_SERVICE_TAGGED;
+		if (!BCM_PBMP_MEMBER(ubmp, p)) {
+			vp.flags = BCM_VXLAN_PORT_SERVICE_TAGGED;
+			vp.egress_service_tpid = 0x8100;
+			vp.egress_service_vlan = (bcm_vlan_t)ve->vid;
+		}
 		vp.criteria = BCM_VXLAN_PORT_MATCH_PORT_VLAN;
 		vp.match_port = gp;
 		vp.match_vlan = (bcm_vlan_t)ve->vid;
-		vp.egress_service_tpid = 0x8100;
-		vp.egress_service_vlan = (bcm_vlan_t)ve->vid;
 		if (bcm_vxlan_port_add(vxlan_unit, ve->vpn, &vp) != BCM_E_NONE)
 			continue;
 		ve->access[slot].used = 1;
@@ -1183,11 +1185,118 @@ int nosaic_vxlan_l3_egress(bcm_vrf_t vrf, const char *oif_name,
 	return 0;
 }
 
+/* Helper to append a netlink rtattr into a message buffer. */
+static struct rtattr *nl_add_attr(struct nlmsghdr *nlh, size_t maxlen,
+				  unsigned short type, const void *data, size_t dlen)
+{
+	size_t len = RTA_LENGTH(dlen);
+	struct rtattr *rta;
+
+	if (NLMSG_ALIGN(nlh->nlmsg_len) + RTA_ALIGN(len) > maxlen)
+		return NULL;
+	rta = (struct rtattr *)((char *)nlh + NLMSG_ALIGN(nlh->nlmsg_len));
+	rta->rta_type = type;
+	rta->rta_len = (unsigned short)len;
+	if (dlen > 0 && data != NULL)
+		memcpy(RTA_DATA(rta), data, dlen);
+	nlh->nlmsg_len = (uint32_t)(NLMSG_ALIGN(nlh->nlmsg_len) + RTA_ALIGN(len));
+	return rta;
+}
+
+/* Create Linux vxlan<vni> netdev via netlink (RTM_NEWLINK) with proper VNI,
+ * UDP dstport 4789, local VTEP IP, and nolearning. BusyBox `ip link add type
+ * vxlan` ignores those parameters and creates a VNI-0 device, so nosd creates
+ * the kernel VXLAN device directly. */
+static void linux_vxlan_ensure(int vni, int vid, uint32_t local_ip_hbo)
+{
+	unsigned char buf[1024];
+	struct nlmsghdr *nlh = (struct nlmsghdr *)buf;
+	struct ifinfomsg *ifi;
+	struct rtattr *linkinfo, *infodata;
+	char vxname[IF_NAMESIZE], brname[IF_NAMESIZE];
+	uint32_t vni_u32 = (uint32_t)vni;
+	uint32_t local_nbo = htonl(local_ip_hbo);
+	uint16_t port_nbo = htons(VXLAN_UDP_PORT);
+	uint8_t learning = 0;
+	uint32_t br_idx;
+	int fd;
+
+	if (vni <= 0 || local_ip_hbo == 0)
+		return;
+	snprintf(vxname, sizeof(vxname), "vxlan%d", vni);
+	if (if_nametoindex(vxname) > 0)
+		return;
+
+	memset(buf, 0, sizeof(buf));
+	nlh->nlmsg_len = NLMSG_LENGTH(sizeof(*ifi));
+	nlh->nlmsg_type = RTM_NEWLINK;
+	nlh->nlmsg_flags = NLM_F_REQUEST | NLM_F_CREATE | NLM_F_EXCL | NLM_F_ACK;
+	ifi = (struct ifinfomsg *)NLMSG_DATA(nlh);
+	ifi->ifi_family = AF_UNSPEC;
+	ifi->ifi_flags = IFF_UP;
+	ifi->ifi_change = IFF_UP;
+
+	nl_add_attr(nlh, sizeof(buf), IFLA_IFNAME, vxname, strlen(vxname) + 1);
+	snprintf(brname, sizeof(brname), "br%d", vid);
+	br_idx = if_nametoindex(brname);
+	if (br_idx > 0)
+		nl_add_attr(nlh, sizeof(buf), IFLA_MASTER, &br_idx, sizeof(br_idx));
+
+	linkinfo = nl_add_attr(nlh, sizeof(buf), IFLA_LINKINFO, NULL, 0);
+	if (linkinfo == NULL)
+		return;
+	nl_add_attr(nlh, sizeof(buf), IFLA_INFO_KIND, "vxlan", 6);
+	infodata = nl_add_attr(nlh, sizeof(buf), IFLA_INFO_DATA, NULL, 0);
+	if (infodata == NULL)
+		return;
+	nl_add_attr(nlh, sizeof(buf), IFLA_VXLAN_ID, &vni_u32, sizeof(vni_u32));
+	nl_add_attr(nlh, sizeof(buf), IFLA_VXLAN_LOCAL, &local_nbo, sizeof(local_nbo));
+	nl_add_attr(nlh, sizeof(buf), IFLA_VXLAN_LEARNING, &learning, sizeof(learning));
+	nl_add_attr(nlh, sizeof(buf), IFLA_VXLAN_PORT, &port_nbo, sizeof(port_nbo));
+	infodata->rta_len = (unsigned short)((char *)nlh + nlh->nlmsg_len - (char *)infodata);
+	linkinfo->rta_len = (unsigned short)((char *)nlh + nlh->nlmsg_len - (char *)linkinfo);
+
+	fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+	if (fd < 0)
+		return;
+	if (send(fd, buf, nlh->nlmsg_len, 0) > 0)
+		(void)recv(fd, buf, sizeof(buf), 0);
+	close(fd);
+}
+
+static void linux_vxlan_delete(int vni)
+{
+	struct {
+		struct nlmsghdr  nlh;
+		struct ifinfomsg ifi;
+	} req;
+	char vxname[IF_NAMESIZE];
+	unsigned int idx;
+	int fd;
+
+	snprintf(vxname, sizeof(vxname), "vxlan%d", vni);
+	idx = if_nametoindex(vxname);
+	if (idx == 0)
+		return;
+	fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+	if (fd < 0)
+		return;
+	memset(&req, 0, sizeof(req));
+	req.nlh.nlmsg_len = sizeof(req);
+	req.nlh.nlmsg_type = RTM_DELLINK;
+	req.nlh.nlmsg_flags = NLM_F_REQUEST;
+	req.ifi.ifi_family = AF_UNSPEC;
+	req.ifi.ifi_index = (int)idx;
+	(void)send(fd, &req, sizeof(req), 0);
+	close(fd);
+}
+
 int nosaic_vxlan_add_vni(int vni, int vid, const char *vrf, int l3,
 			 char *err, size_t errlen)
 {
 	bcm_vxlan_vpn_config_t cfg;
 	bcm_multicast_t mcast = 0;
+	uint32_t vtep_hbo;
 	int i, slot = -1, rv;
 
 	if (!vxlan_ok) {
@@ -1204,11 +1313,13 @@ int nosaic_vxlan_add_vni(int vni, int vid, const char *vrf, int l3,
 	}
 
 	pthread_mutex_lock(&vxlan_lock);
+	vtep_hbo = local_vtep_hbo;
 	for (i = 0; i < MAX_VNIS; i++) {
 		if (vnis[i].used && vnis[i].vni == vni) {
 			if (vnis[i].vid == vid && vnis[i].l3 == (l3 ? 1 : 0) &&
 			    strcmp(vnis[i].vrf, vrf ? vrf : "") == 0) {
 				pthread_mutex_unlock(&vxlan_lock);
+				linux_vxlan_ensure(vni, vid, vtep_hbo);
 				return 0;
 			}
 			pthread_mutex_unlock(&vxlan_lock);
@@ -1272,6 +1383,8 @@ int nosaic_vxlan_add_vni(int vni, int vid, const char *vrf, int l3,
 	vni_bind_access_ports_locked(slot);
 	pthread_mutex_unlock(&vxlan_lock);
 
+	linux_vxlan_ensure(vni, vid, vtep_hbo);
+
 	printf("vxlan: added %s VNI %d (vlan %d%s%s, vpn 0x%x)\n",
 	       l3 ? "L3" : "L2", vni, vid,
 	       (vrf && vrf[0]) ? ", vrf " : "", (vrf && vrf[0]) ? vrf : "",
@@ -1320,6 +1433,7 @@ int nosaic_vxlan_del_vni(int vni, char *err, size_t errlen)
 			vnis[i].used = 0;
 			vtep_gc_locked();
 			pthread_mutex_unlock(&vxlan_lock);
+			linux_vxlan_delete(vni);
 			printf("vxlan: removed VNI %d\n", vni);
 			fflush(stdout);
 			return 0;

@@ -131,6 +131,13 @@ services:
     exec: /bin/sh -c "mkdir -p /var/run/frr /var/lib/frr /var/tmp/frr /var/log && chown frr:frr /var/run/frr /var/lib/frr /var/tmp/frr && chmod 0755 /var/run/frr /var/lib/frr /var/tmp/frr"
     restart: never
 
+  # mgmtd is FRR 10's centralized management daemon (handles vrf/zebra config
+  # in vtysh). Must start before zebra so zebra registers as a backend client.
+  - name: mgmtd
+    exec: /usr/lib/frr/mgmtd -A 127.0.0.1 -f /etc/frr/frr.conf
+    after: [frr-dirs, frr-siteconf, nosd]
+    restart: always
+
   # zebra owns the kernel routing table. Everything else talks to it.
   #
   # No -d: it would fork and return, which a supervisor reads as the service
@@ -138,7 +145,7 @@ services:
   # the capabilities it needs to write routes.
   - name: zebra
     exec: /usr/lib/frr/zebra -A 127.0.0.1 -f /etc/frr/frr.conf
-    after: [frr-dirs, frr-siteconf, nosd]
+    after: [frr-dirs, frr-siteconf, nosd, mgmtd]
     restart: always
 
   - name: ospfd
