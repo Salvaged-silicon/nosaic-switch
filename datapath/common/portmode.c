@@ -84,22 +84,31 @@ int nosaic_portmode_apply(int unit)
 
 		/*
 		 * Prefer base+1..3 when free (the Arista layout: 49, 53, 57, 61).
-		 * If occupied (e.g. Dell S6000-ON where 32 cages are 1..32), allocate
-		 * three free logical ports in 1..128.
+		 * If occupied, refuse loudly unless the board explicitly declares a
+		 * breakout logical-port pool via nosaic_portmode_pool_start (e.g.
+		 * Dell S6000-ON where 32 cages occupy 1..32 and pool starts at 33).
 		 */
 		int subs[LANES];
 		subs[0] = base;
-		int need_alloc = 0;
+		int conflict = 0;
 		for (i = 1; i < LANES; i++) {
 			snprintf(key, sizeof(key), "portmap_%d", base + i);
 			if (nosaic_props_get_unit(key, unit) != NULL) {
-				need_alloc = 1;
+				conflict = base + i;
 				break;
 			}
 			subs[i] = base + i;
 		}
-		if (need_alloc) {
-			int cand = 33, found = 1;
+		if (conflict != 0) {
+			const char *pool = nosaic_props_get("nosaic_portmode_pool_start");
+			int pool_start = (pool != NULL) ? atoi(pool) : 0;
+			if (pool_start <= 0 || pool_start > 128) {
+				fprintf(stderr, "portmode: port %d cannot be broken out -- "
+					"logical port %d is already in use\n",
+					base, conflict);
+				return -1;
+			}
+			int cand = pool_start, found = 1;
 			for (; cand <= 128 && found < LANES; cand++) {
 				snprintf(key, sizeof(key), "portmap_%d", cand);
 				if (nosaic_props_get_unit(key, unit) == NULL) {
