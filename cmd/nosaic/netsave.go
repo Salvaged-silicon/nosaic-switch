@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/salvaged-silicon/nosaic-switch/internal/config"
+	"github.com/salvaged-silicon/nosaic-switch/internal/frr"
 	nosdclient "github.com/salvaged-silicon/nosaic-switch/internal/nosd/client"
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
@@ -387,6 +388,10 @@ func configRunningCmd() error {
 	return nil
 }
 
+func savedFRRConfPath() string {
+	return filepath.Join(config.SiteDir, "frr.conf")
+}
+
 func configDiffCmd() error {
 	rendered, err := runningNetConf()
 	if err != nil {
@@ -398,11 +403,24 @@ func configDiffCmd() error {
 		return err
 	}
 	diff := diffConfigs(string(savedBytes), rendered)
-	if diff == "" {
-		fmt.Printf("no differences between %s and running configuration\n", path)
-		return nil
+	hasDiff := false
+	if diff != "" {
+		fmt.Printf("--- %s (saved)\n+++ running\n%s", path, diff)
+		hasDiff = true
 	}
-	fmt.Printf("--- %s (saved)\n+++ running\n%s", path, diff)
+	if frr.Available() {
+		if frrRunning, ferr := frr.RunningConfig(); ferr == nil {
+			frrPath := savedFRRConfPath()
+			frrSaved, _ := os.ReadFile(frrPath)
+			if fdiff := frr.DiffConfig(string(frrSaved), frrRunning); fdiff != "" {
+				fmt.Printf("--- %s (saved)\n+++ running (frr)\n%s", frrPath, fdiff)
+				hasDiff = true
+			}
+		}
+	}
+	if !hasDiff {
+		fmt.Printf("no differences between %s and running configuration\n", path)
+	}
 	return nil
 }
 
@@ -427,5 +445,13 @@ func configSaveCmd() error {
 		return err
 	}
 	fmt.Printf("saved running configuration to %s (%d directive(s))\n", path, len(configLines(rendered)))
+	if frr.Available() {
+		frrPath := savedFRRConfPath()
+		if err := frr.SaveConfig(frrPath); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not save FRR config to %s: %v\n", frrPath, err)
+		} else {
+			fmt.Printf("saved FRR configuration to %s\n", frrPath)
+		}
+	}
 	return nil
 }

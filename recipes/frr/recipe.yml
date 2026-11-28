@@ -179,3 +179,9 @@ services:
     exec: /usr/lib/frr/bgpd -A 127.0.0.1 -f /etc/frr/frr.conf
     after: [zebra]
     restart: always
+
+  # BFD (Bidirectional Forwarding Detection) for fast BGP/OSPF/IS-IS failover.
+  - name: bfdd
+    exec: /usr/lib/frr/bfdd -A 127.0.0.1 -f /etc/frr/frr.conf
+    after: [zebra]
+    restart: always
