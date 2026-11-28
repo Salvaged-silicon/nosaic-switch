@@ -127,14 +127,15 @@ services:
   - name: frr-dirs
     # /var/lib/frr holds the northbound configuration state and /var/tmp/frr
     # the crash log; without them every daemon reports a failed mkdir at
-    # startup and runs on with less than it should have.
-    exec: /bin/sh -c "mkdir -p /var/run/frr /var/lib/frr /var/tmp/frr /var/log && chown frr:frr /var/run/frr /var/lib/frr /var/tmp/frr && chmod 0755 /var/run/frr /var/lib/frr /var/tmp/frr"
+    # startup and runs on with less than it should have. Pre-create
+    # /var/log/frr.log owned by frr:frr so integrated frr.conf logging succeeds.
+    exec: /bin/sh -c "mkdir -p /var/run/frr /var/lib/frr /var/tmp/frr /var/log && touch /var/log/frr.log && chown frr:frr /var/run/frr /var/lib/frr /var/tmp/frr /var/log/frr.log && chmod 0755 /var/run/frr /var/lib/frr /var/tmp/frr && chmod 0640 /var/log/frr.log"
     restart: never
 
   # mgmtd is FRR 10's centralized management daemon (handles vrf/zebra config
   # in vtysh). Must start before zebra so zebra registers as a backend client.
   - name: mgmtd
-    exec: /usr/lib/frr/mgmtd -A 127.0.0.1 -f /etc/frr/frr.conf
+    exec: /usr/lib/frr/mgmtd -A 127.0.0.1
     after: [frr-dirs, frr-siteconf, nosd]
     restart: always
 
