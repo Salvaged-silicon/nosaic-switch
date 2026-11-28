@@ -395,13 +395,16 @@ static void lldp_tx_all(void)
 	pthread_mutex_lock(&lldp_lock);
 	glb = lldp_enabled;
 	do_eth0 = glb && eth0_enabled && eth0_fd >= 0;
-	efd = eth0_fd;
+	efd = do_eth0 ? dup(eth0_fd) : -1;
 	eidx = eth0_ifindex;
 	memcpy(emac, eth0_mac, 6);
 	pthread_mutex_unlock(&lldp_lock);
 
-	if (!glb)
+	if (!glb) {
+		if (efd >= 0)
+			close(efd);
 		return;
+	}
 
 	for (i = 0; i < n; i++) {
 		if (nosaic_tap_info(i, NULL, NULL, NULL, NULL, chassis) == 0)
@@ -434,7 +437,7 @@ static void lldp_tx_all(void)
 			nosaic_tap_xmit(port, vid > 0 ? vid : 1, frame, pos);
 	}
 
-	if (do_eth0) {
+	if (efd >= 0) {
 		unsigned char frame[512];
 		struct sockaddr_ll sll;
 		int pos;
@@ -450,6 +453,7 @@ static void lldp_tx_all(void)
 			(void)sendto(efd, frame, (size_t)pos, 0,
 				     (struct sockaddr *)&sll, sizeof(sll));
 		}
+		close(efd);
 	}
 }
 
@@ -468,7 +472,7 @@ static void *lldp_thread(void *arg)
 		}
 
 		pthread_mutex_lock(&lldp_lock);
-		fd = (lldp_enabled && eth0_enabled) ? eth0_fd : -1;
+		fd = (lldp_enabled && eth0_enabled && eth0_fd >= 0) ? dup(eth0_fd) : -1;
 		pthread_mutex_unlock(&lldp_lock);
 
 		if (fd >= 0) {
@@ -495,6 +499,7 @@ static void *lldp_thread(void *arg)
 					}
 				}
 			}
+			close(fd);
 		} else {
 			sleep(1);
 		}
