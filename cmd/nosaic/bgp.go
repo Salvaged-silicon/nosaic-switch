@@ -409,7 +409,7 @@ func showEVPNCmd(w *tabwriter.Writer) error {
 		if vrf == "" {
 			vrf = "-"
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%d\t%d\n",
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%d\t%s\n",
 			v.VNI, v.Type, v.VXLANIf, vrf, v.NumMACs, v.NumARPs, v.NumRemoteVT)
 	}
 	return nil

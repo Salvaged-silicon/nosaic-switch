@@ -35,13 +35,14 @@ func TestParseBGPSummary(t *testing.T) {
 func TestParseEVPNVNIs(t *testing.T) {
 	in := []byte(`{
   "10700": {"vni": 10700, "type": "L2", "vxlanIf": "vxlan10700", "numMacs": 2, "numArpNd": 1, "numRemoteVteps": 1, "tenantVrf": "default"},
-  "50100": {"vni": 50100, "type": "L3", "vxlanIf": "vxlan50100", "numMacs": 1, "numArpNd": 1, "numRemoteVteps": 0, "tenantVrf": "tenant-a"}
+  "50100": {"vni": 50100, "type": "L3", "vxlanIf": "vxlan50100", "numMacs": 1, "numArpNd": 1, "numRemoteVteps": "n/a", "tenantVrf": "tenant-a"}
 }`)
 	vnis, err := ParseEVPNVNIs(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(vnis) != 2 || vnis[0].VNI != 10700 || vnis[1].VNI != 50100 || vnis[1].TenantVRF != "tenant-a" {
+	if len(vnis) != 2 || vnis[0].VNI != 10700 || vnis[0].NumRemoteVT != "1" ||
+		vnis[1].VNI != 50100 || vnis[1].NumRemoteVT != "n/a" || vnis[1].TenantVRF != "tenant-a" {
 		t.Fatalf("unexpected vnis: %+v", vnis)
 	}
 }

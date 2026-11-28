@@ -247,8 +247,20 @@ type EVPNVNI struct {
 	VXLANIf     string `json:"vxlanIf"`
 	NumMACs     int    `json:"numMacs"`
 	NumARPs     int    `json:"numArpNd"`
-	NumRemoteVT int    `json:"numRemoteVteps"`
+	NumRemoteVT string `json:"numRemoteVteps"`
 	TenantVRF   string `json:"tenantVrf"`
+}
+
+func jsonScalarToString(raw json.RawMessage) string {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || string(b) == "null" {
+		return "-"
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		return s
+	}
+	return string(b)
 }
 
 // ParseEVPNVNIs parses `show evpn vni json` output.
@@ -258,13 +270,13 @@ func ParseEVPNVNIs(data []byte) ([]EVPNVNI, error) {
 		return nil, nil
 	}
 	var m map[string]struct {
-		VNI         int    `json:"vni"`
-		Type        string `json:"type"`
-		VXLANIf     string `json:"vxlanIf"`
-		NumMACs     int    `json:"numMacs"`
-		NumARPs     int    `json:"numArpNd"`
-		NumRemoteVT int    `json:"numRemoteVteps"`
-		TenantVRF   string `json:"tenantVrf"`
+		VNI         int             `json:"vni"`
+		Type        string          `json:"type"`
+		VXLANIf     string          `json:"vxlanIf"`
+		NumMACs     int             `json:"numMacs"`
+		NumARPs     int             `json:"numArpNd"`
+		NumRemoteVT json.RawMessage `json:"numRemoteVteps"`
+		TenantVRF   string          `json:"tenantVrf"`
 	}
 	if err := json.Unmarshal(trimmed, &m); err != nil {
 		return nil, err
@@ -277,7 +289,7 @@ func ParseEVPNVNIs(data []byte) ([]EVPNVNI, error) {
 			VXLANIf:     v.VXLANIf,
 			NumMACs:     v.NumMACs,
 			NumARPs:     v.NumARPs,
-			NumRemoteVT: v.NumRemoteVT,
+			NumRemoteVT: jsonScalarToString(v.NumRemoteVT),
 			TenantVRF:   v.TenantVRF,
 		})
 	}
