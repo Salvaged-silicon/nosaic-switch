@@ -58,6 +58,7 @@ struct vtep_entry {
 	int         used;
 	uint32_t    dip;          /* host byte order */
 	bcm_if_t    ul_egr;       /* underlay L3 egress object */
+	bcm_if_t    vxlan_egr;    /* BCM_L3_VXLAN_ONLY clone of ul_egr */
 	bcm_if_t    tnl_intf;     /* L3 intf carrying the tunnel initiator */
 	bcm_gport_t init_id;      /* tunnel initiator gport */
 	bcm_gport_t term_id;      /* tunnel terminator gport */
@@ -178,6 +179,8 @@ static void vtep_gc_locked(void)
 			continue;
 		(void)bcm_vxlan_tunnel_terminator_destroy(vxlan_unit, vteps[ti].term_id);
 		(void)bcm_vxlan_tunnel_initiator_destroy(vxlan_unit, vteps[ti].init_id);
+		if (vteps[ti].vxlan_egr != 0 && vteps[ti].vxlan_egr != vteps[ti].ul_egr)
+			(void)bcm_l3_egress_destroy(vxlan_unit, vteps[ti].vxlan_egr);
 		if (vteps[ti].tnl_intf != 0) {
 			bcm_l3_intf_t_init(&intf);
 			intf.l3a_intf_id = vteps[ti].tnl_intf;
@@ -278,11 +281,24 @@ static int vtep_ensure_locked(uint32_t dip_hbo)
 	vteps[slot].used = 1;
 	vteps[slot].dip = dip_hbo;
 	vteps[slot].ul_egr = ul_egr;
+	vteps[slot].vxlan_egr = ul_egr;
+	{
+		bcm_l3_egress_t ul_obj;
+		bcm_if_t vx_egr = 0;
+
+		bcm_l3_egress_t_init(&ul_obj);
+		if (bcm_l3_egress_get(vxlan_unit, ul_egr, &ul_obj) == BCM_E_NONE) {
+			ul_obj.flags |= BCM_L3_VXLAN_ONLY;
+			if (bcm_l3_egress_create(vxlan_unit, 0, &ul_obj, &vx_egr) == BCM_E_NONE)
+				vteps[slot].vxlan_egr = vx_egr;
+		}
+	}
 	vteps[slot].tnl_intf = intf.l3a_intf_id;
 	vteps[slot].init_id = tinit.tunnel_id;
 	vteps[slot].term_id = tterm.tunnel_id;
 
-	printf("vxlan: created VTEP tunnel to %s (egr 0x%x)\n", inet_ntoa(ia), (unsigned)ul_egr);
+	printf("vxlan: created VTEP tunnel to %s (egr 0x%x, vx_egr 0x%x)\n",
+	       inet_ntoa(ia), (unsigned)ul_egr, (unsigned)vteps[slot].vxlan_egr);
 	fflush(stdout);
 	return slot;
 }
@@ -313,7 +329,7 @@ static struct vni_vtep *vni_peer_ensure_locked(int vi, uint32_t dip_hbo)
 	vp.criteria = BCM_VXLAN_PORT_MATCH_VN_ID;
 	vp.match_tunnel_id = vteps[ti].term_id;
 	vp.egress_tunnel_id = vteps[ti].init_id;
-	vp.egress_if = vteps[ti].ul_egr;
+	vp.egress_if = vteps[ti].vxlan_egr;
 
 	rv = bcm_vxlan_port_add(vxlan_unit, ve->vpn, &vp);
 	if (rv != BCM_E_NONE) {
