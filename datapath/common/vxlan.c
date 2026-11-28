@@ -254,6 +254,9 @@ static int vtep_ensure_locked(uint32_t dip_hbo)
 
 	bcm_tunnel_terminator_t_init(&tterm);
 	tterm.type = bcmTunnelTypeVxlan;
+	tterm.flags = BCM_TUNNEL_TERM_TUNNEL_WITH_ID;
+	tterm.tunnel_id = tinit.tunnel_id;
+	tterm.vlan = 1;
 	tterm.sip = dip_hbo;
 	tterm.sip_mask = 0xffffffffU;
 	tterm.dip = local_vtep_hbo;
