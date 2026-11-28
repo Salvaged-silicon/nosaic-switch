@@ -79,6 +79,7 @@ static int resolve_underlay_egr(uint32_t dip_hbo, bcm_if_t *egr_out)
 {
 	bcm_l3_route_t rt;
 	bcm_l3_host_t host;
+	int plen;
 
 	bcm_l3_host_t_init(&host);
 	host.l3a_ip_addr = dip_hbo;
@@ -86,14 +87,55 @@ static int resolve_underlay_egr(uint32_t dip_hbo, bcm_if_t *egr_out)
 		*egr_out = host.l3a_intf;
 		return 0;
 	}
-	bcm_l3_route_t_init(&rt);
-	rt.l3a_subnet = dip_hbo;
-	rt.l3a_ip_mask = 0xffffffffU;
-	if (bcm_l3_route_get(vxlan_unit, &rt) == BCM_E_NONE) {
-		*egr_out = rt.l3a_intf;
-		return 0;
+	/* Longest-prefix match (/32 down to /1) for routed underlay prefixes. */
+	for (plen = 32; plen >= 1; plen--) {
+		uint32_t mask = (plen == 32) ? 0xffffffffU : (0xffffffffU << (32 - plen));
+
+		bcm_l3_route_t_init(&rt);
+		rt.l3a_subnet = dip_hbo & mask;
+		rt.l3a_ip_mask = mask;
+		if (bcm_l3_route_get(vxlan_unit, &rt) == BCM_E_NONE) {
+			*egr_out = rt.l3a_intf;
+			return 0;
+		}
 	}
 	return -1;
+}
+
+/* Free any vteps[] slot no longer referenced by any active VNI peer.
+ * Caller holds vxlan_lock. */
+static void vtep_gc_locked(void)
+{
+	int ti, vi, pi;
+
+	for (ti = 0; ti < MAX_VTEPS; ti++) {
+		int refs = 0;
+		bcm_l3_intf_t intf;
+
+		if (!vteps[ti].used)
+			continue;
+		for (vi = 0; vi < MAX_VNIS && !refs; vi++) {
+			if (!vnis[vi].used)
+				continue;
+			for (pi = 0; pi < MAX_VNI_VTEPS; pi++) {
+				if (vnis[vi].peers[pi].used &&
+				    vnis[vi].peers[pi].dip == vteps[ti].dip) {
+					refs = 1;
+					break;
+				}
+			}
+		}
+		if (refs)
+			continue;
+		(void)bcm_vxlan_tunnel_terminator_destroy(vxlan_unit, vteps[ti].term_id);
+		(void)bcm_vxlan_tunnel_initiator_destroy(vxlan_unit, vteps[ti].init_id);
+		if (vteps[ti].tnl_intf != 0) {
+			bcm_l3_intf_t_init(&intf);
+			intf.l3a_intf_id = vteps[ti].tnl_intf;
+			(void)bcm_l3_intf_delete(vxlan_unit, &intf);
+		}
+		vteps[ti].used = 0;
+	}
 }
 
 /* Ensure a hardware VXLAN tunnel initiator + terminator exists for remote VTEP dip_hbo.
@@ -261,6 +303,10 @@ static void handle_evpn_fdb(int is_add, int vni, const unsigned char mac[6],
 										  encap);
 					}
 					vnis[vi].peers[i].in_bum = 0;
+					(void)bcm_vxlan_port_delete(vxlan_unit, vnis[vi].vpn,
+								    vnis[vi].peers[i].vp_id);
+					vnis[vi].peers[i].used = 0;
+					vtep_gc_locked();
 				}
 			}
 		}
@@ -531,6 +577,7 @@ int nosaic_vxlan_del_vni(int vni, char *err, size_t errlen)
 			if (vnis[i].mcast != 0)
 				(void)bcm_multicast_destroy(vxlan_unit, vnis[i].mcast);
 			vnis[i].used = 0;
+			vtep_gc_locked();
 			pthread_mutex_unlock(&vxlan_lock);
 			printf("vxlan: removed VNI %d\n", vni);
 			fflush(stdout);
