@@ -243,10 +243,9 @@ static int vtep_ensure_locked(uint32_t dip_hbo)
 	tinit.udp_dst_port = VXLAN_UDP_PORT;
 	tinit.udp_src_port = 0xffff;
 	tinit.ttl = 64;
-	tinit.flags = BCM_TUNNEL_INIT_USE_INNER_DF;
-	rv = bcm_tunnel_initiator_set(vxlan_unit, &intf, &tinit);
+	rv = bcm_vxlan_tunnel_initiator_create(vxlan_unit, &tinit);
 	if (rv != BCM_E_NONE) {
-		fprintf(stderr, "vxlan: bcm_tunnel_initiator_set(%s): %s\n",
+		fprintf(stderr, "vxlan: bcm_vxlan_tunnel_initiator_create(%s): %s\n",
 			inet_ntoa(ia), bcm_errmsg(rv));
 		fflush(stderr);
 		(void)bcm_l3_intf_delete(vxlan_unit, &intf);
@@ -262,12 +261,12 @@ static int vtep_ensure_locked(uint32_t dip_hbo)
 	tterm.udp_dst_port = VXLAN_UDP_PORT;
 	if (bcm_port_config_get(vxlan_unit, &pcfg) == BCM_E_NONE)
 		BCM_PBMP_ASSIGN(tterm.pbmp, pcfg.e);
-	rv = bcm_tunnel_terminator_add(vxlan_unit, &tterm);
+	rv = bcm_vxlan_tunnel_terminator_create(vxlan_unit, &tterm);
 	if (rv != BCM_E_NONE && rv != BCM_E_EXISTS) {
-		fprintf(stderr, "vxlan: bcm_tunnel_terminator_add(%s): %s\n",
+		fprintf(stderr, "vxlan: bcm_vxlan_tunnel_terminator_create(%s): %s\n",
 			inet_ntoa(ia), bcm_errmsg(rv));
 		fflush(stderr);
-		(void)bcm_tunnel_initiator_clear(vxlan_unit, &intf);
+		(void)bcm_vxlan_tunnel_initiator_destroy(vxlan_unit, tinit.tunnel_id);
 		(void)bcm_l3_intf_delete(vxlan_unit, &intf);
 		return -1;
 	}
