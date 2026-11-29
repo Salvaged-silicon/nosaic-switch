@@ -80,6 +80,7 @@ int nosaic_tap_aging_get(void);
 int nosaic_tap_count(void);
 int nosaic_tap_info(int i, const char **name, int *port, int *vlan, int *mtu,
 		    unsigned char mac[6]);
+int nosaic_tap_set_mtu(const char *name, int mtu, char *err, size_t errlen);
 
 /*
  * A tap for a routed VLAN interface, named name (vlan<VID>), carrying VID

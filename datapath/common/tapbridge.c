@@ -1595,6 +1595,45 @@ int nosaic_tap_info(int i, const char **name, int *port, int *vlan, int *mtu,
 	return 0;
 }
 
+int nosaic_tap_set_mtu(const char *name, int mtu, char *err, size_t errlen)
+{
+	int i, rv, sock;
+	struct ifreq ifr;
+
+	if (name == NULL || name[0] == '\0') {
+		snprintf(err, errlen, "port name is required");
+		return -1;
+	}
+	if (mtu < 68 || mtu > 9216) {
+		snprintf(err, errlen, "MTU %d out of range (68..9216)", mtu);
+		return -1;
+	}
+	for (i = 0; i < ntaps; i++) {
+		if (strcmp(taps[i].name, name) != 0)
+			continue;
+		rv = bcm_port_frame_max_set(tap_unit, taps[i].port, mtu + 14 + 4 + 4);
+		if (rv != BCM_E_NONE) {
+			snprintf(err, errlen, "bcm_port_frame_max_set(%s, %d): %s",
+				 name, mtu + 22, bcm_errmsg(rv));
+			return -1;
+		}
+		sock = socket(AF_INET, SOCK_DGRAM, 0);
+		if (sock >= 0) {
+			memset(&ifr, 0, sizeof(ifr));
+			snprintf(ifr.ifr_name, IFNAMSIZ, "%s", name);
+			ifr.ifr_mtu = mtu;
+			(void)ioctl(sock, SIOCSIFMTU, &ifr);
+			close(sock);
+		}
+		taps[i].mtu = mtu;
+		printf("tap: %s mtu set to %d (fmax %d)\n", name, mtu, mtu + 22);
+		fflush(stdout);
+		return 0;
+	}
+	snprintf(err, errlen, "no such port \"%s\"", name);
+	return -1;
+}
+
 int nosaic_tap_svi_add(int vid, const char *name, unsigned char mac[6])
 {
 	int i, slot = -1;

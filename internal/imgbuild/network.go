@@ -263,11 +263,15 @@ while read -r kind a b; do
     [ "$kind" = "gateway" ] && [ "$a" != "mac" ] && [ -n "$b" ] || continue
     out=$(nosaic gateway add "$a" "$b" 2>&1) || say "gateway $a $b FAILED: $out" "$1"
 done < "$CONF"
-# Port admin state: "interface <name> up|down". Applies to front-panel ports
-# that the datapath controls but whose state is not visible to the kernel.
-while read -r kind name state; do
-    [ "$kind" = "interface" ] && [ -n "$name" ] && [ -n "$state" ] || continue
-    out=$(nosaic interface "$name" "$state" 2>&1) || say "interface $name $state FAILED: $out" "$1"
+# Port admin state & MTU: "interface <name> up|down" or "interface <name> mtu <n>".
+# Applies to front-panel ports that the datapath controls.
+while read -r kind name a b; do
+    [ "$kind" = "interface" ] && [ -n "$name" ] && [ -n "$a" ] || continue
+    if [ "$a" = "mtu" ] && [ -n "$b" ]; then
+        out=$(nosaic interface "$name" mtu "$b" 2>&1) || say "interface $name mtu $b FAILED: $out" "$1"
+    else
+        out=$(nosaic interface "$name" "$a" 2>&1) || say "interface $name $a FAILED: $out" "$1"
+    fi
 done < "$CONF"
 # VXLAN / EVPN:
 #     vxlan vtep 10.255.0.1

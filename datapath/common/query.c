@@ -485,6 +485,8 @@ static int handle_lag(FILE *out, const char *req)
 		     nosaic_gw_del(svi, prefix, err, sizeof(err));
 	} else if (strcmp(op, "port.admin") == 0) {
 		rv = port_admin(name, strstr(req, "\"up\":true") != NULL, err, sizeof(err));
+	} else if (strcmp(op, "port.mtu") == 0) {
+		rv = nosaic_tap_set_mtu(name, req_int(req, "mtu", 0), err, sizeof(err));
 	} else {
 		return 0;
 	}

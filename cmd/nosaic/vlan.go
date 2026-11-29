@@ -66,11 +66,35 @@ func sviCmd(c *nosdclient.Client, args []string) error {
 // name. That is what lets a configuration be applied over and over, which is
 // how this system applies everything.
 func switchportCmd(c *nosdclient.Client, args []string) error {
-	usage := fmt.Errorf("usage: nosaic switchport <port> access <vid> | trunk <vid,...> [native <vid>] [tpid <0x..>] | tunnel <svid> | none")
+	usage := fmt.Errorf("usage: nosaic switchport <port> access <vid> | trunk <vid,...> [native <vid>] [tpid <0x..>] | trunk add|del <vid,...> | tunnel <svid> | none")
 	if len(args) < 2 {
 		return usage
 	}
 	port := args[0]
+
+	// Incremental trunk add/del: preserve existing memberships on this port.
+	if args[1] == "trunk" && len(args) == 4 && (args[2] == "add" || args[2] == "del") {
+		var vids []int
+		for _, f := range strings.Split(args[3], ",") {
+			vid, err := parseVID(f)
+			if err != nil {
+				return err
+			}
+			vids = append(vids, vid)
+		}
+		for _, vid := range vids {
+			if args[2] == "add" {
+				if err := c.SetPortVLAN(port, vid, true); err != nil {
+					return err
+				}
+			} else {
+				if err := c.DelPortVLAN(port, vid); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 
 	// A tunnel (QinQ customer) port: one statement, one membership.
 	if args[1] == "tunnel" {

@@ -95,6 +95,18 @@ func renderRunningConfig(sw switchapi.Switch, ifaces, routes []string) (string, 
 		out = append(out, routes...)
 	}
 
+	// Front-panel port non-default MTU overrides.
+	if ports, err := sw.Ports(); err == nil {
+		sort.Slice(ports, func(i, j int) bool { return ports[i].Name < ports[j].Name })
+		for _, p := range ports {
+			if st, serr := sw.PortStatus(p.Name); serr == nil {
+				if st.MTU > 0 && st.MTU != 1500 {
+					out = append(out, fmt.Sprintf("interface %s mtu %d", p.Name, st.MTU))
+				}
+			}
+		}
+	}
+
 	// MAC aging (omit if default 300s or unsupported).
 	if sec, err := sw.MACAging(); err == nil && sec != 300 {
 		out = append(out, fmt.Sprintf("mac aging %d", sec))
