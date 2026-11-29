@@ -78,9 +78,17 @@ playback then skips those registers and our code writes them afterwards.
 | install378 | + vidtab (VLAN tables), tables (ERL, TXMP WM, own hash tables) | 132,625 | 35,603 equal |
 | install379 | + fib (CPU receive next hop, IPv4 BST cleared) | 140,971 | FIB built from nothing |
 | install380 | + porttab (14 per-port tables) | 150,841 | 37,124 equal |
+| install382 | + ucode: **our own parser program** (PARSER_CAM/RAM, INIT_STATE) | 168,873 | not compared by value -- a different program, checked by what it parses (below) |
 
 Each with pings, OSPF/OSPFv3 Full and IPv4/IPv6 transit through the ASIC.
-About 46,000 captured addresses remain: the parser microcode (~17k), L2AR
+install382, measured: 0% loss over 50 pings on et1 and et2, OSPF and OSPFv3
+Full on et1 (the AS5610 runs no OSPF on swp7), a remote router and IPv6
+answering, IPv4 and IPv6 transit through the ASIC 5/5 each, both ports learning
+in VLAN 100, FATAL_COUNT unchanged at 1. The parser program (`ucode.c`) was
+first run offline beside the capture's, frame by frame -- see
+[hardware.md](hardware.md#where-it-lives-and-what-ours-parses).
+
+About 28,000 captured addresses remain: L2AR
 (~15k) and L3AR (~4k) policy, MOD's rewrite programs (~4k), the address
 classes and GLORT map those policies key on, ESCHED, and the cold boot.
 
@@ -1047,16 +1055,15 @@ invented: it is the order the vendor sequence's own splice points imply.
       `50`. These are configuration rather than boot, so they belong here only
       as a list of what M4 has to account for.
 - [ ] SBus master and SerDes SPICO up
-- [ ] **find the parser Action SRAM** in the register map: where it is, how many
-      slices this part has, how a slice's SRAM is indexed by state. The
-      encoding is documented (331496-002 Table 5-3); the address is not
-- [ ] **measure how much works with an empty parser** — does a port link, does
-      a frame reach the CPU, what exactly stops. Sizes everything below it
-- [ ] a parser microcode **generator**: takes what we want parsed, emits the
-      per-slice Action SRAM words. Ours, Apache-2.0, in this tree. First target
-      is the smallest thing that can be checked — Ethernet and nothing else
-- [ ] extend it to VLAN/QinQ, IPv4, IPv6, TCP/UDP, ARP, checking `FIELDS`
-      against Table 5-5 and `ACTION_FLAGS` against §5.5.9 at each step
+- [x] **the parser Action SRAM, found**: 28 slices x 128 entries, CAM at
+      `0x100000 + 0x400·s + 4·e`, action at `+0x200` (hardware.md)
+- [ ] ~~measure how much works with an empty parser~~ -- overtaken: the
+      generator below replaced the capture's program whole
+- [x] **a parser microcode generator — install382.** `ucode.c`, Apache-2.0:
+      Ethernet, two VLAN tags, F64, IPv4/IPv6 with extension headers,
+      TCP/UDP/ICMP/ARP, PTP from the host port. Same FIELDS and flags as the
+      capture's program over 6,768 + 336,000 frames but for five of its quirks;
+      `ucode_test.c` states the conventions; forwarding unchanged on hardware
 - [ ] the FFU and mapper are **tables, not microcode** — generated from the port
       map and rule set like any other board's forwarding state
 - [ ] block-by-block: MGMT, CM, PARSER, MAPPER, POLICERS, L2AR, SCHED, MOD, EPL.

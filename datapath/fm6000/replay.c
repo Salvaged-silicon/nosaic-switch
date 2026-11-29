@@ -24,7 +24,7 @@
  *           HASH_*_PTABLE                    ours by design: well-mixed tables
  *                                            from a fixed seed, not the
  *                                            capture's (see tables.c)
- *   porttab 14 per-port tables (porttab.c)   1220 of 1221 equal; the other is
+ *   porttab 13 per-port tables (porttab.c)   1144 of 1145 equal; the other is
  *                                            et1's MAPPER_SRC_PORT, which
  *                                            fm_routed_port() writes
  *   fib     NEXTHOP 7, FFU_BST_KEY/ACTION    ours: the CPU receive next hop
@@ -34,7 +34,20 @@
  *                                            the capture's are a stale FIB
  *
  * and no capture write in any of these registers is one the generator does
- * not make. That is the bar for adding a range here.
+ * not make. That is the bar for adding a range here -- with one exception:
+ *
+ *   ucode   PARSER_CAM, PARSER_RAM,          ours by design: our own parser
+ *           PARSER_INIT_STATE                program (ucode.c), not the
+ *                                            capture's. Its bar is what it
+ *                                            does, not what it holds: over a
+ *                                            6,768-frame corpus and 336,000
+ *                                            generated frames, on every kind
+ *                                            of port, it extracts the same
+ *                                            fields and raises the same flags
+ *                                            as the capture's program, but
+ *                                            for five documented quirks of
+ *                                            that program (the board's
+ *                                            hardware.md)
  */
 #include <stddef.h>
 
@@ -48,6 +61,7 @@
 #include "replay.h"
 #include "saf.h"
 #include "tables.h"
+#include "ucode.h"
 #include "vidtab.h"
 
 static const struct {
@@ -60,7 +74,8 @@ static const struct {
 	{ 0x020800u, 0x020cfcu, "tables" },	/* CM_PORT_TXMP_IP_WM */
 	{ 0x032000u, 0x038000u, "vidtab" },	/* L2L_EVID1/IVID1/EVID2/IVID2 */
 	{ 0x0a0000u, 0x0a0200u, "saf" },	/* SAF_MATRIX and its tail */
-	{ 0x108000u, 0x108098u, "porttab" },	/* PARSER_INIT_STATE */
+	{ 0x100000u, 0x107000u, "ucode" },	/* PARSER_CAM, PARSER_RAM */
+	{ 0x108000u, 0x108098u, "ucode" },	/* PARSER_INIT_STATE */
 	{ 0x108200u, 0x108330u, "parser" },	/* PARSER_INIT_FIELDS */
 	{ 0x110000u, 0x110006u, "cmrest" },	/* CM_RXMP/TXMP/TC_MAP */
 	{ 0x110100u, 0x110198u, "cmrest" },	/* CM_BSG_MAP */
@@ -146,6 +161,15 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 	if ((rv = fm_parser_fields_init(d, &n)) != FM_OK)
 		return rv;
 	total += n;
+	{
+		static struct fm_ucode u;	/* 112 KiB: not on the stack */
+
+		if (fm_ucode_build(&u) != 0)
+			return FM_ERR;
+		if ((rv = fm_ucode_load(d, &u, &n)) != FM_OK)
+			return rv;
+		total += n;
+	}
 	*written = total;
 	return FM_OK;
 }

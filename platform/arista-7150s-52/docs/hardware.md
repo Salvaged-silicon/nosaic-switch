@@ -2709,7 +2709,9 @@ slice has an Action SRAM, and Table 5-3 of the Intel FM5000/FM6000 datasheet
 | `Byte0..3Enable` | 1 each | per post-rotation byte, whether it overwrites its FIELDS destination |
 | `Halfword0Add`, `Halfword1Add` | 1 each | add this half to `CHECKSUM` (ones-complement; drives the `ChecksumError` flag) |
 | `ShiftNextSlice` | 3 | advance the next slice's parsing window by 0..7 bytes, mod 8 |
-| `LegalPadding` | 2 | bytes of the four this slice requires; failing it sets `IncompleteHeader` (bit 37) |
+| `LegalPadding` | 2 | bytes of the four this slice requires if the frame ends in its window; failing it sets `IncompleteHeader` (bit 38 -- the datasheet's "bit 37" here is a typo) |
+| `TerminateAllowed` | 1 | the frame may end in this window, or before the next one, without `IncompleteHeader` |
+| `Terminate` | 1 | parsing stops here; nothing after this rule changes FIELDS, FLAGS or CHECKSUM |
 
 ```
    frame bytes ──▶ │ 4 B │ 4 B │ 4 B │ 4 B │ 4 B │ ...
@@ -2772,9 +2774,45 @@ Knowledge taken from a datasheet is not vendor code: the datasheet itself is
 Intel's and is fetched rather than committed, the same rule
 [docs/datasheets.md](../../../docs/datasheets.md) applies to every other board.
 
-What is not yet known, and has to come off the chip: **where the Action SRAM
-lives** in the register map, how many slices this part has, and how a slice's
-SRAM is indexed by state. The encoding is documented; its address is not.
+### Where it lives, and what ours parses
+
+The parser is **28 slices of 128 entries** (`datapath/fm6000/ucode.h`). Slice
+*s* entry *e* is a TCAM entry at `0x100000 + 0x400·s + 4·e` -- four words,
+`KeyInvert[63:0]` then `Key[63:0]`, key bits 63:32 the state and 31:0 the
+window, a bit matching 1 where `Key` is set and 0 where `KeyInvert` is -- and its
+action at `0x100200 + 0x400·s + 4·e`, the four words of Table 5-3. The highest
+matching entry wins; none matching is entry 0, the default action. Each port
+starts a frame in the state `PARSER_INIT_STATE` gives it (`0x108000 + 2·port`),
+with `PARSER_INIT_FIELDS` (`0x108200 + 4·port`) seeding FIELDS 0..3 and 8..11.
+
+`ucode.c` generates the program from a protocol graph: Ethernet; 802.1Q/802.1ad
+(two tags followed, a priority tag kept apart); the F64 tag on the host port;
+IPv4 with options; IPv6 with hop-by-hop, routing, destination-options, fragment
+and AH headers; TCP, UDP, ICMP, ICMPv6, ARP; PTP from the host port, over
+Ethernet and UDP 319/320. Ports 1 (CPU) and 3 (internal) parse to the
+EtherType only. The flags it raises and the FIELDS it fills are listed at the
+top of `ucode.c`: those are an **interface**, because the mapper, FFU and action
+resolution are configured to key on them, so they are chosen to match that
+configuration bit for bit.
+
+It was checked that way: run beside the program the configuration was written
+for, in a simulator of the datasheet's slice semantics, over a hand-built corpus
+(6,768 frames on six kinds of port) and 336,000 generated ones, under both
+readings of the `TerminateAllowed` wording. Every frame parses the same --
+fields and flags -- but in five places where the other program has a quirk ours
+does not copy: an extension header of 8 or more length units (whose length it
+counts mod 16), an AH of 15 or more, a DMAC `01:1b:19:00:xx:xx` other than
+`:00:00` (which it leaves unparsed), IP-in-IP behind IPv4 options (whose inner
+header it parses only then), and what follows an IPv6 later fragment's
+fragment header (payload, which both programs read as headers, differently
+only for PTP over UDP). Nothing of that program is in this
+repository; `ucode_test.c` states the conventions from the protocols instead.
+
+Two things the datasheet leaves open, and how the program stays clear of them:
+its `TerminateAllowed` text can be read as applying to the slice's own window or
+to the next one, and halfword rotation is "not supported for the top 8 slices"
+without saying which end is the top. The program uses only the encodings the
+other program uses, in the same places, and agrees with it under either reading.
 
 ## Front panel
 

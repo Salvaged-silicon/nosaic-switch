@@ -8,9 +8,6 @@
  * Calling those three plus the front panel the ACTIVE ports, a forwarding
  * chip holds:
  *
- *   PARSER_INIT_STATE    every port; front 0x61c70000, port 0 0x6b3f0000,
- *                        1 0x08ff0000, 3 0x00c70000, the rest 0 -- the
- *                        parser state each kind of port starts a frame in
  *   MAPPER_SRC_PORT      every port; front {0x02000000, 0x21} (a routed port
  *                        is given 0x49 by fm_routed_port()), port 0 {0, 0x40},
  *                        1 {0, 0x41}, 3 {0, 0x60}, the rest 0
@@ -37,7 +34,6 @@
 #include "portmap.h"
 #include "porttab.h"
 
-#define PARSER_INIT_STATE(p)	(0x108000u + 2u * (p))
 #define MAPPER_SRC_PORT(p)	(0x123000u + 2u * (p))
 #define EACL_CAM2(p)		(0x006100u + 2u * (p))
 #define QOS_VPRI1(p)		(0x123f00u + 2u * (p))
@@ -91,14 +87,12 @@ int fm_porttab_init(struct fm6000 *d, unsigned *written)
 	for (p = 0; p < PORTS && rv == FM_OK; p++) {
 		int f = front(p);
 		int active = f || p == 0 || p == 1 || p == 3;
-		uint32_t st, sp0, sp1;
+		uint32_t sp0, sp1;
 
-		st = f ? 0x61c70000u : p == 0 ? 0x6b3f0000u : p == 1 ? 0x08ff0000u :
-		     p == 3 ? 0x00c70000u : 0;
+		/* (PARSER_INIT_STATE is the parser program's: see ucode.c.) */
 		sp0 = f ? 0x02000000u : 0;
 		sp1 = f ? 0x21u : p == 0 ? 0x40u : p == 1 ? 0x41u : p == 3 ? 0x60u : 0;
-		if ((rv = w2(d, PARSER_INIT_STATE(p), st, 0, &n)) != FM_OK ||
-		    (rv = w2(d, MAPPER_SRC_PORT(p), sp0, sp1, &n)) != FM_OK ||
+		if ((rv = w2(d, MAPPER_SRC_PORT(p), sp0, sp1, &n)) != FM_OK ||
 		    (rv = w2(d, EACL_CAM2(p), 0xffffffffu, 0xffffffffu, &n)) != FM_OK)
 			break;
 		if (!active)
