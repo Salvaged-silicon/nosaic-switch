@@ -273,6 +273,7 @@ done < "$CONF"
 #     vxlan vtep 10.255.0.1
 #     vxlan vni 10700 vlan 700
 #     vxlan vni 50100 vrf tenant-a vlan 4001
+ip link set dev lo up 2>/dev/null || true
 VTEP_IP=""
 while read -r kind sub a rest; do
     [ "$kind" = "vxlan" ] && [ "$sub" = "vtep" ] && [ -n "$a" ] || continue
@@ -288,6 +289,26 @@ while read -r kind sub vni k1 v1 k2 v2; do
     [ "$k2" = "vlan" ] && vid="$v2"
     [ "$k2" = "vrf" ]  && vrf="$v2"
     [ -n "$vid" ] || continue
+    # Create Linux bridge (and vxloc<vid> dummy slave for L2 VNIs) first.
+    # The vxlan<vni> netdev itself is created via netlink by nosd inside
+    # "nosaic vxlan vni add" because BusyBox "ip link add type vxlan" ignores
+    # id/dstport/local/nolearning and creates a VNI-0 device.
+    if [ -n "$VTEP_IP" ]; then
+        br="br$vid"
+        if ! ip link show "$br" >/dev/null 2>&1; then
+            ip link add "$br" type bridge stp_state 0 2>/dev/null || true
+        fi
+        [ -n "$vrf" ] && ip link set dev "$br" master "$vrf" 2>/dev/null || true
+        ip link set dev "$br" up 2>/dev/null || true
+        if [ -z "$vrf" ]; then
+            loc="vxloc$vid"
+            if ! ip link show "$loc" >/dev/null 2>&1; then
+                ip link add "$loc" type dummy 2>/dev/null || true
+            fi
+            ip link set dev "$loc" master "$br" 2>/dev/null || true
+            ip link set dev "$loc" up 2>/dev/null || true
+        fi
+    fi
     if [ -n "$vrf" ]; then
         out=$(nosaic vxlan vni add "$vni" vrf "$vrf" vlan "$vid" 2>&1) \
             || say "vxlan vni $vni vrf $vrf vlan $vid FAILED: $out" "$1"
@@ -295,18 +316,9 @@ while read -r kind sub vni k1 v1 k2 v2; do
         out=$(nosaic vxlan vni add "$vni" vlan "$vid" 2>&1) \
             || say "vxlan vni $vni vlan $vid FAILED: $out" "$1"
     fi
-    # Create Linux bridge + vxlan device for FRR BGP EVPN control plane.
     if [ -n "$VTEP_IP" ]; then
-        br="br$vid"
         vx="vxlan$vni"
-        if ! ip link show "$br" >/dev/null 2>&1; then
-            ip link add "$br" type bridge stp_state 0 2>/dev/null || true
-        fi
-        [ -n "$vrf" ] && ip link set dev "$br" master "$vrf" 2>/dev/null || true
-        ip link set dev "$br" up 2>/dev/null || true
-        if ! ip link show "$vx" >/dev/null 2>&1; then
-            ip link add "$vx" type vxlan id "$vni" dstport 4789 local "$VTEP_IP" nolearning 2>/dev/null || true
-        fi
+        br="br$vid"
         ip link set dev "$vx" master "$br" 2>/dev/null || true
         ip link set dev "$vx" up 2>/dev/null || true
     fi

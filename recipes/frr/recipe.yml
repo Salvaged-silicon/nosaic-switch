@@ -127,9 +127,17 @@ services:
   - name: frr-dirs
     # /var/lib/frr holds the northbound configuration state and /var/tmp/frr
     # the crash log; without them every daemon reports a failed mkdir at
-    # startup and runs on with less than it should have.
-    exec: /bin/sh -c "mkdir -p /var/run/frr /var/lib/frr /var/tmp/frr /var/log && chown frr:frr /var/run/frr /var/lib/frr /var/tmp/frr && chmod 0755 /var/run/frr /var/lib/frr /var/tmp/frr"
+    # startup and runs on with less than it should have. Pre-create
+    # /var/log/frr.log owned by frr:frr so integrated frr.conf logging succeeds.
+    exec: /bin/sh -c "mkdir -p /var/run/frr /var/lib/frr /var/tmp/frr /var/log && touch /var/log/frr.log && chown frr:frr /var/run/frr /var/lib/frr /var/tmp/frr /var/log/frr.log && chmod 0755 /var/run/frr /var/lib/frr /var/tmp/frr && chmod 0640 /var/log/frr.log"
     restart: never
+
+  # mgmtd is FRR 10's centralized management daemon (handles vrf/zebra config
+  # in vtysh). Must start before zebra so zebra registers as a backend client.
+  - name: mgmtd
+    exec: /usr/lib/frr/mgmtd -A 127.0.0.1
+    after: [frr-dirs, frr-siteconf, nosd]
+    restart: always
 
   # zebra owns the kernel routing table. Everything else talks to it.
   #
@@ -138,7 +146,7 @@ services:
   # the capabilities it needs to write routes.
   - name: zebra
     exec: /usr/lib/frr/zebra -A 127.0.0.1 -f /etc/frr/frr.conf
-    after: [frr-dirs, frr-siteconf, nosd]
+    after: [frr-dirs, frr-siteconf, nosd, mgmtd]
     restart: always
 
   - name: ospfd
@@ -162,5 +170,12 @@ services:
   # the 7050SX2, the 7050TX-64 and the AS5610 without a change (docs/isis.md).
   - name: isisd
     exec: /usr/lib/frr/isisd -A 127.0.0.1 -f /etc/frr/frr.conf
+    after: [zebra]
+    restart: always
+
+  # BGP (IPv4/IPv6 unicast and L2VPN EVPN). Configured in frr.conf; with no
+  # "router bgp" stanza it runs idle.
+  - name: bgpd
+    exec: /usr/lib/frr/bgpd -A 127.0.0.1 -f /etc/frr/frr.conf
     after: [zebra]
     restart: always
