@@ -530,9 +530,32 @@ apply_routes
 say done
 
 if [ "$RECONCILE_SECS" -gt 0 ] 2>/dev/null; then
-    say "reconciling every ${RECONCILE_SECS}s"
+    nosd_pid() {
+        for p in /proc/[0-9]*/comm; do
+            [ -r "$p" ] || continue
+            read -r comm < "$p" 2>/dev/null || continue
+            case "$comm" in
+                nosd|nosd-*)
+                    pid=${p#/proc/}
+                    echo "${pid%/comm}"
+                    return 0
+                    ;;
+            esac
+        done
+    }
+    LAST_NOSD_PID=$(nosd_pid)
+    say "reconciling on nosd restart (poll ${RECONCILE_SECS}s)"
     while : ; do
         sleep "$RECONCILE_SECS"
+        # Only re-apply when nosd actually restarts (PID changes) so live
+        # operator CLI edits and "nosaic config diff" are never overwritten
+        # while the datapath is healthy.
+        CUR_NOSD_PID=$(nosd_pid)
+        if [ -z "$CUR_NOSD_PID" ] || [ "$CUR_NOSD_PID" = "$LAST_NOSD_PID" ]; then
+            continue
+        fi
+        LAST_NOSD_PID="$CUR_NOSD_PID"
+        say "nosd restarted (pid $CUR_NOSD_PID), re-applying $CONF"
         # NOT silenced. A pass with nothing to do already prints nothing,
         # so anything this says is an address or a route that had gone --
         # which is the one thing an operator needs to see in the log.

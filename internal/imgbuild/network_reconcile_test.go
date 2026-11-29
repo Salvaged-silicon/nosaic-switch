@@ -73,3 +73,18 @@ func TestAReconcilePassIsNeitherNoisyNorSilenced(t *testing.T) {
 		}
 	}
 }
+
+// Reconcile exists to recover from a nosd crash/restart, not to overwrite
+// live operator CLI changes every 30s while nosd is healthy.
+func TestReconcileGatesOnNosdRestart(t *testing.T) {
+	i := strings.Index(applyNetwork, "RECONCILE_SECS\" -gt 0")
+	if i < 0 {
+		t.Fatal("no reconcile loop")
+	}
+	body := applyNetwork[i:]
+	for _, want := range []string{"nosd_pid", "LAST_NOSD_PID", "CUR_NOSD_PID"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("reconcile loop missing nosd PID guard %q", want)
+		}
+	}
+}
