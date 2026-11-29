@@ -2798,7 +2798,8 @@ configuration bit for bit.
 It was checked that way: run beside the program the configuration was written
 for, in a simulator of the datasheet's slice semantics, over a hand-built corpus
 (6,768 frames on six kinds of port) and 336,000 generated ones, under both
-readings of the `TerminateAllowed` wording. Every frame parses the same --
+readings of the `TerminateAllowed` wording ([`tools/psim/`](../tools/README.md)).
+Every frame parses the same --
 fields and flags -- but in five places where the other program has a quirk ours
 does not copy: an extension header of 8 or more length units (whose length it
 counts mod 16), an AH of 15 or more, a DMAC `01:1b:19:00:xx:xx` other than
@@ -2813,6 +2814,42 @@ its `TerminateAllowed` text can be read as applying to the slice's own window or
 to the next one, and halfword rotation is "not supported for the top 8 slices"
 without saying which end is the top. The program uses only the encodings the
 other program uses, in the same places, and agrees with it under either reading.
+
+### L2 action resolution: how a rule reaches its actions
+
+L2AR (datasheet 5.17) is the pipeline's last decision engine: 8 precedence
+sets of 64 rules, each a 384-bit TCAM key (`FM6000_L2AR_CAM_KEYS`: SMASK,
+ACTION_FLAGS, L2F_ISTATE, the MAC-table HPV/MPV/TAG results, ALU zero bits,
+the mapper's DMAC/SMAC/type classes, policer tags, GLORTs, drop code) plus a
+DMASK_A key with OR semantics. Facts established 2026-11-29, from the header,
+the datasheet and a forwarding chip's state, none of them stated in one place:
+
+- **A rule's actions are packed four to a word.** Rule *i* = 64·set + rule
+  reaches entry *i*/4, field *i* mod 4, of every `L2AR_ACTION_*` table (CPU
+  code, trap header, mirror, and the profile index of each mux output). The
+  profile then comes from the matching `*_PROFILE_TABLE`. `L2AR_RAM` holds
+  only the flags tag, the DMT profile and the enable bits.
+- **DMASK transforms are banked by stage.** `L2AR_ACTION_DMT` is 3 banks of 32;
+  a rule's DMT_PROFILE picks the entry, and the bank is the stage reached --
+  each winning rule with DMT_NEXT_STAGE moves it and everything after it on
+  one (saturating at 2). Entry fields: CmdA, CmdB, a 76-bit mask, a drop code.
+- **A DMASK_A key that names no bit matches** (Table 5-71's OR semantics; the
+  capture leaves every `L2AR_CAM_DMASK` zero and its rules fire).
+- **The flags rewrite is per flag.** `L2AR_FLAGS_CAM` is 2 x 76 entries, one
+  per action flag, each keyed on the 64-bit concatenation of the eight sets'
+  FLAGS_TAG (zero for a set with no hit); a hit, xor POLARITY, sets the flag to
+  VALUE.
+
+Decoders ([`tools/l2ar/`](../tools/README.md)) turned a capture's policy into per-rule conditions and
+resolved actions, and a simulator of the above compares two images by what
+they decide -- profile contents, the sequence of DMASK transforms, the final
+flags -- not by index. What that showed about the capture's policy: set 7 is
+64 per-port mirror templates with empty source-port sets, inert; every other
+set changes decisions, and they are not separable -- their rules key on
+conventions written elsewhere (mapper DMAC/SMAC classes, ALU commands, L2
+filter states, the tags the MAC table is written with, the flags-CAM's reading
+of each FLAGS_TAG). Replacing them means NOSaic choosing those conventions and
+generating mapper, L2AR, flags CAM and MAC-table handling together.
 
 ## Front panel
 

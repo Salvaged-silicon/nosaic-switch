@@ -79,6 +79,7 @@ playback then skips those registers and our code writes them afterwards.
 | install379 | + fib (CPU receive next hop, IPv4 BST cleared) | 140,971 | FIB built from nothing |
 | install380 | + porttab (14 per-port tables) | 150,841 | 37,124 equal |
 | install382 | + ucode: **our own parser program** (PARSER_CAM/RAM, INIT_STATE) | 168,873 | not compared by value -- a different program, checked by what it parses (below) |
+| install383 | + inert: CRM tables, mirroring, EACL_CAM1, interrupt masks, L2AR precedence set 7 | 173,622 | every address equal but set 7 (inert templates there; equal decisions in an L2AR simulator) |
 
 Each with pings, OSPF/OSPFv3 Full and IPv4/IPv6 transit through the ASIC.
 install382, measured: 0% loss over 50 pings on et1 and et2, OSPF and OSPFv3
@@ -88,7 +89,16 @@ in VLAN 100, FATAL_COUNT unchanged at 1. The parser program (`ucode.c`) was
 first run offline beside the capture's, frame by frame -- see
 [hardware.md](hardware.md#where-it-lives-and-what-ours-parses).
 
-About 28,000 captured addresses remain: L2AR
+What is left is one coupled system, not a list of blocks: L2AR sets 0-6 key
+on conventions written elsewhere -- mapper DMAC/SMAC classes, ALU commands,
+L2 filter states, the tags the MAC table is written with, the flags CAM's
+reading of each set's FLAGS_TAG, the GLORT plan (front ports 0x00-0x7f, CPU
+and receive GLORTs at 0xe000/0xff00, multicast ranges from 0x3000). The next
+step is NOSaic choosing those conventions and generating mapper, L3AR, L2AR,
+flags CAM, GLORT map and MAC-table handling together, checked in the
+simulators under `tools/` ([hardware.md](hardware.md#l2-action-resolution-how-a-rule-reaches-its-actions)).
+
+About 24,000 captured addresses remain: L2AR
 (~15k) and L3AR (~4k) policy, MOD's rewrite programs (~4k), the address
 classes and GLORT map those policies key on, ESCHED, and the cold boot.
 

@@ -36,6 +36,13 @@
  * and no capture write in any of these registers is one the generator does
  * not make. That is the bar for adding a range here -- with one exception:
  *
+ *   inert   CRM tables, L2AR_ACTION_MIRROR,  4189 words, every address equal
+ *           EACL_CAM1, L2AR/L3AR/CM          but L2AR precedence set 7: its
+ *           interrupt masks, two L2AR        rules there could never match,
+ *           stats action tables, L2AR        nor can ours; equal decisions
+ *           precedence set 7                 over 20,000 directed inputs in
+ *                                            an L2AR simulator
+ *
  *   ucode   PARSER_CAM, PARSER_RAM,          ours by design: our own parser
  *           PARSER_INIT_STATE                program (ucode.c), not the
  *                                            capture's. Its bar is what it
@@ -53,6 +60,7 @@
 
 #include "cmrest.h"
 #include "cmwm.h"
+#include "inert.h"
 #include "lbs.h"
 #include "parser.h"
 #include "porttab.h"
@@ -68,10 +76,15 @@ static const struct {
 	uint32_t lo, hi;
 	const char *by;
 } owned[] = {
+	{ 0x006000u, 0x006100u, "inert" },	/* EACL_CAM1 */
 	{ 0x006100u, 0x006198u, "porttab" },	/* EACL_CAM2 */
 	{ 0x00b400u, 0x00bc00u, "tables" },	/* HASH_LAYER2_ROTA/ROTB_PTABLE */
+	{ 0x012148u, 0x01214du, "inert" },	/* L3AR_IM */
 	{ 0x014000u, 0x01404cu, "lbs" },	/* LBS_CAM */
+	{ 0x01f080u, 0x01f240u, "inert" },	/* CRM_COMMAND/REGISTER/PERIOD/PARAM */
 	{ 0x020800u, 0x020cfcu, "tables" },	/* CM_PORT_TXMP_IP_WM */
+	{ 0x022080u, 0x0220b0u, "inert" },	/* CM_PORT_TXMP_ABOVE_IM */
+	{ 0x0220c0u, 0x0220f0u, "inert" },	/* CM_PORT_TXMP_BELOW_IM */
 	{ 0x032000u, 0x038000u, "vidtab" },	/* L2L_EVID1/IVID1/EVID2/IVID2 */
 	{ 0x0a0000u, 0x0a0200u, "saf" },	/* SAF_MATRIX and its tail */
 	{ 0x100000u, 0x107000u, "ucode" },	/* PARSER_CAM, PARSER_RAM */
@@ -99,6 +112,13 @@ static const struct {
 	{ 0x123f00u, 0x123f98u, "porttab" },	/* MAPPER_QOS_PER_PORT_VPRI1 */
 	{ 0x124000u, 0x124098u, "porttab" },	/* MAPPER_QOS_PER_PORT_VPRI2 */
 	{ 0x124100u, 0x124198u, "porttab" },	/* MAPPER_QOS_PER_PORT_W4 */
+	{ 0x143800u, 0x144000u, "inert" },	/* L2AR_CAM, precedence set 7 */
+	{ 0x144e00u, 0x145000u, "inert" },	/* L2AR_CAM_DMASK, set 7 */
+	{ 0x145780u, 0x145800u, "inert" },	/* L2AR_RAM, set 7 */
+	{ 0x146400u, 0x146600u, "inert" },	/* L2AR_ACTION_MIRROR */
+	{ 0x146a80u, 0x146b00u, "inert" },	/* L2AR_ACTION_STATS_IDX5AB */
+	{ 0x146c80u, 0x146d00u, "inert" },	/* L2AR_ACTION_STATS_IDX16A */
+	{ 0x147140u, 0x147150u, "inert" },	/* L2AR_IM */
 	{ 0x15f000u, 0x15f04cu, "porttab" },	/* MOD_MAP_DATA_W16E */
 	{ 0x15f080u, 0x15f0ccu, "porttab" },	/* MOD_MAP_DATA_W16F */
 	{ 0x15f280u, 0x15f2ccu, "porttab" },	/* MOD_TX_PORT_TAG */
@@ -159,6 +179,9 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 	if ((rv = fm_cmwm_init(d, &wm)) != FM_OK)
 		return rv;
 	if ((rv = fm_parser_fields_init(d, &n)) != FM_OK)
+		return rv;
+	total += n;
+	if ((rv = fm_inert_init(d, &n)) != FM_OK)
 		return rv;
 	total += n;
 	{
