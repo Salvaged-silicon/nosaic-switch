@@ -2851,6 +2851,34 @@ filter states, the tags the MAC table is written with, the flags-CAM's reading
 of each FLAGS_TAG). Replacing them means NOSaic choosing those conventions and
 generating mapper, L2AR, flags CAM and MAC-table handling together.
 
+### Egress modify: the command byte, measured
+
+The datasheet (5.21) describes the modify stage's slices and its nine serial
+commands but not how a command is encoded. Measured on the chip 2026-11-29
+(`tools/lab/modexp.py`: one command-slice and one value-slice entry of our
+own, matching frames to front ports, on a frame the capture's program leaves
+untouched, observed on the AS5610; FATAL_COUNT unchanged throughout):
+
+| Byte | Command |
+|---|---|
+| `00f ccccc` | SKIP c+1 bytes (1..32) |
+| `01f 0nnnn` | INSERT n+1 value bytes |
+| `01f 1nnnn` | DELETE n+1 bytes |
+| `10f 0nnnn` | REPLACE n+1 bytes with value bytes |
+| `10f 1mmmm` | REPLACE_MASKED one byte, dybble mask m (bit i = bits 2i+1:2i) |
+| `11f 000xx` | DECREMENT one byte |
+| `11f 001xx` | DECREMENT_INSERT: insert (next value byte - 1) |
+| `11f 010xx` | DECREMENT_REPLACE: replace with (next value byte - 1) |
+| `11f 1xxxx` | CHECKSUM: two bytes, two value bytes of delta |
+
+`f` (bit 5) accumulates the command's bytes for the next CHECKSUM. Commands
+run in slice order (0..15, then slice 16's four) against the frame from its
+first byte, consuming value bytes in value-slice order (A..D within a slice).
+Read through this table the capture's program is a sequence of ordinary
+edits -- REPLACE 12 for a routed frame's two MACs, INSERT 4 for a VLAN tag,
+INSERT 12 + 8 to build a PAUSE frame -- and `tools/l2ar/modprog.py` prints it
+that way.
+
 ## Front panel
 
 ### The port map, recovered from the vendor agent

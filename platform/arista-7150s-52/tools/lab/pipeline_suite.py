@@ -87,7 +87,8 @@ def cases():
     f = eth(RMAC, PMAC2, '0800', ip4(PEER2, '10.99.99.99', 17, udp(40000, 40001), 0x5110)); add('v4-no-route', 'routed', 'swp7', f, f[18:20])
     # switched: both ports access VLAN 100, no SVI
     f = eth('ffffffffffff', '02bbbbbb0011', '0800', ip4('10.200.0.1', '10.200.0.255', 17, udp(1, 2), 0x5201)); add('l2-bcast', 'vlan', 'swp7', f, f[18:20])
-    f = eth('02cccccc0012', '02bbbbbb0012', '0800', ip4('10.200.0.1', '10.200.0.2', 17, udp(1, 2), 0x5202)); add('l2-unknown-uc', 'vlan', 'swp7', f, f[18:20])
+    # a DMAC no run has used, so never learned (the FM6000 does not age yet)
+    f = eth('02cc%08x' % (int(time.time() * 1000) & 0xffffffff), '02bbbbbb0012', '0800', ip4('10.200.0.1', '10.200.0.2', 17, udp(1, 2), 0x5202)); add('l2-unknown-uc', 'vlan', 'swp7', f, f[18:20])
     f = eth('01005e7f0001', '02bbbbbb0013', '0800', ip4('10.200.0.1', '239.255.0.1', 17, udp(1, 2), 0x5203)); add('l2-mcast', 'vlan', 'swp7', f, f[18:20])
     f = eth('02dddddd0014', '02eeeeee0014', '0800', ip4('10.200.0.3', '10.200.0.4', 17, udp(1, 2), 0x5204)); add('l2-learn-a', 'vlan', 'swp6', f, f[18:20])
     f = eth('02eeeeee0014', '02dddddd0014', '0800', ip4('10.200.0.4', '10.200.0.3', 17, udp(1, 2), 0x5205)); add('l2-known-uc', 'vlan', 'swp7', f, f[18:20])
