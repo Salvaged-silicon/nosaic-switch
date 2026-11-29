@@ -82,3 +82,40 @@ ECMP, VLANs/SVIs, learning) and the suite's cases:
    with `fm6000-probe` between boots).
 5. When the suite matches the baseline, make it the default and take the
    capture's writes out of the replay.
+
+## MOD, measured (2026-11-29)
+
+The command encoding is in hardware.md ("Egress modify"). What reaches MOD
+was measured per traffic class (`tools/lab/modflags.py`: a probe rule per
+MOD_FLAGS bit inserting a marker byte):
+
+| Traffic | MOD_FLAGS set |
+|---|---|
+| IPv4 routed, front port to front port | 8, 14, 16, 17 |
+| IPv6 routed | 8, 9, 14, 16, 17 |
+| switched, untagged in | none |
+| switched, tagged in, untagged out | 4, 8, 23 |
+| CPU-originated (directed), to a front port | none observed (bit 3 not resolved) |
+
+and the capture's program, run in `tools/l2ar/modsim.py` on those keys and on
+each bit added alone, says what each bit asks of MOD:
+
+| Bit | Edit |
+|---|---|
+| 3 | F64 tag in the frame: delete 8 bytes after the MACs |
+| 4 | one 802.1Q tag in the frame: delete 4 |
+| 8 | IP: rewrite DSCP (IPv4, with checksum) / traffic class (IPv6) from QoS |
+| 9 | IPv6 (selects the IPv6 forms) |
+| 14 | decrement TTL / hop limit (IPv4 with checksum) |
+| 16 | SMAC := router MAC (a constant in the program: 44:4c:a8:31:5d:ab here) |
+| 17 | DMAC := next hop (MOD_DATA.W16F/E/D) |
+| 18 | PTP edit (correction field region) |
+| 5, 18, 20 | to the CPU: the F64 tag's DGLORT is a trap code (0xff05, 0xff83, 0xff85) |
+
+Key bits besides MOD_FLAGS: V1T inserts a tag {MOD_MAP_DATA.W16E (TPID),
+VPRI1/VID1}; V2T an outer one {W16F, VPRI2/VID2}; VID_EQ cancels the routed
+rewrite (multicast back onto its own VLAN); DST_PORT_TAG 0x002/0x132 (the CPU
+ports) inserts an F64 tag {QoS, MOD_DATA.W8D/E, VPRI1/VID1, MOD_DATA.W16A,
+W16B} after the MACs. NOSaic's own MOD program implements this table, keyed on
+the same flags -- the interface L2AR writes -- and is checked against the
+capture's program in modsim.py on every combination the table names.
