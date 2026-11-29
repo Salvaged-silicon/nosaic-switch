@@ -1118,15 +1118,19 @@ invented: it is the order the vendor sequence's own splice points imply.
       by the AS5610's swp6 ingress discards rising 33 for 30 frames (it has no
       VLAN 100). ⚠ The AS5610's tap bridge strips one tag on transmit, so a
       tagged test frame has to be sent double-tagged.
-- [ ] **L2 learning is per port, and on for et2 only.** The chip learns in
-      hardware (L2L_MAC_TABLE 0x280000, 4 words: MAC, FID1 = VLAN, Prec at
-      w2[9:8] = 2 for learned, GLORT at w2[31:16]): frames from et2 are learned
-      in VLANs 100 and 1007, frames from et1 never are -- et1 was EOS's routed
-      port and et2 a switchport. Not PARSER_INIT_*, MAPPER_SRC_PORT, LBS or
-      any other per-port table compared so far; it is somewhere in EOS's L2AR
-      policy (8 slices x 64 rules), whose rules key on the source port. Until
-      found, VLANs flood unknown unicast on et1's side. Nothing reads or ages
-      the table either.
+- [x] **L2 learning, per port — install381.** The chip learns in hardware
+      (L2L_MAC_TABLE 0x280000: MAC, FID1 = VLAN, Prec w2[9:8] = 2 for learned,
+      GLORT w2[31:16]). Learning is an L2AR action -- MuxOutput_MA_WRITEBACK,
+      L2AR_RAM bit 25 -- and the policy limits its three learning rules (slice
+      0, rules 2/14/32) to the switch ports through the key's SMASK (bits 0..75
+      of the 384-bit L2AR key, FM6000_L2AR_CAM_KEYS), leaving routed ports out:
+      that is why et1, the capture's routed port, never learned.
+      `fm_port_learning()` puts a port into those rules when it joins a VLAN
+      and takes it out when it is routed again; it identifies them once (write-
+      back rules admitting some front ports but not all) and never touches the
+      per-port templates with empty port sets. Measured: both ports learn in
+      VLAN 100 (GLORT 1 and 2), and leave the rules when routed again.
+- [ ] nothing reads or ages the MAC table from software yet (`l2.fdb`)
 - [x] **IPv4 L3 in hardware — install370.** `fib_sync()` mirrors the kernel:
       ARP neighbours on et1/et2 become next hops (MAC + the port's routed VLAN),
       gateway routes point at them, local addresses and connected subnets go

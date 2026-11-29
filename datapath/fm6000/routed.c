@@ -19,6 +19,7 @@
 #include <stdlib.h>
 
 #include "pci.h"
+#include "portmap.h"
 #include "routed.h"
 
 /* Table bases (word addresses) and strides. */
@@ -122,6 +123,14 @@ int fm_routed_port(struct fm6000 *d, const struct fm_routed_port *rp)
 	if ((rv = fm_wr(d, MOD_DST_PORT_TAG(rp->hwport), 0x130u)) != FM_OK)
 		return rv;
 
+	/* A routed port does not learn MAC addresses. */
+	{
+		unsigned nr;
+
+		if ((rv = fm_port_learning(d, rp->hwport, 0, &nr)) != FM_OK)
+			return rv;
+	}
+
 	/* The catch-all destination mask (entry 1 of the first three
 	 * L2F_TABLE_256 copies, which every front-panel GLORT resolves to)
 	 * must include the port, read-modify-write. */
@@ -211,6 +220,119 @@ int fm_dmask_add_port(struct fm6000 *d, unsigned hwport)
 		portbit(v, hwport);
 		if ((rv = wr_n(d, L2F_256(t, 1), v, 3)) != FM_OK)
 			return rv;
+	}
+	return FM_OK;
+}
+
+/*
+ * MAC learning on a port, on or off.
+ *
+ * Learning is an L2AR action: a rule whose action enables
+ * MuxOutput_MA_WRITEBACK (L2AR_RAM bit 25) writes the frame's source MAC
+ * back into the MAC table. The policy in the chip restricts those rules by
+ * ingress port through the key's SMASK -- bits 0..75 of the 384-bit L2AR key
+ * (FM6000_L2AR_CAM_KEYS), six 64-bit segments, Key in words 2-3 and
+ * KeyInvert in 0-1 -- and leaves routed ports out, as a router should: a
+ * routed port has no business filling the MAC table. So a port joining a
+ * VLAN must be put into those rules, and a port that is routed again taken
+ * out. Found because et1, the capture's routed port, never learned while
+ * et2, its switch port, did.
+ *
+ * Only rules already restricted by port are touched (some SMASK bit forced
+ * to zero), and only the one port's bit: set means the rule may match frames
+ * from that port, clear means it may not.
+ */
+#define L2AR_CAM(s, r, k)	(0x140000u + 0x800u * (s) + 0x20u * (r) + 4u * (k))
+#define L2AR_RAM(s, r)		(0x145400u + 0x80u * (s) + 2u * (r))
+#define L2AR_RAM_MA_WRITEBACK	(1u << 25)
+
+/*
+ * Which rules are the learning rules is decided once, on first use, and
+ * remembered: write-back rules whose SMASK lets in at least one front-panel
+ * port and keeps out at least one. That is the switch-port set. It must not
+ * be re-derived later, because a rule that comes to admit every port no
+ * longer looks restricted; and rules that admit NO port are left alone --
+ * the policy keeps per-port templates (static and secure MAC handling) with
+ * empty port sets, and letting a port into those would switch them on.
+ */
+#define LEARN_MAX 32
+static struct { uint8_t s, r; } learn_rule[LEARN_MAX];
+static int learn_n = -1;
+
+static int smask_bit(const uint32_t w[2][4], unsigned p, int *key, int *inv)
+{
+	unsigned k = (p % 64u) / 32u;
+	uint32_t b = 1u << (p % 32u);
+
+	*key = (w[p / 64u][2 + k] & b) != 0;
+	*inv = (w[p / 64u][k] & b) != 0;
+	return 0;
+}
+
+static int find_learning_rules(struct fm6000 *d)
+{
+	unsigned s, r, i, fp;
+	int rv;
+
+	learn_n = 0;
+	for (s = 0; s < 8; s++)
+		for (r = 0; r < 64; r++) {
+			uint32_t ram, w[2][4];
+			int in = 0, out = 0, key, inv;
+
+			if ((rv = fm_rd(d, L2AR_RAM(s, r), &ram)) != FM_OK)
+				return rv;
+			if (!(ram & L2AR_RAM_MA_WRITEBACK))
+				continue;
+			for (unsigned k = 0; k < 2; k++)
+				for (i = 0; i < 4; i++)
+					if ((rv = fm_rd(d, L2AR_CAM(s, r, k) + i, &w[k][i])) != FM_OK)
+						return rv;
+			for (fp = 1; fp <= FM6000_FRONT_PORTS; fp++) {
+				smask_bit((const uint32_t (*)[4])w, fm6000_alta_of[fp], &key, &inv);
+				if (key && inv)
+					in++;		/* don't care: the port may match */
+				else if (!key && inv)
+					out++;		/* must be 0: the port is kept out */
+			}
+			if (in > 0 && out > 0 && learn_n < LEARN_MAX) {
+				learn_rule[learn_n].s = (uint8_t)s;
+				learn_rule[learn_n].r = (uint8_t)r;
+				learn_n++;
+			}
+		}
+	return FM_OK;
+}
+
+int fm_port_learning(struct fm6000 *d, unsigned hwport, int on, unsigned *rules)
+{
+	unsigned i, k, seg;
+	int rv;
+
+	*rules = 0;
+	if (hwport >= 76u)
+		return FM_ERR;
+	if (learn_n < 0 && (rv = find_learning_rules(d)) != FM_OK)
+		return rv;
+	seg = hwport / 64u;
+	k = (hwport % 64u) / 32u;
+	for (i = 0; i < (unsigned)learn_n; i++) {
+		uint32_t w[4], bit = 1u << (hwport % 32u);
+		unsigned j;
+
+		for (j = 0; j < 4; j++)
+			if ((rv = fm_rd(d, L2AR_CAM(learn_rule[i].s, learn_rule[i].r, seg) + j, &w[j])) != FM_OK)
+				return rv;
+		if (!(w[k] & bit))
+			continue;	/* KeyInvert clear: "must be 1", not ours to change */
+		if (on)
+			w[2 + k] |= bit;
+		else
+			w[2 + k] &= ~bit;
+		/* All four words, lowest first: the entry commits on the last. */
+		if ((rv = wr_n(d, L2AR_CAM(learn_rule[i].s, learn_rule[i].r, seg), w, 4)) != FM_OK)
+			return rv;
+		(*rules)++;
 	}
 	return FM_OK;
 }

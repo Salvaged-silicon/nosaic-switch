@@ -58,6 +58,25 @@ int main(void)
 	mem[0x18c000u + 4u + et2 / 32u] = 1u << (et2 % 32u);
 	mem[0x190000u + 4u + et2 / 32u] = 1u << (et2 % 32u);
 
+	/*
+	 * A learning rule as a forwarding chip has them: slice 0 rule 2, action
+	 * MuxOutput_MA_WRITEBACK, SMASK allowing every port but the CPU and et1
+	 * -- the capture's routed port. Segment 0: KeyInvert all ones, Key with
+	 * bits 0 and 40 clear.
+	 */
+	mem[0x145400u + 4u] = 1u << 25;
+	mem[0x140000u + 0x40u + 0] = 0xffffffffu;
+	mem[0x140000u + 0x40u + 1] = 0xffffffffu;
+	mem[0x140000u + 0x40u + 2] = 0xfffffffeu;
+	mem[0x140000u + 0x40u + 3] = 0xfffffeffu;
+	/* and segment 1's SMASK part (ports 64..75) open */
+	/* plus a per-port template with NO ports, slice 0 rule 1: never touched */
+	mem[0x145400u + 2u] = 1u << 25;
+	mem[0x140000u + 0x20u + 0] = 0xffffffffu;
+	mem[0x140000u + 0x20u + 1] = 0xffffffffu;
+	mem[0x140000u + 0x44u + 0] = 0xffffffffu;
+	mem[0x140000u + 0x44u + 2] = 0xffffffffu;
+
 	fm_vlan_svi_hook = svi_hook;
 	fm_vlan_switched_hook = sw_hook;
 	fm_vlan_routed(1, 1006);
@@ -80,6 +99,9 @@ int main(void)
 	check(pvid(et1) == 10 && pvid(et2) == 10, "untagged frames land in 10");
 	check(switched[1] && switched[2], "their routed interfaces go silent");
 	check(!member(1006, et1), "et1 left its routed VLAN");
+	check(mem[0x140043u] == 0xffffffffu, "a switch port learns: et1 (port 40) let into the learning rule");
+	check(mem[0x140042u] == 0xfffffffeu, "and only its bit: the CPU stays out");
+	check(mem[0x140023u] == 0, "a rule with no ports is not a learning rule and is left alone");
 
 	/* A trunk with a native VLAN. */
 	check(fm_vlan_port_set("et3", 10, 1, err, sizeof err) == 0, "et3 tagged 10");
@@ -107,6 +129,7 @@ int main(void)
 	/* Leaving the last VLAN routes the port again. */
 	check(fm_vlan_port_del("et1", 10, err, sizeof err) == 0, "et1 leaves 10");
 	check(!switched[1] && pvid(et1) == 1006 && member(1006, et1), "et1 is a routed port again");
+	check(mem[0x140043u] == 0xfffffeffu, "a routed port does not learn: et1 out of the rule again");
 	check(fm_vlan_del(20, err, sizeof err) == 0, "vlan 20 deleted");
 	check(!switched[2] && pvid(et2) == 1007, "et2, in no VLAN now, is routed again");
 	check(!member(20, et3) && member(10, et3), "et3 keeps only vlan 10");

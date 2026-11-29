@@ -30,6 +30,9 @@ int fm_vlan_members(struct fm6000 *d, unsigned vid, const uint32_t mask[3],
 		    const uint32_t tagged[3]);
 int fm_dmask_add_port(struct fm6000 *d, unsigned hwport);
 
+/* MAC learning on a port, on or off; *rules is how many L2AR rules changed. */
+int fm_port_learning(struct fm6000 *d, unsigned hwport, int on, unsigned *rules);
+
 /*
  * The router MAC the chip accepts as "for us": the key of MAPPER_DMAC_CAM1
  * entry 1. The CPU interfaces must use it or every unicast frame to them is

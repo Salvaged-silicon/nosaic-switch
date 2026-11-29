@@ -59,7 +59,7 @@ ffu.o: ffu.c ffu.h pci.h
 l2f.o: l2f.c l2f.h pci.h
 dma.o: dma.c dma.h pci.h regs.h
 tap.o: tap.c tap.h
-routed.o: routed.c routed.h pci.h
+routed.o: routed.c routed.h portmap.h pci.h
 replay.o: replay.c replay.h saf.h lbs.h cmrest.h cmwm.h parser.h vidtab.h tables.h porttab.h routed.h pci.h
 vidtab.o: vidtab.c vidtab.h pci.h
 tables.o: tables.c tables.h portmap.h pci.h

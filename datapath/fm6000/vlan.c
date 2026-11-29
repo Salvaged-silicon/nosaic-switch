@@ -105,8 +105,10 @@ static int settle_port(unsigned fp)
 
 	if (sw) {
 		unsigned v = pvid[fp] ? pvid[fp] : 1u;	/* trunk with no native: VLAN 1 is empty */
+		unsigned nr;
 
-		if (fm_port_pvid(vdev, hw, fp, v) != FM_OK)
+		if (fm_port_pvid(vdev, hw, fp, v) != FM_OK ||
+		    fm_port_learning(vdev, hw, 1, &nr) != FM_OK)	/* a switch port learns */
 			return -1;
 	} else if (routed_vlan[fp]) {
 		struct fm_routed_port rp = { hw, fp, routed_vlan[fp] };
