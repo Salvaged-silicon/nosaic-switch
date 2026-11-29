@@ -83,30 +83,60 @@ int nosaic_portmode_apply(int unit)
 		}
 
 		/*
-		 * ⚠ THE THREE LOGICAL PORTS AFTER THE BASE MUST BE FREE.
-		 *
-		 * In 40G mode they are the cage's own lanes and carry no map
-		 * entry of their own. If one of them DOES have an entry, the map
-		 * is not what this code thinks it is -- refusing is much better
-		 * than overwriting a port that belongs to something else.
+		 * Prefer base+1..3 when free (the Arista layout: 49, 53, 57, 61).
+		 * If occupied, refuse loudly unless the board explicitly declares a
+		 * breakout logical-port pool via nosaic_portmode_pool_start (e.g.
+		 * Dell S6000-ON where 32 cages occupy 1..32 and pool starts at 33).
 		 */
+		int subs[LANES];
+		subs[0] = base;
+		int conflict = 0;
 		for (i = 1; i < LANES; i++) {
 			snprintf(key, sizeof(key), "portmap_%d", base + i);
 			if (nosaic_props_get_unit(key, unit) != NULL) {
-				fprintf(stderr, "portmode: port %d cannot break out because "
-					"port %d already has a portmap entry\n",
-					base, base + i);
+				conflict = base + i;
+				break;
+			}
+			subs[i] = base + i;
+		}
+		if (conflict != 0) {
+			const char *pool = nosaic_props_get("nosaic_portmode_pool_start");
+			int pool_start = (pool != NULL) ? atoi(pool) : 0;
+			if (pool_start <= 0 || pool_start > 128) {
+				fprintf(stderr, "portmode: port %d cannot be broken out -- "
+					"logical port %d is already in use\n",
+					base, conflict);
+				return -1;
+			}
+			int cand = pool_start, found = 1;
+			for (; cand <= 128 && found < LANES; cand++) {
+				snprintf(key, sizeof(key), "portmap_%d", cand);
+				if (nosaic_props_get_unit(key, unit) == NULL) {
+					subs[found++] = cand;
+				}
+			}
+			if (found < LANES) {
+				fprintf(stderr, "portmode: no free logical ports to break out port %d\n",
+					base);
 				return -1;
 			}
 		}
 
 		for (i = 0; i < LANES; i++) {
-			snprintf(key, sizeof(key), "portmap_%d.%d", base + i, unit);
+			snprintf(key, sizeof(key), "portmap_%d.%d", subs[i], unit);
 			snprintf(val, sizeof(val), "%d:10", phys + i);
 			if (nosaic_props_set(key, val) != 0) {
 				fprintf(stderr, "portmode: no room to break out port %d\n",
 					base);
 				return -1;
+			}
+			if (i > 0) {
+				snprintf(key, sizeof(key), "tap_swp%d", subs[i]);
+				if (nosaic_props_get(key) == NULL) {
+					snprintf(val, sizeof(val), "%d:%d:1500",
+						 subs[i], 1000 + subs[i]);
+					nosaic_props_set(key, val);
+				}
 			}
 		}
 		/* The unsuffixed form, if the generated map used one, would now
@@ -117,7 +147,7 @@ int nosaic_portmode_apply(int unit)
 		printf("portmode: port %d broken out -- %d:10 %d:10 %d:10 %d:10 "
 		       "on logical %d %d %d %d\n", base,
 		       phys, phys + 1, phys + 2, phys + 3,
-		       base, base + 1, base + 2, base + 3);
+		       subs[0], subs[1], subs[2], subs[3]);
 		broken++;
 	}
 	if (broken)
