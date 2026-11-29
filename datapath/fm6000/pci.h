@@ -303,6 +303,16 @@ int fm_scd_reset_pulse_devmem(uintptr_t bar0_phys);
 int fm_rd(struct fm6000 *d, uint32_t word, uint32_t *out);
 int fm_wr(struct fm6000 *d, uint32_t word, uint32_t val);
 
+/*
+ * Held by any thread writing chip configuration after start-up. Not for
+ * performance and not optional: the words of a multi-word table entry pass
+ * through ONE staging register shared by the whole chip and commit on the
+ * last word, so two threads each writing an entry can commit each other's
+ * halves. The packet DMA path does not need it.
+ */
+#include <pthread.h>
+extern pthread_mutex_t fm_cfg_lock;
+
 /* Access by BYTE offset into BAR0, for the packet DMA block -- the one region
  * that is addressed that way. Kept separate rather than making callers
  * multiply, because getting this wrong reads a different block and the chip

@@ -36,6 +36,23 @@ int fm_tap_create(const char *name)
 	return fd;
 }
 
+int fm_tap_set_mac(const char *name, const uint8_t mac[6])
+{
+	struct ifreq ifr;
+	int s, rv;
+
+	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (s < 0)
+		return -1;
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, name, IFNAMSIZ - 1);
+	ifr.ifr_hwaddr.sa_family = 1;	/* ARPHRD_ETHER */
+	memcpy(ifr.ifr_hwaddr.sa_data, mac, 6);
+	rv = ioctl(s, SIOCSIFHWADDR, &ifr);
+	close(s);
+	return rv < 0 ? -1 : 0;
+}
+
 int fm_tap_write(int fd, const uint8_t *frame, size_t len)
 {
 	ssize_t n = write(fd, frame, len);

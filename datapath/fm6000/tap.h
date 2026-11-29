@@ -17,6 +17,9 @@
  */
 int fm_tap_create(const char *name);
 
+/* Set a TAP interface's MAC address. Returns 0, or -1 with errno set. */
+int fm_tap_set_mac(const char *name, const uint8_t mac[6]);
+
 /*
  * Write a raw Ethernet frame to a TAP interface (kernel → fabric direction).
  * `len` must be <= 4096.  Returns 0 on success, -1 on error.

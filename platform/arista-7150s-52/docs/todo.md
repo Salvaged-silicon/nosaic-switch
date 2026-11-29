@@ -55,7 +55,8 @@ superseded: ports receive, the ring question was overtaken, and one port talks.
 
 ### Not working
 
-- **et2 does not transmit.** CPU frames enter the pipeline and never leave
+- ~~**et2 does not transmit.**~~ Fixed in install369 (TX polarity + FIB punt).
+  Kept for the record: CPU frames entered the pipeline and never left
   port 20, even in et1's VLAN. The cabling, the EOS EPL16 writes, the SerDes TX
   config, ESCHED DRR/IFG, SAF, LBS, the L2AR flags CAM and the FFU BST are
   ruled out.
@@ -1064,10 +1065,12 @@ invented: it is the order the vendor sequence's own splice points imply.
       descriptor do not work. TX also needs a 4-byte FCS placeholder and a
       60-byte minimum
 - [x] **et1 to the CPU, end to end** — ping, ARP, OSPFv2/v3 Full
-- [ ] **et2 to the CPU** — RX works with live writes; TX never leaves port 20
-- [ ] the live et2 writes, the router MAC (`44:4c:a8:31:5d:ab`, which the DMAC
-      CAM holds) and `/mnt/flash/fpsetup.sh` moved into code; the MAC read from
-      prefdl, not hardcoded
+- [x] **et2 to the CPU** — install369. TX was polarity-inverted (EPL SERDES_TX_CFG
+      bit 30 is per port, from the FDL's txpol), and the hardware FIB had no
+      entry for et2's subnet; `routed.c` now punts connected subnets to the CPU
+- [x] the live et2 writes, the router MAC and `/mnt/flash/fpsetup.sh` moved into
+      code — `fm_routed_port()`, the tap MAC read from the chip's DMAC CAM, and
+      `interface etN up` in network.conf. A cold boot needs no manual step
 - [ ] a tap per front-panel port, bridged the way `datapath/common/tapbridge.c`
       does it for every other board — exists for et1/et2 only, with per-port
       values written by hand
@@ -1076,8 +1079,25 @@ invented: it is the order the vendor sequence's own splice points imply.
 
 - [ ] per-port config generated from `portmap.h` for all 52 ports — glort,
       VLAN, dmask, mapper and MOD entries — not two hand-written ones
-- [ ] L2 in hardware between two front-panel ports — gated on et2 TX
-- [ ] L3, and the FIB mirror that every other datapath already shares
+- [x] **L2 in hardware between two front-panel ports — measured by hand.** Both
+      ports in one VLAN: 6/6 ARP broadcasts swp6→swp7 and 6/6 swp7→swp6, the
+      CPU not involved. Not yet a feature: there is no switchport/VLAN config
+      path, only the routed-port one
+- [x] **IPv4 L3 in hardware — install370.** `fib_sync()` mirrors the kernel:
+      ARP neighbours on et1/et2 become next hops (MAC + the port's routed VLAN),
+      gateway routes point at them, local addresses and connected subnets go
+      to the CPU. The BST is flattened into disjoint ranges (host-tested against
+      brute-force LPM, 400k lookups) and swapped in atomically. Measured: frames
+      injected on swp7 for .25 leave et1 with TTL 63 and the neighbour's MAC,
+      the CPU's counters unmoved. EOS's stale FIB is gone.
+- [x] **IPv6 in hardware — install371.** A 128-bit TCAM of four cascaded CAM
+      slices (15 = address bits 127:96 … 12 = 31:0, highest matching index
+      wins, action in slice 15), one rule per route sorted by prefix length.
+      Neighbours of both families come from netlink, and next hops are keyed by
+      (MAC, port) so IPv4 .25 and its link-local share one. Measured: ICMPv6
+      from swp7 to the AS5610's loopback leaves et1 with hop limit 63 and the
+      neighbour's MAC; EOS's v6 rules are replaced
+- [ ] ECMP (NextHopRange), and more than ~500 routes (one BST partition)
 - [ ] `nosd-fm6000` answering the same switch-api socket as every other provider,
       so nothing above it knows the chip changed
 

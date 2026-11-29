@@ -1,0 +1,66 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#ifndef NOSAIC_FM6000_ROUTED_H
+#define NOSAIC_FM6000_ROUTED_H
+
+#include <stdint.h>
+
+struct fm6000;
+
+/*
+ * A front-panel port used as a routed (layer-3) interface: frames arriving on
+ * it are classified into a VLAN of their own whose only members are the port
+ * and the CPU, and the CPU's frames for it are sent tagged with that VLAN.
+ *
+ * hwport is the FM6000 physical port (et1 = 40, et2 = 20 on this board), glort
+ * the source GLORT the parser stamps on its frames, vlan the internal VLAN.
+ */
+struct fm_routed_port {
+	unsigned hwport;
+	unsigned glort;
+	unsigned vlan;
+};
+
+int fm_routed_port(struct fm6000 *d, const struct fm_routed_port *rp);
+
+/*
+ * The router MAC the chip accepts as "for us": the key of MAPPER_DMAC_CAM1
+ * entry 1. The CPU interfaces must use it or every unicast frame to them is
+ * dropped at the mapper. Returns FM_OK and fills mac[6].
+ */
+int fm_router_mac(struct fm6000 *d, uint8_t mac[6]);
+
+/*
+ * Program the hardware IPv4 FIB from scratch: next hops, then a fresh BST
+ * partition built from the routes, then an atomic flip. A route's nh is a
+ * next-hop index from nh[], or -1 for the CPU (receive, and anything the
+ * kernel must resolve first). Replaces whatever the table held.
+ */
+struct fm_fib_nh {
+	unsigned index;		/* next-hop table index */
+	uint8_t mac[6];		/* neighbour MAC */
+	uint16_t vlan;		/* the egress port's routed VLAN */
+};
+
+struct fm_fib_route {
+	uint32_t net;
+	uint8_t plen;
+	int nh;			/* fm_fib_nh.index, or -1 = CPU */
+};
+
+int fm_fib_program(struct fm6000 *d, const struct fm_fib_nh *nh, unsigned nnh,
+		   const struct fm_fib_route *rt, unsigned nrt, unsigned *nent);
+
+/*
+ * Program the hardware IPv6 FIB: one TCAM rule per route, sorted here by
+ * prefix length. nh as for IPv4 (-1 = CPU). Call after fm_fib_program(),
+ * which learns the CPU's receive next hop. Reorders rt.
+ */
+struct fm_fib6_route {
+	uint8_t addr[16];
+	uint8_t plen;
+	int nh;
+};
+
+int fm_fib6_program(struct fm6000 *d, struct fm_fib6_route *rt, unsigned nrt);
+
+#endif /* NOSAIC_FM6000_ROUTED_H */

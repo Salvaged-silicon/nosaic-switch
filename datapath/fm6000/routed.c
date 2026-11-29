@@ -1,0 +1,394 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Routed front-panel ports, the router MAC, and punting connected subnets to
+ * the CPU.
+ *
+ * ⚠ EVERY MULTI-WORD ENTRY HERE IS WRITTEN IN FULL, LOWEST WORD FIRST. The
+ * chip stages the words of a table entry in one shared register and commits
+ * on the last one. A lone write to word 1 commits word 1 together with
+ * whatever some other entry last staged as word 0 -- which is how
+ * MAPPER_SRC_PORT[20] once acquired 0x00010000 and how a polarity "fix" to
+ * SERDES_TX_CFG appeared not to work. [hardware-confirmed 2026-11-29]
+ *
+ * Register addresses and field positions are from the FM6000 register map;
+ * the values are what a forwarding chip holds for a routed port, read back
+ * from one, and each is explained where it is written.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+#include "pci.h"
+#include "routed.h"
+
+/* Table bases (word addresses) and strides. */
+#define PARSER_INIT_FIELDS(p)	(0x108200u + 4u * (p))		/* [p][0], 2 words */
+#define L2L_IVID1(v)		(0x034000u + 2u * (v))		/* 2 words */
+#define L2L_EVID1(v)		(0x032000u + 2u * (v))		/* 2 words */
+#define MAPPER_VID1(v)		(0x121000u + (v))
+#define MAPPER_VID2(v)		(0x122000u + (v))
+#define MAPPER_SRC_PORT(p)	(0x123000u + 2u * (p))		/* 2 words */
+#define MAPPER_DMAC_CAM1(i)	(0x123100u + 4u * (i))		/* 3 words */
+#define L2F_4K(t, v)		(0x180000u + 0x4000u * (t) + 4u * (v))	/* 3 words */
+#define L2F_256(t, i)		(0x1a0000u + 0x400u * (t) + 4u * (i))	/* 3 words */
+#define MOD_VLAN1_TX_TAGGED(v)	(0x150000u + 4u * (v))		/* 3 words */
+#define MOD_DST_PORT_TAG(p)	(0x15f300u + (p))
+
+#define BST_SLICE		3u	/* the IPv4 unicast FIB */
+#define BST_ROOT		15u	/* its one valid root key */
+#define BST_KEY(s, part, i)	(0x308000u + 0x10000u * (s) + 0x400u * (part) + (i))
+#define BST_ACTION(s, part, i)	(0x300000u + 0x10000u * (s) + 0x800u * (part) + 2u * (i))
+#define BST_ROOT_KEYS(s, r)	(0x30c080u + 0x10000u * (s) + 2u * (r))
+#define FFU_ATOMIC_APPLY	0x3f0000u
+#define FFU_ATOMIC_BST		0x2u
+
+#define BST_ENTRIES		1024u
+#define BST_ACT_ROUTE		(1u << 14)	/* w1: Route */
+#define BST_ACT_PREC(w1)	(((w1) >> 15) & 7u)
+#define BST_ACT_LPM(w0)		((w0) >> 24)
+#define BST_PLACEHOLDER_W0	0x00700000u	/* what an unused slot holds */
+
+#define CPU_PORT		0u
+
+static int wr_n(struct fm6000 *d, uint32_t a, const uint32_t *v, unsigned n)
+{
+	unsigned w;
+	int rv = FM_OK;
+
+	for (w = 0; w < n && rv == FM_OK; w++)
+		rv = fm_wr(d, a + w, v[w]);
+	return rv;
+}
+
+static void portbit(uint32_t m[3], unsigned p)
+{
+	m[p / 32u] |= 1u << (p % 32u);
+}
+
+int fm_routed_port(struct fm6000 *d, const struct fm_routed_port *rp)
+{
+	uint32_t m[3] = { 0, 0, 0 }, v[3];
+	unsigned t;
+	int rv;
+
+	if (rp->hwport >= 76u || rp->vlan == 0 || rp->vlan >= 4096u ||
+	    rp->glort > 0xffu)
+		return FM_ERR;
+
+	/* Parser defaults for the port: default VLAN in [31:16], and the source
+	 * GLORT -- in [7:0] of word 0 with 0x100 above it, and again in
+	 * [31:16] of word 1 with 1 below it. Every port of a forwarding chip
+	 * reads this shape; only the VLAN and GLORT vary. */
+	v[0] = (rp->vlan << 16) | 0x100u | rp->glort;
+	v[1] = (rp->glort << 16) | 1u;
+	if ((rv = wr_n(d, PARSER_INIT_FIELDS(rp->hwport), v, 2)) != FM_OK)
+		return rv;
+
+	/* Source-port mapper entry for a routed port, as et1 holds it. */
+	v[0] = 0x02000000u;
+	v[1] = 0x00000049u;
+	if ((rv = wr_n(d, MAPPER_SRC_PORT(rp->hwport), v, 2)) != FM_OK)
+		return rv;
+
+	/* The VLAN: ingress and egress VID entries flagged routed (bit 25), the
+	 * egress one with bit 14 as well; the mapper's VID profile. */
+	v[0] = 0x02000000u | rp->vlan;
+	v[1] = 0;
+	if ((rv = wr_n(d, L2L_IVID1(rp->vlan), v, 2)) != FM_OK)
+		return rv;
+	v[0] = 0x02004000u | rp->vlan;
+	if ((rv = wr_n(d, L2L_EVID1(rp->vlan), v, 2)) != FM_OK)
+		return rv;
+	if ((rv = fm_wr(d, MAPPER_VID1(rp->vlan), 0x00010000u)) != FM_OK ||
+	    (rv = fm_wr(d, MAPPER_VID2(rp->vlan), 0x0000001bu)) != FM_OK)
+		return rv;
+
+	/* Membership: the CPU and this port, in the flood (3) and egress (4)
+	 * masks; forwarding state (5) open for every port. */
+	portbit(m, CPU_PORT);
+	portbit(m, rp->hwport);
+	if ((rv = wr_n(d, L2F_4K(3, rp->vlan), m, 3)) != FM_OK ||
+	    (rv = wr_n(d, L2F_4K(4, rp->vlan), m, 3)) != FM_OK)
+		return rv;
+	v[0] = v[1] = v[2] = 0xffffffffu;
+	if ((rv = wr_n(d, L2F_4K(5, rp->vlan), v, 3)) != FM_OK)
+		return rv;
+
+	/* Egress tagging: only the CPU receives the VLAN tag. */
+	v[0] = 1u << CPU_PORT;
+	v[1] = v[2] = 0;
+	if ((rv = wr_n(d, MOD_VLAN1_TX_TAGGED(rp->vlan), v, 3)) != FM_OK)
+		return rv;
+	if ((rv = fm_wr(d, MOD_DST_PORT_TAG(rp->hwport), 0x130u)) != FM_OK)
+		return rv;
+
+	/* The catch-all destination mask (entry 1 of the first three
+	 * L2F_TABLE_256 copies, which every front-panel GLORT resolves to)
+	 * must include the port, read-modify-write. */
+	for (t = 0; t < 3; t++) {
+		unsigned w;
+
+		for (w = 0; w < 3; w++)
+			if ((rv = fm_rd(d, L2F_256(t, 1) + w, &v[w])) != FM_OK)
+				return rv;
+		portbit(v, rp->hwport);
+		if ((rv = wr_n(d, L2F_256(t, 1), v, 3)) != FM_OK)
+			return rv;
+	}
+	return FM_OK;
+}
+
+int fm_router_mac(struct fm6000 *d, uint8_t mac[6])
+{
+	uint32_t w[3];
+	uint64_t key, inv;
+	unsigned i;
+	int rv;
+
+	for (i = 0; i < 3; i++)
+		if ((rv = fm_rd(d, MAPPER_DMAC_CAM1(1) + i, &w[i])) != FM_OK)
+			return rv;
+	/* KeyInvert in [47:0], Key in [95:48]. An exact-match entry has one
+	 * the complement of the other; anything else is not a router MAC. */
+	inv = (uint64_t)w[0] | ((uint64_t)(w[1] & 0xffffu) << 32);
+	key = (uint64_t)(w[1] >> 16) | ((uint64_t)w[2] << 16);
+	if (key == 0 || (key ^ inv) != 0xffffffffffffULL)
+		return FM_ERR;
+	for (i = 0; i < 6; i++)
+		mac[i] = (uint8_t)(key >> (40 - 8 * i));
+	return FM_OK;
+}
+
+#define NEXTHOP(i)		(0x160000u + 2u * (i))		/* NARROW, 2 words */
+#define NH_RECV_W1		(BST_ACT_ROUTE | (3u << 15))	/* receive: precedence 3 */
+#define NH_ROUTE_W1		(BST_ACT_ROUTE | (2u << 15))	/* forward: precedence 2 */
+
+/* The receive next hop: the one the local /32s use -- exact match,
+ * precedence 3 -- read from the live table, not assumed. Remembered, because
+ * once this code owns the table it is the only place that says so. */
+static int g_recv_nh = -1;
+
+static int find_recv_nh(struct fm6000 *d, unsigned part)
+{
+	unsigned i;
+	uint32_t w0, w1;
+
+	if (g_recv_nh >= 0)
+		return FM_OK;
+	for (i = 1; i < BST_ENTRIES; i++) {
+		if (fm_rd(d, BST_ACTION(BST_SLICE, part, i), &w0) != FM_OK ||
+		    fm_rd(d, BST_ACTION(BST_SLICE, part, i) + 1, &w1) != FM_OK)
+			return FM_ERR;
+		if ((w1 & BST_ACT_ROUTE) && BST_ACT_PREC(w1) == 3u &&
+		    BST_ACT_LPM(w0) == 0) {
+			g_recv_nh = (int)(w0 & 0xffffu);
+			return FM_OK;
+		}
+	}
+	return FM_ERR;
+}
+
+int fm_fib_program(struct fm6000 *d, const struct fm_fib_nh *nh, unsigned nnh,
+		   const struct fm_fib_route *rt, unsigned nrt, unsigned *nent)
+{
+	uint64_t *b;
+	uint32_t r0, r1, (*ent)[3];
+	unsigned part, q, i, k, nb = 0, ne = 0;
+	int rv, prev = -2;
+
+	*nent = 0;
+	if ((rv = fm_rd(d, BST_ROOT_KEYS(BST_SLICE, BST_ROOT), &r0)) != FM_OK ||
+	    (rv = fm_rd(d, BST_ROOT_KEYS(BST_SLICE, BST_ROOT) + 1, &r1)) != FM_OK)
+		return rv;
+	part = (r1 >> 8) & 0xfu;
+	q = part == 15u ? 14u : 15u;
+	if ((rv = find_recv_nh(d, part)) != FM_OK)
+		return rv;
+
+	/* Next hops first, so nothing the new table points at is unwritten. */
+	for (i = 0; i < nnh; i++) {
+		uint32_t w[2];
+
+		w[0] = ((uint32_t)nh[i].mac[2] << 24) | ((uint32_t)nh[i].mac[3] << 16) |
+		       ((uint32_t)nh[i].mac[4] << 8) | nh[i].mac[5];
+		w[1] = ((uint32_t)nh[i].vlan << 16) | ((uint32_t)nh[i].mac[0] << 8) |
+		       nh[i].mac[1];
+		if ((rv = wr_n(d, NEXTHOP(nh[i].index), w, 2)) != FM_OK)
+			return rv;
+	}
+
+	/*
+	 * The BST is a sorted array of range starts, not a TCAM: a frame takes
+	 * the entry with the greatest key not above its address, then checks
+	 * that entry's prefix. So nested prefixes are flattened into disjoint
+	 * ranges -- every prefix start and end is a boundary, each boundary gets
+	 * the longest prefix covering it, and runs of the same route merge.
+	 */
+	b = calloc(2 * nrt + 1, sizeof(*b));
+	ent = calloc(2 * nrt + 1, sizeof(*ent));
+	if (b == NULL || ent == NULL) {
+		rv = FM_ERR;
+		goto out;
+	}
+	for (k = 0; k < nrt; k++) {
+		uint64_t size = 1ull << (32 - rt[k].plen);
+		uint64_t start = rt[k].net & ~(uint32_t)(size - 1);
+
+		b[nb++] = start;
+		if (start + size < (1ull << 32))
+			b[nb++] = start + size;
+	}
+	for (i = 1; i < nb; i++) {		/* insertion sort; nb is small */
+		uint64_t x = b[i];
+
+		for (k = i; k > 0 && b[k - 1] > x; k--)
+			b[k] = b[k - 1];
+		b[k] = x;
+	}
+	for (i = 0; i < nb; i++) {
+		int best = -1;
+
+		if (i > 0 && b[i] == b[i - 1])
+			continue;
+		for (k = 0; k < nrt; k++) {
+			uint64_t size = 1ull << (32 - rt[k].plen);
+			uint64_t start = rt[k].net & ~(uint32_t)(size - 1);
+
+			if (b[i] >= start && b[i] < start + size &&
+			    (best < 0 || rt[k].plen > rt[best].plen))
+				best = (int)k;
+		}
+		if (best == prev)
+			continue;
+		prev = best;
+		ent[ne][0] = (uint32_t)b[i];
+		if (best < 0) {
+			ent[ne][1] = BST_PLACEHOLDER_W0;	/* no route: miss */
+			ent[ne][2] = 0;
+		} else {
+			const struct fm_fib_route *r = &rt[best];
+			uint32_t nhi = r->nh < 0 ? (uint32_t)g_recv_nh : (uint32_t)r->nh;
+
+			ent[ne][1] = ((uint32_t)(32 - r->plen) << 24) | (nhi & 0xffffu);
+			ent[ne][2] = r->nh < 0 ? NH_RECV_W1 : NH_ROUTE_W1;
+		}
+		ne++;
+	}
+	if (ne > BST_ENTRIES - 1) {
+		rv = FM_ERR;
+		goto out;
+	}
+
+	for (i = 1; i < BST_ENTRIES; i++) {
+		unsigned j = BST_ENTRIES - i;
+		uint32_t key = 0, a[2] = { BST_PLACEHOLDER_W0, 0 };
+
+		if (j <= ne) {
+			key = ent[ne - j][0];
+			a[0] = ent[ne - j][1];
+			a[1] = ent[ne - j][2];
+		}
+		if ((rv = fm_wr(d, BST_KEY(BST_SLICE, q, i), key)) != FM_OK ||
+		    (rv = wr_n(d, BST_ACTION(BST_SLICE, q, i), a, 2)) != FM_OK)
+			goto out;
+	}
+	r1 = (r1 & ~0xf00u) | (q << 8);
+	if ((rv = fm_wr(d, BST_ROOT_KEYS(BST_SLICE, BST_ROOT), r0)) == FM_OK &&
+	    (rv = fm_wr(d, BST_ROOT_KEYS(BST_SLICE, BST_ROOT) + 1, r1)) == FM_OK)
+		rv = fm_wr(d, FFU_ATOMIC_APPLY, FFU_ATOMIC_BST);
+	if (rv == FM_OK)
+		*nent = ne;
+out:
+	free(b);
+	free(ent);
+	return rv;
+}
+
+/*
+ * IPv6: a 128-bit TCAM made of four cascaded 32-bit CAM slices. Slice 15
+ * matches address bits [127:96], 14 [95:64], 13 [63:32], 12 [31:0]; a rule
+ * matches when the same index matches in all four, and its action is slice
+ * 15's. Within a slice the HIGHEST matching index wins, so rules are placed
+ * in ascending prefix length. Each 38-bit slice key carries a fixed 6-bit
+ * qualifier above the address chunk ("10****", the routed-IPv6 case the
+ * scenario configuration selects), kept exactly as a forwarding chip has it.
+ */
+#define FFU_CAM(s, r)		(0x380000u + 0x4000u * (s) + 4u * (r))	/* 4 words */
+#define FFU_ACTION(s, r)	(0x381000u + 0x4000u * (s) + 2u * (r))	/* 2 words */
+#define V6_SLICE_TOP		15u
+#define V6_RULES		512u	/* the low half, valid in all four slices */
+#define V6_QUAL_INV		0x1fu	/* qualifier: bit 37 = 1, bit 36 = 0, 35:32 any */
+#define V6_QUAL_KEY		0x2fu
+#define V6_ACT_W1		0xc0u	/* Route, precedence 1 */
+
+static unsigned g_v6_used;
+
+static int v6_rule(struct fm6000 *d, unsigned r, const struct fm_fib6_route *rt,
+		   uint32_t nhi)
+{
+	uint32_t w[4], a[2];
+	int s, rv;
+
+	/* Invalidate the top slice first so a half-written rule cannot match,
+	 * write the rest, then the action, then the top slice's key last. */
+	w[0] = w[1] = w[2] = w[3] = 0;
+	if ((rv = wr_n(d, FFU_CAM(V6_SLICE_TOP, r), w, 4)) != FM_OK)
+		return rv;
+	for (s = 12; s <= 15; s++) {
+		unsigned chunk = 15u - (unsigned)s;	/* 0 = bits 127:96 */
+		uint32_t val = ((uint32_t)rt->addr[4 * chunk] << 24) |
+			       ((uint32_t)rt->addr[4 * chunk + 1] << 16) |
+			       ((uint32_t)rt->addr[4 * chunk + 2] << 8) |
+			       rt->addr[4 * chunk + 3];
+		int bits = (int)rt->plen - 32 * (int)chunk;
+		uint32_t m = bits >= 32 ? ~0u : bits <= 0 ? 0u : ~0u << (32 - bits);
+
+		w[0] = (~val & m) | ~m;		/* KeyInvert */
+		w[1] = V6_QUAL_INV;
+		w[2] = (val & m) | ~m;		/* Key */
+		w[3] = V6_QUAL_KEY;
+		if (s == 15)
+			continue;
+		if ((rv = wr_n(d, FFU_CAM(s, r), w, 4)) != FM_OK)
+			return rv;
+	}
+	a[0] = nhi & 0xffffu;
+	a[1] = V6_ACT_W1;
+	if ((rv = wr_n(d, FFU_ACTION(V6_SLICE_TOP, r), a, 2)) != FM_OK)
+		return rv;
+	return wr_n(d, FFU_CAM(V6_SLICE_TOP, r), w, 4);	/* w holds slice 15 */
+}
+
+static int cmp_plen(const void *a, const void *b)
+{
+	const struct fm_fib6_route *x = a, *y = b;
+
+	return (int)x->plen - (int)y->plen;
+}
+
+int fm_fib6_program(struct fm6000 *d, struct fm_fib6_route *rt, unsigned nrt)
+{
+	uint32_t zero[4] = { 0, 0, 0, 0 };
+	unsigned r;
+	int rv;
+
+	if (g_recv_nh < 0)
+		return FM_ERR;		/* learned by the IPv4 programming */
+	if (nrt > V6_RULES)
+		return FM_ERR;
+	qsort(rt, nrt, sizeof(*rt), cmp_plen);
+	for (r = 0; r < nrt; r++) {
+		uint32_t nhi = rt[r].nh < 0 ? (uint32_t)g_recv_nh : (uint32_t)rt[r].nh;
+
+		if ((rv = v6_rule(d, r, &rt[r], nhi)) != FM_OK)
+			return rv;
+	}
+	/* Rules no longer used: never-match (Key = KeyInvert = 0). */
+	for (; r < g_v6_used || r < 16u; r++) {
+		if ((rv = wr_n(d, FFU_CAM(V6_SLICE_TOP, r), zero, 4)) != FM_OK)
+			return rv;
+	}
+	g_v6_used = nrt;
+	return FM_OK;
+}
+

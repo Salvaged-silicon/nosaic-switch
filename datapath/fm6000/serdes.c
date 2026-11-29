@@ -395,6 +395,7 @@ int fm_lane_enable(struct fm6000 *d, const struct fm_port *p,
 	{
 		uint32_t lb = FM6000_EPL_LANE(p->epl, p->lane);
 		uint32_t tx_lo = FM6000_EPL_SERDES_TX_BASE |
+				 (p->txpol ? FM6000_EPL_SERDES_TX_POLINV : 0u) |
 				 ((uint32_t)(p->pre  & 0x7u) << 12) |
 				 ((uint32_t)(p->post & 0xfu) <<  8);
 

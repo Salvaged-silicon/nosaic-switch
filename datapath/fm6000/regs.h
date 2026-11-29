@@ -813,7 +813,18 @@ static inline unsigned fm6000_epl_channel(unsigned epl, unsigned lane)
 #define FM6000_EPL_SERDES_RX_10G	0x002a0281u  /* RxEn=1, 10G rate */
 #define FM6000_EPL_SERDES_TX_HI_10G	0x00000c83u
 #define FM6000_EPL_SERDES_SIG_10G	0x000001feu
-#define FM6000_EPL_SERDES_TX_BASE	0xc0000081u  /* TxEn=1; add (pre<<12)|(post<<8) */
+/*
+ * ⚠ BIT 30 IS TxPolarityInvEn AND IT IS PER PORT. This constant used to be
+ * 0xc0000081, read off et1 -- whose TX the board inverts -- and so inverted
+ * every port's transmitter. An inverted 10GBASE-R lane still gives the far
+ * end block lock (01 and 10 sync headers swap but stay valid), so the link
+ * comes up and not one frame, not even an errored one, is ever counted:
+ * et2 received for days and never transmitted. The vendor writes 0xc0000581
+ * on et1 and 0x80001581 on et2, which is exactly the FDL's txpol column.
+ * [install369, hardware-confirmed 2026-11-29]
+ */
+#define FM6000_EPL_SERDES_TX_BASE	0x80000081u  /* TxEn=1; add (pre<<12)|(post<<8) */
+#define FM6000_EPL_SERDES_TX_POLINV	0x40000000u  /* TxPolarityInvEn, from the port table */
 #define FM6000_EPL_SERDES_LANE_STROBE	0x018c0002u  /* first write: set strobe bits */
 #define FM6000_EPL_SERDES_LANE_10G	0x000c0002u  /* final: TX+RX released */
 

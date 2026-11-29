@@ -34,6 +34,14 @@
 #include <sys/mman.h>
 #include <sys/select.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <net/if.h>
+#include <sys/socket.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <linux/neighbour.h>
 
 static void kmsg(const char *msg)
 {
@@ -58,6 +66,7 @@ static void kmsg(const char *msg)
 #include "parser.h"
 #include "pci.h"
 #include "pcie_init.h"
+#include "routed.h"
 #include "portmap.h"
 #include "regs.h"
 #include "saf.h"
@@ -863,6 +872,287 @@ static int pcie_lbus_cycle(struct fm6000 *d, int relink_only)
 	return rv;
 }
 
+/*
+ * Keep the hardware IPv4 FIB in step with the kernel's.
+ *
+ * The kernel (and FRR above it) is the routing authority; this mirrors it:
+ *   - every local address, and every front-panel connected subnet, goes to
+ *     the CPU -- the second so the kernel can ARP for hosts it has not met;
+ *   - every resolved ARP neighbour on a front-panel port becomes a next hop
+ *     and a /32 to it;
+ *   - every route via a front-panel gateway points at that gateway's next
+ *     hop, or at the CPU until the gateway is resolved.
+ * Routes out of the management port are not the switch's and are left out.
+ * Rebuilt from scratch whenever the inputs change, never patched.
+ */
+#define FIB_MAX_NH	64
+#define FIB_MAX_RT	480
+#define FIB_NH_BASE	64u	/* clear of the indices the boot tables use */
+
+static int fwd_port_of(const struct fwd_state *fwd, const char *name)
+{
+	int k;
+
+	for (k = 0; k < FWD_NPORTS; k++)
+		if (strcmp(name, fwd->ports[k].name) == 0)
+			return k;
+	return -1;
+}
+
+/* Kernel neighbours on the front-panel ports, both families, by netlink --
+ * IPv6 neighbours are in no /proc file. */
+struct fib_neigh {
+	int family;
+	uint8_t addr[16];
+	uint8_t mac[6];
+	int port;
+};
+
+static unsigned neigh_dump(const struct fwd_state *fwd, struct fib_neigh *out, unsigned max)
+{
+	struct {
+		struct nlmsghdr nh;
+		struct ndmsg nd;
+	} req;
+	static char buf[32768];
+	unsigned n = 0;
+	int fd, done = 0;
+
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+	if (fd < 0)
+		return 0;
+	memset(&req, 0, sizeof req);
+	req.nh.nlmsg_len = NLMSG_LENGTH(sizeof(struct ndmsg));
+	req.nh.nlmsg_type = RTM_GETNEIGH;
+	req.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+	req.nd.ndm_family = AF_UNSPEC;
+	if (send(fd, &req, req.nh.nlmsg_len, 0) < 0) {
+		close(fd);
+		return 0;
+	}
+	while (!done) {
+		ssize_t len = recv(fd, buf, sizeof buf, 0);
+		struct nlmsghdr *h;
+
+		if (len <= 0)
+			break;
+		for (h = (struct nlmsghdr *)(void *)buf; NLMSG_OK(h, (unsigned)len);
+		     h = NLMSG_NEXT(h, len)) {
+			struct ndmsg *nd = NLMSG_DATA(h);
+			struct rtattr *rta;
+			int rl, have_dst = 0, have_ll = 0, port;
+			char ifn[IF_NAMESIZE];
+			struct fib_neigh e;
+
+			if (h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR) {
+				done = 1;
+				break;
+			}
+			if (h->nlmsg_type != RTM_NEWNEIGH ||
+			    !(nd->ndm_state & (NUD_REACHABLE | NUD_STALE | NUD_DELAY |
+					       NUD_PROBE | NUD_PERMANENT)) ||
+			    if_indextoname((unsigned)nd->ndm_ifindex, ifn) == NULL ||
+			    (port = fwd_port_of(fwd, ifn)) < 0)
+				continue;
+			memset(&e, 0, sizeof e);
+			e.family = nd->ndm_family;
+			e.port = port;
+			rl = (int)RTM_PAYLOAD(h);
+			for (rta = RTM_RTA(nd); RTA_OK(rta, rl); rta = RTA_NEXT(rta, rl)) {
+				if (rta->rta_type == NDA_DST &&
+				    RTA_PAYLOAD(rta) == (e.family == AF_INET ? 4u : 16u)) {
+					memcpy(e.addr, RTA_DATA(rta), RTA_PAYLOAD(rta));
+					have_dst = 1;
+				} else if (rta->rta_type == NDA_LLADDR && RTA_PAYLOAD(rta) == 6) {
+					memcpy(e.mac, RTA_DATA(rta), 6);
+					have_ll = 1;
+				}
+			}
+			if (have_dst && have_ll && n < max)
+				out[n++] = e;
+		}
+	}
+	close(fd);
+	return n;
+}
+
+static void fib_sync(struct fm6000 *d, const struct fwd_state *fwd)
+{
+	/* Next hops are (MAC, port), with an index that stays put: IPv4 .25 and
+	 * its IPv6 link-local are one neighbour and share one entry. */
+	static struct { uint8_t mac[6]; int port; } nh_key[FIB_MAX_NH];
+	static unsigned nh_used;
+	static uint64_t last_sig;
+	static int have_last;
+	static struct fib_neigh ne[2 * FIB_MAX_NH];
+	static struct fm_fib6_route rt6[FIB_MAX_RT];
+	struct fm_fib_nh nh[FIB_MAX_NH];
+	struct fm_fib_route rt[FIB_MAX_RT];
+	unsigned nnh = 0, nrt = 0, nrt6 = 0, nne, nent = 0, k, j;
+	uint64_t sig = 1469598103934665603ull;
+	struct ifaddrs *ifa, *p;
+	char line[256];
+	FILE *f;
+	int rv, rv6 = FM_OK;
+
+#define RT_ADD(n_, l_, h_) do { if (nrt < FIB_MAX_RT) { \
+	rt[nrt].net = (n_); rt[nrt].plen = (uint8_t)(l_); rt[nrt].nh = (h_); nrt++; } } while (0)
+#define RT6_ADD(a_, l_, h_) do { if (nrt6 < FIB_MAX_RT) { \
+	memcpy(rt6[nrt6].addr, (a_), 16); rt6[nrt6].plen = (uint8_t)(l_); rt6[nrt6].nh = (h_); nrt6++; } } while (0)
+
+	if (getifaddrs(&ifa) != 0)
+		return;
+	for (p = ifa; p != NULL; p = p->ifa_next) {
+		if (p->ifa_addr == NULL)
+			continue;
+		if (p->ifa_addr->sa_family == AF_INET && p->ifa_netmask != NULL) {
+			uint32_t a = ntohl(((const struct sockaddr_in *)(const void *)p->ifa_addr)->sin_addr.s_addr);
+			uint32_t m = ntohl(((const struct sockaddr_in *)(const void *)p->ifa_netmask)->sin_addr.s_addr);
+
+			if ((a >> 24) == 127)
+				continue;
+			RT_ADD(a, 32, -1);
+			if (fwd_port_of(fwd, p->ifa_name) >= 0)
+				RT_ADD(a & m, __builtin_popcount(m), -1);
+		} else if (p->ifa_addr->sa_family == AF_INET6) {
+			const uint8_t *a6 = ((const struct sockaddr_in6 *)(const void *)p->ifa_addr)->sin6_addr.s6_addr;
+
+			/* Global addresses only; link-local is covered by fe80::/10. */
+			if ((a6[0] & 0xe0) == 0x20)
+				RT6_ADD(a6, 128, -1);
+		}
+	}
+	freeifaddrs(ifa);
+	{
+		static const uint8_t ll[16] = { 0xfe, 0x80 };
+
+		RT6_ADD(ll, 10, -1);
+	}
+
+	nne = neigh_dump(fwd, ne, 2 * FIB_MAX_NH);
+	for (k = 0; k < nne; k++) {
+		int idx;
+
+		for (j = 0; j < nh_used; j++)
+			if (nh_key[j].port == ne[k].port && memcmp(nh_key[j].mac, ne[k].mac, 6) == 0)
+				break;
+		if (j == nh_used) {
+			if (nh_used >= FIB_MAX_NH)
+				continue;
+			memcpy(nh_key[j].mac, ne[k].mac, 6);
+			nh_key[j].port = ne[k].port;
+			nh_used++;
+		}
+		idx = (int)(FIB_NH_BASE + j);
+		for (j = 0; j < nnh && nh[j].index != (unsigned)idx; j++)
+			;
+		if (j == nnh && nnh < FIB_MAX_NH) {
+			nh[nnh].index = (unsigned)idx;
+			memcpy(nh[nnh].mac, ne[k].mac, 6);
+			nh[nnh].vlan = fwd->ports[ne[k].port].tx_vlan;
+			nnh++;
+		}
+		if (ne[k].family == AF_INET)
+			RT_ADD(((uint32_t)ne[k].addr[0] << 24) | ((uint32_t)ne[k].addr[1] << 16) |
+			       ((uint32_t)ne[k].addr[2] << 8) | ne[k].addr[3], 32, idx);
+		else if ((ne[k].addr[0] & 0xe0) == 0x20)
+			RT6_ADD(ne[k].addr, 128, idx);
+	}
+
+	/* The next hop for a gateway, by address and port; -1 (CPU) if unresolved. */
+#define NH_OF(fam_, a_, port_) ({ int h_ = -1; \
+	for (unsigned q_ = 0; q_ < nne; q_++) \
+		if (ne[q_].family == (fam_) && ne[q_].port == (port_) && \
+		    memcmp(ne[q_].addr, (a_), (fam_) == AF_INET ? 4 : 16) == 0) \
+			for (unsigned r_ = 0; r_ < nh_used; r_++) \
+				if (nh_key[r_].port == (port_) && memcmp(nh_key[r_].mac, ne[q_].mac, 6) == 0) \
+					h_ = (int)(FIB_NH_BASE + r_); \
+	h_; })
+
+	/* IPv4 routes: "Iface Destination Gateway Flags RefCnt Use Metric Mask",
+	 * host-order hex. */
+	if ((f = fopen("/proc/net/route", "r")) != NULL) {
+		while (fgets(line, sizeof line, f) != NULL) {
+			char dev[32];
+			unsigned dst, gw, fl, mask;
+			uint8_t g[4];
+			int port;
+
+			if (sscanf(line, "%31s %x %x %x %*s %*s %*s %x", dev, &dst, &gw, &fl, &mask) != 5 ||
+			    (port = fwd_port_of(fwd, dev)) < 0 || gw == 0 || !(fl & 0x1u))
+				continue;
+			memcpy(g, &gw, 4);	/* network order in memory */
+			RT_ADD(ntohl(dst) & ntohl(mask), __builtin_popcount(mask), NH_OF(AF_INET, g, port));
+		}
+		fclose(f);
+	}
+
+	/* IPv6 routes: "dst plen src splen nexthop metric ref use flags dev". */
+	if ((f = fopen("/proc/net/ipv6_route", "r")) != NULL) {
+		while (fgets(line, sizeof line, f) != NULL) {
+			char dsts[40], nhs[40], dev[32];
+			unsigned plen, fl;
+			uint8_t dst[16], gw[16];
+			int port, zero = 1;
+
+			if (sscanf(line, "%32s %x %*s %*s %32s %*s %*s %*s %x %31s", dsts, &plen, nhs, &fl, dev) != 5 ||
+			    (port = fwd_port_of(fwd, dev)) < 0 || (fl & 0x80000000u) || plen > 128)
+				continue;
+			for (j = 0; j < 16; j++) {
+				unsigned x, y;
+
+				sscanf(dsts + 2 * j, "%2x", &x);
+				sscanf(nhs + 2 * j, "%2x", &y);
+				dst[j] = (uint8_t)x;
+				gw[j] = (uint8_t)y;
+				if (y)
+					zero = 0;
+			}
+			if (dst[0] == 0xff || (dst[0] == 0xfe && (dst[1] & 0xc0) == 0x80))
+				continue;	/* multicast, link-local: handled above */
+			RT6_ADD(dst, plen, zero ? -1 : NH_OF(AF_INET6, gw, port));
+		}
+		fclose(f);
+	}
+#undef NH_OF
+#undef RT_ADD
+#undef RT6_ADD
+
+	/* Fingerprint the inputs; reprogram only on change. */
+	for (k = 0; k < nrt; k++)
+		sig = (sig ^ (((uint64_t)rt[k].net << 16) ^ ((uint64_t)rt[k].plen << 8) ^
+			      (uint64_t)(uint32_t)rt[k].nh)) * 1099511628211ull;
+	for (k = 0; k < nrt6; k++) {
+		for (j = 0; j < 16; j++)
+			sig = (sig ^ rt6[k].addr[j]) * 1099511628211ull;
+		sig = (sig ^ ((uint64_t)rt6[k].plen << 8) ^ (uint64_t)(uint32_t)rt6[k].nh) * 1099511628211ull;
+	}
+	for (k = 0; k < nnh; k++)
+		for (j = 0; j < 6; j++)
+			sig = (sig ^ nh[k].mac[j] ^ ((uint64_t)nh[k].index << 8)) * 1099511628211ull;
+	if (have_last && sig == last_sig)
+		return;
+
+	pthread_mutex_lock(&fm_cfg_lock);
+	rv = fm_fib_program(d, nh, nnh, rt, nrt, &nent);
+	if (rv == FM_OK)
+		rv6 = fm_fib6_program(d, rt6, nrt6);
+	pthread_mutex_unlock(&fm_cfg_lock);
+	{
+		char b2[200];
+
+		snprintf(b2, sizeof b2,
+			 "nosd-fm6000: fib: %u v4 routes -> %u entries (%s), %u v6 routes (%s), %u next hops",
+			 nrt, nent, rv == FM_OK ? "ok" : "FAILED", nrt6,
+			 rv != FM_OK ? "skipped" : rv6 == FM_OK ? "ok" : "FAILED", nnh);
+		kmsg(b2);
+	}
+	if (rv == FM_OK && rv6 == FM_OK) {
+		last_sig = sig;
+		have_last = 1;
+	}
+}
+
 static void *fwd_thread(void *arg)
 {
 	struct fwd_state *fwd = arg;
@@ -1388,6 +1678,7 @@ static void *fwd_thread(void *arg)
 			time_t now = time(NULL);
 			if (now - last_log >= 1) {
 				last_log = now;
+				fib_sync(fwd->dma.d, fwd);
 				/* Dump first 4 TX descriptor STATUS bytes for diagnosis */
 				{
 					const struct fm_dma_ring *r = &fwd->dma.tx;
@@ -3876,8 +4167,52 @@ static int start_forwarding(struct fm6000 *d)
 	g_fwd.ports[1].name     = "et2";
 	g_fwd.ports[1].glort    = 2;
 	g_fwd.ports[1].tx_dglort = 2;	/* install367: GLORT_RAM[0] base 1 -> dmask[glort+1]; dmask[3] = port 20 */
-	g_fwd.ports[1].tx_vlan  = 0x3ef;	/* install367: et2 routed VLAN (programmed live; not in the EOS tables) */
+	g_fwd.ports[1].tx_vlan  = 0x3ef;	/* install367: et2 routed VLAN */
 	g_fwd.ports[1].tap_fd   = fm_tap_create("et2");
+
+	/*
+	 * install369: program both ports as routed ports. For et1 this writes
+	 * exactly what the forwarding chip already holds; et2 had no VLAN of
+	 * its own and received nothing until these were written by hand.
+	 * VLAN 1006/1007 and GLORT = front-panel number are this board's
+	 * convention, kept so et1's existing entries stay valid.
+	 */
+	{
+		static const struct fm_routed_port rps[FWD_NPORTS] = {
+			{ 40, 1, 0x3ee },	/* et1 */
+			{ 20, 2, 0x3ef },	/* et2 */
+		};
+		uint8_t mac[6];
+		char b[160];
+		int rv0, rv1, rvm;
+
+		pthread_mutex_lock(&fm_cfg_lock);
+		rv0 = fm_routed_port(d, &rps[0]);
+		rv1 = fm_routed_port(d, &rps[1]);
+		rvm = fm_router_mac(d, mac);
+		pthread_mutex_unlock(&fm_cfg_lock);
+		snprintf(b, sizeof b, "nosd-fm6000: install369: routed ports et1 %s, et2 %s",
+			 rv0 == FM_OK ? "ok" : "FAILED", rv1 == FM_OK ? "ok" : "FAILED");
+		kmsg(b);
+
+		/*
+		 * The CPU interfaces take the router MAC the chip's DMAC CAM
+		 * accepts; any other MAC and unicast to them never reaches the
+		 * CPU. Read from the chip, so it is right for whatever that CAM
+		 * was programmed with rather than for one chassis.
+		 */
+		if (rvm == FM_OK) {
+			for (i = 0; i < FWD_NPORTS; i++)
+				if (g_fwd.ports[i].tap_fd >= 0 &&
+				    fm_tap_set_mac(g_fwd.ports[i].name, mac) != 0)
+					rvm = FM_ERR;
+		}
+		snprintf(b, sizeof b,
+			 "nosd-fm6000: install369: router MAC %02x:%02x:%02x:%02x:%02x:%02x on et1/et2 %s",
+			 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+			 rvm == FM_OK ? "ok" : "FAILED");
+		kmsg(b);
+	}
 
 	for (i = 0; i < FWD_NPORTS; i++) {
 		if (g_fwd.ports[i].tap_fd < 0)

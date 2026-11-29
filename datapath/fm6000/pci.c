@@ -1872,6 +1872,8 @@ int fm_check_offbus(struct fm6000 *d)
 	return 0;
 }
 
+pthread_mutex_t fm_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
+
 int fm_is_bank(uint32_t word)
 {
 	return word >= FM6000_BANK_STATS_BASE &&

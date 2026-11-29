@@ -245,7 +245,9 @@ static void answer(FILE *out, const char *req)
 				return;
 			}
 			memset(&rep, 0, sizeof(rep));
+			pthread_mutex_lock(&fm_cfg_lock);
 			rv = fm_lane_enable(sock_dev, p, &rep);
+			pthread_mutex_unlock(&fm_cfg_lock);
 			if (rv != FM_OK) {
 				fprintf(out,
 					"{\"ok\":false,\"error\":\"lane enable failed at step %d\"}\n",
