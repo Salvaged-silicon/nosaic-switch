@@ -45,3 +45,14 @@ rather than ours (hardware.md, "Where it lives, and what ours parses");
   images by decision rather than by index; `directed_input()` aims a key at a
   rule's conditions. See hardware.md, "L2 action resolution".
 - `fields.py` / `regdb.py` -- register map and field layouts from the header.
+
+## `lab/` -- the pipeline, judged by traffic
+
+`pipeline_suite.py` sends frames from the AS5610 into et1/et2 and records where
+each went: to the CPU, out of the ASIC, what the kernel replied. 22 cases --
+routed transit v4/v6, TTL 1, bad checksum, traffic to the switch, ARP, OSPF,
+OSPFv3, ND, LLDP, IS-IS, broadcast, multicast, foreign DMAC; and in VLAN 100,
+flooding, learning, known unicast, BPDUs. `baseline.json` is the disposition of
+every case under the capture's pipeline (install383, 2026-11-29); a pipeline
+of our own has to match it (`--expect baseline.json`). `sniff.c`/`sendraw.c`
+are the two tools it runs on the hosts.
