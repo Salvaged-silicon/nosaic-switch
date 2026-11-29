@@ -34,7 +34,55 @@ Knowledge is not an artifact. Reading Intel's datasheet and implementing what it
 documents is how every driver is written; a datasheet is fetched rather than
 committed, as on every other board.
 
-## STATUS — 2026-09-28
+## STATUS — 2026-11-29 (install368, commit 021ba3d)
+
+Read this first. The 2026-09-28 status below it is kept for the record and is
+superseded: ports receive, the ring question was overtaken, and one port talks.
+
+### Working, verified on hardware
+
+- **et1 passes traffic through the FM6000 to the CPU and back.** Ping to the
+  AS5610 swp6 at 0% loss, about 2 ms; ARP resolves by itself; OSPFv2 and OSPFv3
+  Full; 14 routes learned; a remote router answers. That is M5 for one port.
+- **Packet DMA works** in both directions, with the frame format settled: an
+  inline ISL tag in the order {FTYPE, VLAN, SGLORT, DGLORT}, a 4-byte FCS
+  placeholder on TX, padding to 60 bytes (shorter frames are dropped silently),
+  and a 4-byte FCS stripped on RX.
+- **Both lanes lock** (et1 and et2), and the EPL MAC is configured. Without
+  `MAC_CFG` at lane base + `0x10` the link comes up and no frame crosses it.
+- **et2 receives**, but only with live writes not yet in code: VLAN 1007, the
+  mapper source-port and VID entries, the MOD destination tag and an L2F entry.
+
+### Not working
+
+- **et2 does not transmit.** CPU frames enter the pipeline and never leave
+  port 20, even in et1's VLAN. The cabling, the EOS EPL16 writes, the SerDes TX
+  config, ESCHED DRR/IFG, SAF, LBS, the L2AR flags CAM and the FFU BST are
+  ruled out.
+- **Nothing is forwarded in hardware.** Every frame so far ends at the CPU.
+- **Ports 3–52** have no per-port config at all; the glort, VLAN and dmask
+  values are written for two ports by hand.
+
+### ⚠ The bring-up is a replay, and that breaks this board's rule
+
+The boot that works plays about 300,000 EOS-trace entries at the chip
+(`player_eos.h`, `player2_eos.h`, `player3_eos.h`, `epl_eos.h`, `ring_eos.h`,
+`bist_eos.h`, `crm_eos.h`). That is exactly the **register replay** ruled out at
+the top of this file. It is acceptable as an oracle-driven stepping stone, not
+as the result: these headers are gitignored, so the committed `main.c` does not
+build anywhere they have not been regenerated, and nothing here can go to `main`
+until they are replaced by code that knows what it writes.
+
+Two traps that wasted time, so nobody repeats them:
+
+- `SWEEPER_CFG_4 = 0x2000` written after DMA init **stalls the pipeline**. Table
+  reads return 0, then kill the chip, and writes wedge after a few dozen. Most
+  earlier "touching X kills the chip" results were this.
+- Multi-word table entries **commit on their last word** through a shared
+  staging register. Always write every word in order, or the entry picks up
+  whatever was staged last.
+
+## STATUS — 2026-09-28 (superseded)
 
 Read this before the checklist below, which has grown organically and whose
 milestone headings no longer track reality (M1 is marked done and still carries
@@ -1009,20 +1057,26 @@ invented: it is the order the vendor sequence's own splice points imply.
 
 ## M5 — packets reach the CPU
 
-- [ ] packet DMA ring at BAR0+`0x5000`, TX and RX, without an IOMMU. **This is
-      implementation from a specification**: §7.11 documents the engine and
-      Table 7-5 the 16-byte descriptor (Status / Length / Buffer-Addr-Lo /
-      Buffer-Addr-Hi), power-of-two rings, 32-byte aligned
-- [ ] the CPU port's frame format. Table 7-8 gives the F64/ISL tag as **7 bytes
-      at L2 offset 12** (DGLORT/SGLORT/SWPRI/USER/FTYPE); the prior work on this
-      chassis measured **8** there. Settle which on the bench — the tag goes
-      inline in the frame, not in the descriptor field that looks like it
+- [x] packet DMA ring at BAR0+`0x5000`, TX and RX, without an IOMMU —
+      working on hardware, install368
+- [x] the CPU port's frame format — **8 bytes** inline at L2 offset 12, in the
+      order {FTYPE `0x0100`, VLAN, SGLORT `0xff00`, DGLORT}; tag modes in the
+      descriptor do not work. TX also needs a 4-byte FCS placeholder and a
+      60-byte minimum
+- [x] **et1 to the CPU, end to end** — ping, ARP, OSPFv2/v3 Full
+- [ ] **et2 to the CPU** — RX works with live writes; TX never leaves port 20
+- [ ] the live et2 writes, the router MAC (`44:4c:a8:31:5d:ab`, which the DMAC
+      CAM holds) and `/mnt/flash/fpsetup.sh` moved into code; the MAC read from
+      prefdl, not hardcoded
 - [ ] a tap per front-panel port, bridged the way `datapath/common/tapbridge.c`
-      does it for every other board
+      does it for every other board — exists for et1/et2 only, with per-port
+      values written by hand
 
 ## M6 — it forwards
 
-- [ ] L2 in hardware between two front-panel ports
+- [ ] per-port config generated from `portmap.h` for all 52 ports — glort,
+      VLAN, dmask, mapper and MOD entries — not two hand-written ones
+- [ ] L2 in hardware between two front-panel ports — gated on et2 TX
 - [ ] L3, and the FIB mirror that every other datapath already shares
 - [ ] `nosd-fm6000` answering the same switch-api socket as every other provider,
       so nothing above it knows the chip changed
