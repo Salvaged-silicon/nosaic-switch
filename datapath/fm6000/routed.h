@@ -38,6 +38,12 @@ int fm_dmask_add_port(struct fm6000 *d, unsigned hwport);
 int fm_router_mac(struct fm6000 *d, uint8_t mac[6]);
 
 /*
+ * The FIB's own starting state: the CPU receive next hop, and both IPv4 BST
+ * slices empty. Run once at boot, before fm_fib_program().
+ */
+int fm_fib_init(struct fm6000 *d, unsigned *written);
+
+/*
  * Program the hardware IPv4 FIB from scratch: next hops, then a fresh BST
  * partition built from the routes, then an atomic flip. A route's nh is a
  * next-hop index from nh[], or -1 for the CPU (receive, and anything the

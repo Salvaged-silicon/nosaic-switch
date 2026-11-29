@@ -1,0 +1,163 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * The registers NOSaic writes itself rather than taking from the capture.
+ * See replay.h.
+ *
+ * Each range is a whole register (base to the end of its last entry), from
+ * the FM6000 register map, so a playback write anywhere in it is skipped.
+ * The generators were run against an empty register file and compared with
+ * the capture's final state, 2026-11-29:
+ *
+ *   lbs     LBS_CAM                          55 of 55 equal
+ *   saf     SAF_MATRIX + the rest of 0xa0000 168 of 168 equal (+216 zeros
+ *                                            to ports the capture leaves at
+ *                                            their reset value)
+ *   cmrest  CM maps, pause, shared/soft WMs  701 of 701 equal
+ *   cmwm    CM per-port watermarks           6512 of 6512 equal
+ *   parser  PARSER_INIT_FIELDS               303 of 304 equal; the other is
+ *                                            et1's routed VLAN, which
+ *                                            fm_routed_port() writes
+ *   vidtab  L2L_IVID1/EVID1/IVID2/EVID2      24568 of 24570 equal; the other
+ *                                            two are VLAN 1006, rewritten by
+ *                                            fm_routed_port()
+ *   tables  ERL_CFG, CM_PORT_TXMP_IP_WM      1548 of 1548 equal
+ *           HASH_*_PTABLE                    ours by design: well-mixed tables
+ *                                            from a fixed seed, not the
+ *                                            capture's (see tables.c)
+ *   porttab 14 per-port tables (porttab.c)   1220 of 1221 equal; the other is
+ *                                            et1's MAPPER_SRC_PORT, which
+ *                                            fm_routed_port() writes
+ *   fib     NEXTHOP 7, FFU_BST_KEY/ACTION    ours: the CPU receive next hop
+ *           slices 2-3, partitions 14-15     (equal to the capture's), and
+ *                                            the IPv4 BST cleared for
+ *                                            fm_fib_program() to fill --
+ *                                            the capture's are a stale FIB
+ *
+ * and no capture write in any of these registers is one the generator does
+ * not make. That is the bar for adding a range here.
+ */
+#include <stddef.h>
+
+#include "cmrest.h"
+#include "cmwm.h"
+#include "lbs.h"
+#include "parser.h"
+#include "porttab.h"
+#include "pci.h"
+#include "routed.h"
+#include "replay.h"
+#include "saf.h"
+#include "tables.h"
+#include "vidtab.h"
+
+static const struct {
+	uint32_t lo, hi;
+	const char *by;
+} owned[] = {
+	{ 0x006100u, 0x006198u, "porttab" },	/* EACL_CAM2 */
+	{ 0x00b400u, 0x00bc00u, "tables" },	/* HASH_LAYER2_ROTA/ROTB_PTABLE */
+	{ 0x014000u, 0x01404cu, "lbs" },	/* LBS_CAM */
+	{ 0x020800u, 0x020cfcu, "tables" },	/* CM_PORT_TXMP_IP_WM */
+	{ 0x032000u, 0x038000u, "vidtab" },	/* L2L_EVID1/IVID1/EVID2/IVID2 */
+	{ 0x0a0000u, 0x0a0200u, "saf" },	/* SAF_MATRIX and its tail */
+	{ 0x108000u, 0x108098u, "porttab" },	/* PARSER_INIT_STATE */
+	{ 0x108200u, 0x108330u, "parser" },	/* PARSER_INIT_FIELDS */
+	{ 0x110000u, 0x110006u, "cmrest" },	/* CM_RXMP/TXMP/TC_MAP */
+	{ 0x110100u, 0x110198u, "cmrest" },	/* CM_BSG_MAP */
+	{ 0x112200u, 0x112201u, "cmrest" },	/* CM_GLOBAL_WM */
+	{ 0x112210u, 0x112220u, "cmrest" },	/* CM_SHARED_RXMP_WM */
+	{ 0x112800u, 0x112cbcu, "cmwm" },	/* CM_PORT_RXMP_PRIVATE_WM */
+	{ 0x113000u, 0x1134c0u, "cmwm" },	/* CM_PORT_RXMP_HOG_WM */
+	{ 0x113800u, 0x113d00u, "cmwm" },	/* CM_PORT_TXMP_PRIVATE_WM */
+	{ 0x114000u, 0x114500u, "cmwm" },	/* CM_PORT_TXMP_HOG_WM */
+	{ 0x114800u, 0x114810u, "cmrest" },	/* CM_RXMP_SOFT_DROP_WM */
+	{ 0x115000u, 0x1154bcu, "cmwm" },	/* CM_PORT_RXMP_PAUSE_ON_WM */
+	{ 0x115800u, 0x115cbcu, "cmwm" },	/* CM_PORT_RXMP_PAUSE_OFF_WM */
+	{ 0x116000u, 0x11600cu, "cmrest" },	/* CM_SHARED_RXMP_PAUSE_ON_WM */
+	{ 0x116010u, 0x11601cu, "cmrest" },	/* CM_SHARED_RXMP_PAUSE_OFF_WM */
+	{ 0x116100u, 0x116198u, "cmrest" },	/* CM_TC_PC_MAP */
+	{ 0x116200u, 0x11624cu, "cmrest" },	/* CM_PC_RXMP_MAP */
+	{ 0x116400u, 0x116530u, "cmrest" },	/* CM_PAUSE_CFG */
+	{ 0x117000u, 0x1174bcu, "tables" },	/* ERL_CFG */
+	{ 0x117800u, 0x11784cu, "porttab" },	/* ERL_CFG_IFG */
+	{ 0x123000u, 0x123098u, "porttab" },	/* MAPPER_SRC_PORT_TABLE */
+	{ 0x123f00u, 0x123f98u, "porttab" },	/* MAPPER_QOS_PER_PORT_VPRI1 */
+	{ 0x124000u, 0x124098u, "porttab" },	/* MAPPER_QOS_PER_PORT_VPRI2 */
+	{ 0x124100u, 0x124198u, "porttab" },	/* MAPPER_QOS_PER_PORT_W4 */
+	{ 0x15f000u, 0x15f04cu, "porttab" },	/* MOD_MAP_DATA_W16E */
+	{ 0x15f080u, 0x15f0ccu, "porttab" },	/* MOD_MAP_DATA_W16F */
+	{ 0x15f280u, 0x15f2ccu, "porttab" },	/* MOD_TX_PORT_TAG */
+	{ 0x15f300u, 0x15f34cu, "porttab" },	/* MOD_DST_PORT_TAG */
+	{ 0x15f600u, 0x15f64cu, "porttab" },	/* MOD_TX_PAUSE_QUANTA */
+	{ 0x15f680u, 0x15f6ccu, "porttab" },	/* MOD_MIN_LENGTH */
+	{ 0x15f700u, 0x15f74cu, "porttab" },	/* MCAST_LOOPBACK_SUPPRESS */
+	{ 0x16000eu, 0x160010u, "fib" },	/* NEXTHOP 7: CPU receive */
+	{ 0x327000u, 0x328000u, "fib" },	/* FFU_BST_ACTION slice 2, part 14-15 */
+	{ 0x32b800u, 0x32c000u, "fib" },	/* FFU_BST_KEY    slice 2, part 14-15 */
+	{ 0x337000u, 0x338000u, "fib" },	/* FFU_BST_ACTION slice 3, part 14-15 */
+	{ 0x33b800u, 0x33c000u, "fib" },	/* FFU_BST_KEY    slice 3, part 14-15 */
+	{ 0x3fc400u, 0x3fc800u, "tables" },	/* HASH_LAYER3_PTABLE */
+};
+
+#define NOWNED (sizeof owned / sizeof owned[0])
+
+int fm_replay_owned(uint32_t word)
+{
+	size_t i;
+
+	if (word < owned[0].lo || word >= owned[NOWNED - 1].hi)
+		return 0;
+	for (i = 0; i < NOWNED; i++)
+		if (word >= owned[i].lo && word < owned[i].hi)
+			return 1;
+	return 0;
+}
+
+int fm_replay_generate(struct fm6000 *d, unsigned *written)
+{
+	struct fm_cmwm_report wm;
+	unsigned n = 0, total = 0;
+	int rv;
+
+	*written = 0;
+	if ((rv = fm_vidtab_init(d, &n)) != FM_OK)
+		return rv;
+	total += n;
+	if ((rv = fm_porttab_init(d, &n)) != FM_OK)
+		return rv;
+	total += n;
+	if ((rv = fm_fib_init(d, &n)) != FM_OK)
+		return rv;
+	total += n;
+	if ((rv = fm_tables_init(d, &n)) != FM_OK)
+		return rv;
+	total += n;
+	if ((rv = fm_saf_init(d, &n)) != FM_OK)
+		return rv;
+	total += n;
+	if ((rv = fm_lbs_init(d, &n)) != FM_OK)
+		return rv;
+	total += n;
+	if ((rv = fm_cmrest_init(d, &n)) != FM_OK)
+		return rv;
+	total += n;
+	if ((rv = fm_cmwm_init(d, &wm)) != FM_OK)
+		return rv;
+	if ((rv = fm_parser_fields_init(d, &n)) != FM_OK)
+		return rv;
+	total += n;
+	*written = total;
+	return FM_OK;
+}
+
+unsigned fm_replay_nowned(void)
+{
+	return (unsigned)NOWNED;
+}
+
+void fm_replay_range(unsigned i, uint32_t *lo, uint32_t *hi, const char **by)
+{
+	*lo = i < NOWNED ? owned[i].lo : 0;
+	*hi = i < NOWNED ? owned[i].hi : 0;
+	*by = i < NOWNED ? owned[i].by : "";
+}

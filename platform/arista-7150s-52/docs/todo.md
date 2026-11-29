@@ -64,6 +64,26 @@ superseded: ports receive, the ring question was overtaken, and one port talks.
 - **Ports 3–52** have no per-port config at all; the glort, VLAN and dmask
   values are written for two ports by hand.
 
+### Retiring the replay (install377-380)
+
+Blocks are taken out of the playback one generator at a time (`replay.c`): a
+generator owns whole registers once, run against an empty register file, it
+writes every address the capture writes there with the same value. The
+playback then skips those registers and our code writes them afterwards.
+`/mnt/flash/replay-full` puts the capture back in charge for an A/B boot.
+
+| Build | Generators | Captured writes skipped | On hardware |
+|---|---|---|---|
+| install377 | saf, lbs, cmrest, cmwm, parser fields | 77,332 | 8,539 owned words equal to a full-replay boot |
+| install378 | + vidtab (VLAN tables), tables (ERL, TXMP WM, own hash tables) | 132,625 | 35,603 equal |
+| install379 | + fib (CPU receive next hop, IPv4 BST cleared) | 140,971 | FIB built from nothing |
+| install380 | + porttab (14 per-port tables) | 150,841 | 37,124 equal |
+
+Each with pings, OSPF/OSPFv3 Full and IPv4/IPv6 transit through the ASIC.
+About 46,000 captured addresses remain: the parser microcode (~17k), L2AR
+(~15k) and L3AR (~4k) policy, MOD's rewrite programs (~4k), the address
+classes and GLORT map those policies key on, ESCHED, and the cold boot.
+
 ### ⚠ The bring-up is a replay, and that breaks this board's rule
 
 The boot that works plays about 300,000 EOS-trace entries at the chip

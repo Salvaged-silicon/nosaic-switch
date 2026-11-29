@@ -240,9 +240,16 @@ int fm_router_mac(struct fm6000 *d, uint8_t mac[6])
 #define NH_RECV_W1		(BST_ACT_ROUTE | (3u << 15))	/* receive: precedence 3 */
 #define NH_ROUTE_W1		(BST_ACT_ROUTE | (2u << 15))	/* forward: precedence 2 */
 
-/* The receive next hop: the one the local /32s use -- exact match,
- * precedence 3 -- read from the live table, not assumed. Remembered, because
- * once this code owns the table it is the only place that says so. */
+/*
+ * The CPU's receive next hop: entry 7, whose W16A is GLORT 0xff15 -- inside
+ * the 0xff00-0xffff GLORT range that resolves to the CPU -- with the
+ * entry's TAG nibble 4 and W12A 0xfff, as a forwarding chip holds it.
+ * Written by fm_fib_init(), so the FIB no longer has to find it in a table
+ * someone else built.
+ */
+#define NH_RECV		7
+#define NH_RECV_W0	0x0000ff15u
+#define NH_RECV_W1W	0x4fff0000u
 static int g_recv_nh = -1;
 
 /*
@@ -275,24 +282,33 @@ static uint32_t nh_cmd(int nh, unsigned paths)
 	return (base & 0xffffu) | ((uint32_t)(r < 0 ? 0 : r) << 16);
 }
 
-static int find_recv_nh(struct fm6000 *d, unsigned part)
+int fm_fib_init(struct fm6000 *d, unsigned *written)
 {
-	unsigned i;
-	uint32_t w0, w1;
+	uint32_t w[2] = { NH_RECV_W0, NH_RECV_W1W }, a[2] = { BST_PLACEHOLDER_W0, 0 };
+	unsigned s3, part, i, n = 0;
+	int rv;
 
-	if (g_recv_nh >= 0)
-		return FM_OK;
-	for (i = 1; i < BST_ENTRIES; i++) {
-		if (fm_rd(d, BST_ACTION(BST_SLICE, part, i), &w0) != FM_OK ||
-		    fm_rd(d, BST_ACTION(BST_SLICE, part, i) + 1, &w1) != FM_OK)
-			return FM_ERR;
-		if ((w1 & BST_ACT_ROUTE) && BST_ACT_PREC(w1) == 3u &&
-		    BST_ACT_LPM(w0) == 0) {
-			g_recv_nh = (int)(w0 & 0xffffu);
-			return FM_OK;
-		}
-	}
-	return FM_ERR;
+	if ((rv = wr_n(d, NEXTHOP(NH_RECV), w, 2)) != FM_OK)
+		return rv;
+	n += 2;
+	/*
+	 * Both IPv4 BST slices, both partitions, empty: no key, no route.
+	 * Slice 3 is filled within a second by fm_fib_program(); slice 2, a
+	 * table of connected subnets in the capture, has nothing to do that
+	 * slice 3's connected routes do not already do.
+	 */
+	for (s3 = 2; s3 <= 3; s3++)
+		for (part = 14; part <= 15; part++)
+			for (i = 1; i < BST_ENTRIES; i++) {
+				if ((rv = fm_wr(d, BST_KEY(s3, part, i), 0)) != FM_OK ||
+				    (rv = wr_n(d, BST_ACTION(s3, part, i), a, 2)) != FM_OK)
+					return rv;
+				n += 3;
+			}
+	g_recv_nh = NH_RECV;
+	if (written != NULL)
+		*written = n;
+	return FM_OK;
 }
 
 int fm_fib_program(struct fm6000 *d, const struct fm_fib_nh *nh, unsigned nnh,
@@ -309,8 +325,8 @@ int fm_fib_program(struct fm6000 *d, const struct fm_fib_nh *nh, unsigned nnh,
 		return rv;
 	part = (r1 >> 8) & 0xfu;
 	q = part == 15u ? 14u : 15u;
-	if ((rv = find_recv_nh(d, part)) != FM_OK)
-		return rv;
+	if (g_recv_nh < 0)
+		g_recv_nh = NH_RECV;	/* fm_fib_init() writes it */
 
 	/* Next hops first, so nothing the new table points at is unwritten. */
 	for (i = 0; i < nnh; i++) {
