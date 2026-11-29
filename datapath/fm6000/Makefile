@@ -30,7 +30,7 @@ CFLAGS  += -DNOSAIC_QUERY_DRIVER=\"fm6000\"
 LDLIBS  += -lpthread
 
 COMMON_OBJS       = pci.o sbus.o spico.o serdes.o bist.o saf.o esched.o ssched.o cmwm.o cmrest.o parser.o lbs.o mrl.o crm.o memfill.o
-DAEMON_OBJS       = main.o boot.o pcie_init.o sock.o glort.o l2f.o ffu.o dma.o tap.o routed.o vlan.o replay.o vidtab.o tables.o porttab.o ucode.o inert.o $(COMMON_OBJS)
+DAEMON_OBJS       = main.o boot.o pcie_init.o sock.o glort.o l2f.o ffu.o dma.o tap.o routed.o vlan.o replay.o vidtab.o tables.o porttab.o ucode.o inert.o mod.o $(COMMON_OBJS)
 PROBE_OBJS        = probe.o boot.o pcie_init.o $(COMMON_OBJS)
 MEMFILL_OBJS      = memfill_main.o boot.o pcie_init.o $(COMMON_OBJS)
 PCIE_INIT_OBJS    = pcie_init_main.o pcie_init.o boot.o $(COMMON_OBJS)
@@ -60,10 +60,11 @@ l2f.o: l2f.c l2f.h pci.h
 dma.o: dma.c dma.h pci.h regs.h
 tap.o: tap.c tap.h
 routed.o: routed.c routed.h portmap.h pci.h
-replay.o: replay.c replay.h saf.h lbs.h cmrest.h cmwm.h parser.h vidtab.h tables.h porttab.h routed.h ucode.h inert.h pci.h
+replay.o: replay.c replay.h saf.h lbs.h cmrest.h cmwm.h parser.h vidtab.h tables.h porttab.h routed.h ucode.h inert.h mod.h pci.h
 vidtab.o: vidtab.c vidtab.h pci.h
 tables.o: tables.c tables.h portmap.h pci.h
 porttab.o: porttab.c porttab.h portmap.h pci.h
+mod.o: mod.c mod.h pci.h
 ucode.o: ucode.c ucode.h portmap.h pci.h
 inert.o: inert.c inert.h pci.h
 vlan.o: vlan.c vlan.h routed.h portmap.h pci.h
@@ -117,7 +118,7 @@ strip: nosd-fm6000 fm6000-probe fm6000-memfill fm6000-pcie-init fm6000-esched-in
 # Tests run on the build host, not the switch. Everything here that can be
 # checked without a chip should be, because the alternative is checking it on
 # a switch that goes off the bus when it disagrees with you.
-TESTS = esched-test parser-test lbs-test epl-test mrl-test vlan-test fib-test replay-test ucode-test
+TESTS = esched-test parser-test lbs-test epl-test mrl-test vlan-test fib-test replay-test ucode-test mod-test
 
 esched-test: esched_test.c esched.c esched.h portmap.h pci.h regs.h
 	$(CC) $(CFLAGS) -DFM6000_SKIP_PCIE_INLINE -o $@ esched_test.c esched.c
@@ -142,6 +143,9 @@ vlan-test: vlan_test.c vlan.c vlan.h routed.c routed.h portmap.h pci.h
 
 ucode-test: ucode_test.c ucode.c ucode.h portmap.h pci.h
 	$(CC) $(CFLAGS) -o $@ ucode_test.c ucode.c
+
+mod-test: mod_test.c mod.c mod.h pci.h
+	$(CC) $(CFLAGS) -o $@ mod_test.c mod.c
 
 mrl-test: mrl_test.c mrl.c mrl.h pci.h regs.h
 	$(CC) $(CFLAGS) -o $@ mrl_test.c mrl.c

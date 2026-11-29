@@ -66,17 +66,18 @@ def program(prog, key):
     for v in range(14):
         e = hit(prog, 17 + v, key)
         if e is not None:
-            vals += [b for b in prog['val'][v][e] if b[0]]
+            vals += [b + (pos,) for pos, b in enumerate(prog['val'][v][e]) if b[0]]
     return cmds, vals
 
 def value_bytes(vals, w8, w16):
     """Resolve value specs with data channels w8[0..7], w16[0..15]. Byte
     position within its slice (A..D) picks the 16-bit half (5-96)."""
     out = []
-    for n, (t, sel, c) in enumerate(vals):
-        # positions A,C take the high byte of a 16-bit source, B,D the low
+    for t, sel, c, pos in vals:
+        # within a slice, bytes A and C take the high byte of a 16-bit
+        # source, B and D the low (Table 5-96)
         if sel < 8: d = w8[sel]
-        else: d = (w16[sel - 16] >> (8 if n % 2 == 0 else 0)) & 0xff
+        else: d = (w16[sel - 16] >> (8 if pos % 2 == 0 else 0)) & 0xff
         P, Q, X, Y = d >> 4, d & 15, c >> 4, c & 15
         out.append({1: c, 2: d, 3: Q << 4 | P, 4: X << 4 | Q, 5: X << 4 | P, 6: P << 4 | Y, 7: Q << 4 | Y}[t])
     return out
@@ -160,4 +161,4 @@ if __name__ == '__main__':
         seen.setdefault(sig, []).append(key)
     for (cmds, vals), keys in sorted(seen.items(), key=lambda x: -len(x[1])):
         print(f'{len(keys):5d} keys e.g. {keys[0]:012x}: ' + ' ; '.join(mnemonic(c) for c in cmds) or '(no edit)')
-        print('        values: ' + ' '.join(('c%02x' % c) if t == 1 else f't{t}s{s}' + ('/%02x' % c if t > 3 else '') for t, s, c in vals))
+        print('        values: ' + ' '.join(('c%02x' % c) if t == 1 else f't{t}s{s}' + ('/%02x' % c if t > 3 else '') for t, s, c, _ in vals))

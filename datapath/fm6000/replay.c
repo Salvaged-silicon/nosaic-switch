@@ -61,6 +61,7 @@
 #include "cmrest.h"
 #include "cmwm.h"
 #include "inert.h"
+#include "mod.h"
 #include "lbs.h"
 #include "parser.h"
 #include "porttab.h"
@@ -119,6 +120,9 @@ static const struct {
 	{ 0x146a80u, 0x146b00u, "inert" },	/* L2AR_ACTION_STATS_IDX5AB */
 	{ 0x146c80u, 0x146d00u, "inert" },	/* L2AR_ACTION_STATS_IDX16A */
 	{ 0x147140u, 0x147150u, "inert" },	/* L2AR_IM */
+	{ 0x158000u, 0x159000u, "mod" },	/* MOD_CAM */
+	{ 0x159000u, 0x159280u, "mod" },	/* MOD_COMMAND_RAM */
+	{ 0x159400u, 0x159800u, "mod" },	/* MOD_VALUE_RAM */
 	{ 0x15f000u, 0x15f04cu, "porttab" },	/* MOD_MAP_DATA_W16E */
 	{ 0x15f080u, 0x15f0ccu, "porttab" },	/* MOD_MAP_DATA_W16F */
 	{ 0x15f280u, 0x15f2ccu, "porttab" },	/* MOD_TX_PORT_TAG */
@@ -190,6 +194,20 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 		if (fm_ucode_build(&u) != 0)
 			return FM_ERR;
 		if ((rv = fm_ucode_load(d, &u, &n)) != FM_OK)
+			return rv;
+		total += n;
+	}
+	{
+		static struct fm_mod m;
+		uint8_t mac[6];
+
+		/* Routed and PAUSE frames leave with the router MAC: the one
+		 * the mapper's DMAC CAM accepts, programmed before this runs. */
+		if ((rv = fm_router_mac(d, mac)) != FM_OK)
+			return rv;
+		if (fm_mod_build(&m, mac) != 0)
+			return FM_ERR;
+		if ((rv = fm_mod_load(d, &m, &n)) != FM_OK)
 			return rv;
 		total += n;
 	}

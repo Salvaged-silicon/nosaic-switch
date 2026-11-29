@@ -21,6 +21,10 @@ int fm_tables_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_O
 int fm_fib_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 int fm_porttab_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 int fm_inert_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
+struct fm_mod;
+int fm_router_mac(struct fm6000 *d, uint8_t mac[6]) { (void)d; (void)mac; return FM_OK; }
+int fm_mod_build(struct fm_mod *m, const uint8_t mac[6]) { (void)m; (void)mac; return 0; }
+int fm_mod_load(struct fm6000 *d, const struct fm_mod *m, unsigned *w) { (void)d; (void)m; *w = 0; return FM_OK; }
 struct fm_ucode;
 int fm_ucode_build(struct fm_ucode *u) { (void)u; return 0; }
 int fm_ucode_load(struct fm6000 *d, const struct fm_ucode *u, unsigned *w) { (void)d; (void)u; *w = 0; return FM_OK; }

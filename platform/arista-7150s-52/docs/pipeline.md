@@ -116,6 +116,35 @@ Key bits besides MOD_FLAGS: V1T inserts a tag {MOD_MAP_DATA.W16E (TPID),
 VPRI1/VID1}; V2T an outer one {W16F, VPRI2/VID2}; VID_EQ cancels the routed
 rewrite (multicast back onto its own VLAN); DST_PORT_TAG 0x002/0x132 (the CPU
 ports) inserts an F64 tag {QoS, MOD_DATA.W8D/E, VPRI1/VID1, MOD_DATA.W16A,
-W16B} after the MACs. NOSaic's own MOD program implements this table, keyed on
-the same flags -- the interface L2AR writes -- and is checked against the
-capture's program in modsim.py on every combination the table names.
+W16B} after the MACs.
+
+### Ours (`datapath/fm6000/mod.c`)
+
+NOSaic's own MOD program implements this table, keyed on the same flags --
+the interface L2AR writes -- with the router MAC read from the mapper's DMAC
+CAM rather than built in. Its layout: command slices 0 DMAC, 1 SMAC, 2 F64
+in, 3 802.1Q in, 4 F64 out, 5 V1T, 6 V2T, 7 EtherType, 8.. the IP header;
+PAUSE and PFC frames are built in the same slices. Comparing it with the
+capture's program frame by frame (`tools/l2ar/moddiff.py`, and every subset
+of flags 3, 4, 5, 8, 9, 14, 16, 17, 18, 20, 23 against every port class)
+pinned down what the table above leaves out:
+
+- 16 and 17 rewrite a MAC only with 14: a frame is routed when 14 is set.
+  Towards the CPU, frames arrive with 16/17 and no 14. install384 rewrote
+  those, and et2's traffic to the CPU was lost (the pipeline suite's
+  cpu-et2 cases).
+- 23 without 4 is a tag that came in and stays: the IP header is 4 bytes
+  later.
+- 4 (a tag in) and V1T (a tag out) each keep the trap's VLAN clear, and
+  flag 5's DGLORT, from applying. An F64 tag in (3) means there is no
+  802.1Q tag to delete.
+- Port 0 (DST_PORT_TAG 0x002) takes no L3 edits, except under trap 20 on a
+  routed frame. There the MACs are rewritten when 16 and 17 are both set,
+  and IPv4 is edited but IPv6 is not.
+
+One difference is kept on purpose. Flag 18 (PTP) towards a front port makes
+the capture's program skip the IP edits and set bits 7:6 of a byte deep in
+the payload (offset 63 for L2 PTP, 89 for IPv4). No PTP field explains that
+offset, and NOSaic runs no PTP, so ours leaves PTP frames to the ordinary
+edits. A routed PTP-over-UDP frame gets its TTL decremented, as routing
+requires.

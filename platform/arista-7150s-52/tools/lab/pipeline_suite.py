@@ -144,6 +144,11 @@ def main():
     if '--record' in args: i = args.index('--record'); rec = args[i + 1]; del args[i:i + 2]
     if '--expect' in args: i = args.index('--expect'); exp = args[i + 1]; del args[i:i + 2]
     cs = [c for c in cases() if not args or c['name'] in args]
+    # /tmp is empty after a reboot: without the sniffers every CPU case
+    # reads as "nothing arrived" (install384/385 looked broken for that)
+    for host, tools in ((SW, '/tmp/sniff'), (AS, '/tmp/sniff /tmp/sendraw')):
+        if 'missing' in sh(host, f'for t in {tools}; do [ -x $t ] || echo missing $t; done'):
+            sys.exit(f'{host}: {tools} needed -- copy them first (see the docstring)')
     got = {}
     for mode in ('routed', 'vlan'):
         m = [c for c in cs if c['mode'] == mode]
