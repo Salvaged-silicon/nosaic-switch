@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // initScript is the first userspace the machine runs.
@@ -233,24 +234,96 @@ mount_flash() {
     return 1
 }
 
+# ⚠ WAIT FOR THE DATA PARTITION TOO, NOT ONLY FOR THE FLASH.
+#
+# mount_flash() learned to wait for a USB stick; this lookup did not, and it is
+# the same race. The AS5610's disk is a USB DOM: on 2026-09-24 a new kernel
+# reached this line before usb-storage had attached sda, findfs found nothing,
+# and the box booted STATELESS -- tmpfs for /mnt/data, so no configuration, no
+# trial state and the image's stale management address -- while its real data
+# partition appeared a moment later, untouched. It had been winning the race
+# on the previous kernel by luck. Nothing said "data partition missing" in a
+# way anyone would see, because the switch forwarded and held OSPF regardless.
+#
+# So both are tried together, once a second, for the same bound mount_flash
+# uses: a partitioned board mounts its data partition the moment it appears,
+# a flash board its image the moment the stick appears, and a board with
+# neither waits exactly as long as it did before. mount_flash is asked for one
+# pass per round (FLASH_OPTIONAL=yes); the rounds are counted here.
+# Resolve a GPT partition by its PARTNAME in sysfs.
+# BusyBox findfs only understands LABEL=/UUID=/PARTUUID=, not PARTLABEL=, and
+# squashfs slots carry no filesystem label of their own. The kernel always
+# publishes GPT partition names as PARTNAME=<name> in /sys/class/block/*/uevent.
+find_partlabel() {
+    for _u in /sys/class/block/*/uevent; do
+        [ -r "$_u" ] || continue
+        if grep -qx "PARTNAME=$1" "$_u" 2>/dev/null; then
+            _n="${_u%/uevent}"
+            _n="${_n##*/}"
+            [ -b "/dev/$_n" ] && { echo "/dev/$_n"; return 0; }
+        fi
+    done
+    return 1
+}
+
 PERSIST=no
-DATA="$(findfs LABEL=nosaic-data 2>/dev/null || echo /dev/vda4)"
-if mount -t ext4 "$DATA" /mnt/data 2>/dev/null; then
-    echo "NOSAIC-INITRAMFS data partition mounted ($DATA)"
-    # This board keeps its state in partitions, so its slots are partitions
-    # too and no bootloader filesystem needs waiting for.
+_dwaited=0
+_after=""
+while :; do
+    [ "$_dwaited" -gt 0 ] && _after=" after ${_dwaited}s"
+    DATA="$(findfs LABEL=nosaic-data 2>/dev/null || find_partlabel nosaic-data)"
+    [ -z "$DATA" ] && [ -b /dev/vda4 ] && DATA=/dev/vda4
+    if [ -n "$DATA" ] && mount -t ext4 "$DATA" /mnt/data 2>/dev/null; then
+        echo "NOSAIC-INITRAMFS data partition mounted ($DATA)$_after"
+        # This board keeps its state in partitions, so its slots are
+        # partitions too and no bootloader filesystem needs waiting for.
+        FLASH_OPTIONAL=yes
+        mkdir -p /mnt/data/config /mnt/data/secrets
+        PERSIST=yes
+        break
+    fi
     FLASH_OPTIONAL=yes
-    mkdir -p /mnt/data/config /mnt/data/secrets
-    PERSIST=yes
-elif mount_flash && [ -f "$FLASH/nosaic-data.img" ] \
-     && mount -o loop "$FLASH/nosaic-data.img" /mnt/data 2>/dev/null; then
-    echo "NOSAIC-INITRAMFS data image mounted ($FLASH/nosaic-data.img)"
-    mkdir -p /mnt/data/config /mnt/data/secrets
-    PERSIST=yes
-else
-    echo "NOSAIC-INITRAMFS-WARN no data partition; booting stateless"
-    mount -t tmpfs tmpfs /mnt/data || fail "cannot mount a fallback writable layer"
-fi
+    if mount_flash && [ -f "$FLASH/nosaic-data.img" ] \
+       && mount -o loop "$FLASH/nosaic-data.img" /mnt/data 2>/dev/null; then
+        FLASH_OPTIONAL=no
+        echo "NOSAIC-INITRAMFS data image mounted ($FLASH/nosaic-data.img)$_after"
+        mkdir -p /mnt/data/config /mnt/data/secrets
+        PERSIST=yes
+        break
+    fi
+    FLASH_OPTIONAL=no
+    # A flash that is there and holds no data image will not grow one: stop
+    # waiting, as this did before the loop existed.
+    #
+    # ⚠ UNLESS THE BOARD KEEPS ITS DATA IN A PARTITION, WHERE $FLASH IS THE ESP.
+    #
+    # On a uefi board the flash filesystem IS the EFI system partition, and an
+    # ESP never holds nosaic-data.img -- so "flash present, no data image" says
+    # nothing whatever about a data partition that is still enumerating. The
+    # Nexus 3172TQ's disk is behind USB: on one boot findfs found sda4 in 1s,
+    # on the next this early-out fired at 3s and the switch came up STATELESS,
+    # forwarding and holding OSPF with a tmpfs for /mnt/data, so nothing it was
+    # configured with would have survived the next reboot. The build sets
+    # EXPECT_DATA_PARTITION on those boards, and there the full wait applies.
+    if [ "$_dwaited" -ge 15 ] || { [ "${EXPECT_DATA_PARTITION:-no}" != yes ] \
+       && [ -n "$FLASH" ] && [ ! -f "$FLASH/nosaic-data.img" ]; }; then
+        echo "NOSAIC-INITRAMFS-WARN no data partition after ${_dwaited}s; booting stateless"
+        mount -t tmpfs tmpfs /mnt/data || fail "cannot mount a fallback writable layer"
+        # Stateless is not configless. A board whose slots are files on its
+        # flash and which has no data image still keeps its own settings on
+        # that flash, exactly as a RAM-booted one does -- without this the
+        # switch ignored them and came up on whatever the image shipped,
+        # which on a tree that ships no site configuration is nothing: an
+        # Arista 7150S booted with FRR's default config and no adjacency.
+        mkdir -p /mnt/data/config
+        [ -n "$FLASH" ] && [ -d "$FLASH/nosaic/config" ] \
+            && cp -a "$FLASH/nosaic/config/." /mnt/data/config/ 2>/dev/null \
+            && echo "NOSAIC-INITRAMFS site configuration from $FLASH/nosaic/config"
+        break
+    fi
+    _dwaited=$((_dwaited + 1))
+    sleep 1
+done
 
 # A record of what this boot decided, where it can be read afterwards.
 #
@@ -280,7 +353,7 @@ mkdir -p /mnt/boot
 # whose GPT names survive.
 BOOTDEV="$(findfs LABEL=nosaic-boot 2>/dev/null \
         || findfs LABEL=NOSAIC-BOOT 2>/dev/null \
-        || findfs PARTLABEL=nosaic-boot 2>/dev/null \
+        || find_partlabel nosaic-boot \
         || echo /dev/vda1)"
 
 # ext2 first, then vfat. Tried rather than derived: the initramfs is one script
@@ -321,6 +394,7 @@ slotdev() {
         *) echo ""; return ;;
     esac
     findfs "LABEL=$want" 2>/dev/null && return
+    find_partlabel "$want" && return
 
     # A slot file on the bootloader's own filesystem, for boards where the
     # bootloader owns the whole disk and there is no room for a partition of
@@ -363,8 +437,20 @@ slotdev() {
     # image has to reach the mount and fail there, because that is what
     # triggers the rollback. Returning nothing instead would turn a
     # recoverable bad upgrade into a board that will not boot.
+    # ⚠ THE NUMBERS ARE NOT ALWAYS 2 AND 3.
+    #
+    # A board whose bootloader has to read one of our partitions may have to
+    # put that partition where the bootloader looks, which moves a slot. The
+    # Nexus 3172TQ is the case: its loader binds bootflash: to partition 3,
+    # so the data partition lives there and slot B moves to 4. The build says
+    # so; the default is the layout every other board uses.
+    #
+    # Getting this wrong is quiet. The guess prefers a device carrying squashfs
+    # magic, but falls back to the first that merely exists -- so a wrong
+    # number lands on the data partition, fails to mount as squashfs, and looks
+    # like a corrupt image rather than a bad lookup.
     local n="" first=""
-    case "$1" in a) n=2 ;; b) n=3 ;; esac
+    case "$1" in a) n=${SLOT_A_PART:-2} ;; b) n=${SLOT_B_PART:-3} ;; esac
     for d in /dev/vda /dev/sda /dev/mmcblk0p; do
         [ -b "$d$n" ] || continue
         [ -n "$first" ] || first="$d$n"
@@ -510,7 +596,21 @@ func buildInitramfs(o Options, work, rootfs string, embed string) (string, error
 	for _, link := range []string{"sh", "mount", "mkdir", "switch_root", "echo"} {
 		_ = os.Symlink("busybox", filepath.Join(dir, "bin", link))
 	}
-	if err := os.WriteFile(filepath.Join(dir, "init"), []byte(initScript), 0o755); err != nil {
+	// A board whose slots and data are partitions must not treat its own ESP
+	// as evidence that no data partition is coming. See the early-out in the
+	// data wait.
+	initSh := initScript
+	if o.Board != nil && o.Board.Boot == "uefi" && !o.RAMBoot {
+		initSh = strings.Replace(initSh, "\nPERSIST=no\n",
+			"\nEXPECT_DATA_PARTITION=yes\nPERSIST=no\n", 1)
+	}
+	// A board whose loader reads one of our partitions may have had a slot
+	// moved to make room for it. See slotdev().
+	if o.Board != nil && o.Board.LoaderNBI && o.Board.PartTable() == "dos" {
+		initSh = strings.Replace(initSh, "\nPERSIST=no\n",
+			"\nSLOT_A_PART=2\nSLOT_B_PART=4\nPERSIST=no\n", 1)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "init"), []byte(initSh), 0o755); err != nil {
 		return "", err
 	}
 

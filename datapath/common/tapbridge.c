@@ -116,6 +116,10 @@
 
 #include "props.h"
 #include "tapbridge.h"
+#include "vlan.h"
+#include "lag.h"
+#include "rstp.h"
+#include "gateway.h"
 
 #define TAP_MTU        9216
 #define MIN_FRAME      60
@@ -140,9 +144,30 @@ struct tap {
 	 * dead for the first moment it is legitimately quiet. */
 	int silent;
 	unsigned long tx_nolink;  /* dropped: the port has no link to send on */
+	unsigned long tx_switched; /* dropped: the port is switched, not routed */
+	int           lag;        /* a LAG's tap: its number; 0 for anything else */
 };
 
 static struct tap taps[MAX_TAPS];
+static pthread_rwlock_t tap_lock = PTHREAD_RWLOCK_INITIALIZER;
+
+/*
+ * Routed VLAN interfaces: one tap per SVI, not tied to a port.
+ *
+ * Kept apart from taps[] on purpose. Everything that walks taps[] -- the
+ * query server's port list, the ACL port names, the LEDs, the startup loop
+ * that gives each port a router interface -- means front-panel ports, and an
+ * SVI in that array would be a port with no port number in every one of them.
+ *
+ * Made and destroyed at runtime, from the query thread, while the receive
+ * thread and the pump are using the table, hence the lock. A slot whose fd is
+ * -1 is free.
+ */
+#define MAX_SVI 32
+static struct tap svis[MAX_SVI];
+static int nsvi;                  /* high-water mark of slots ever used */
+static pthread_rwlock_t svi_lock = PTHREAD_RWLOCK_INITIALIZER;
+static unsigned long rx_nosvi;    /* punted in a user VLAN that has no SVI */
 
 /* The board's "really has link" test; see nosaic_tap_link_filter(). */
 static int (*tap_link_real)(int port);
@@ -274,6 +299,97 @@ static int           rx_unmatched_logged;
 static struct { bcm_port_t src; unsigned long n; } unclaimed[32];
 static int nunclaimed;
 
+/* Hand a punted frame to one tap, untagged as it was on the wire. */
+static bcm_rx_t tap_deliver(struct tap *t, bcm_pkt_t *pkt)
+{
+	unsigned char  flat[TAP_MTU];
+	unsigned char *d;
+	int            len;
+
+	len = pkt->tot_len ? (int)pkt->tot_len : (int)pkt->pkt_data[0].len;
+	if (len > (int)pkt->pkt_data[0].len)
+		len = (int)pkt->pkt_data[0].len;   /* never read past the block */
+	if (len <= 0)
+		return BCM_RX_NOT_HANDLED;
+
+	/* Punted frames arrive tagged; Linux wants what was on the wire. */
+	d = pkt->pkt_data[0].data;
+	if (len > 16 && d[12] == 0x81 && d[13] == 0x00 &&
+	    len - 4 <= (int)sizeof(flat)) {
+		memcpy(flat, d, 12);
+		memcpy(flat + 12, d + 16, (size_t)(len - 16));
+		len -= 4;
+		d = flat;
+	}
+	if (write(t->fd, d, (size_t)len) != len)
+		return BCM_RX_NOT_HANDLED;
+	return BCM_RX_HANDLED;
+}
+
+static int tap_tx_svi(struct tap *t, const unsigned char *buf, int len);
+
+/*
+ * A frame for a VLAN with a virtual gateway (gateway.c), before it goes to the
+ * SVI's tap. An ARP request for a gateway address is answered here, with the
+ * virtual MAC, and goes no further: the kernel would answer it with the SVI's
+ * own MAC. A frame sent TO the virtual MAC has its destination rewritten to
+ * the tap's, or the kernel drops it as someone else's. Returns 1 if the frame
+ * was consumed. The frame arrives tagged: the ethertype is at 16.
+ */
+static int gateway_rx(struct tap *t, bcm_pkt_t *pkt)
+{
+	unsigned char *d = pkt->pkt_data[0].data, vmac[6], r[86];
+	int len = (int)pkt->pkt_data[0].len;
+	uint32_t tip;
+
+	if (len < 18 || d[12] != 0x81 || d[13] != 0x00)
+		return 0;
+	nosaic_gw_mac(vmac);
+	if (memcmp(d, vmac, 6) == 0)
+		memcpy(d, t->mac, 6);
+
+	/*
+	 * IPv6: a neighbour solicitation for a gateway address, answered here
+	 * with an advertisement from the virtual MAC, as ARP is below. The
+	 * header is IPv6 at 18, ICMPv6 straight after it (no extension headers
+	 * in ND), type 135, hop limit 255 as ND requires, the target at 8.
+	 */
+	if (d[16] == 0x86 && d[17] == 0xdd && len >= 18 + 40 + 24 &&
+	    d[18 + 6] == 58 && d[18 + 7] == 255 && d[18 + 40] == 135) {
+		static const unsigned char unspec[16];
+		static const unsigned char all_nodes[16] = { 0xff, 0x02, [15] = 0x01 };
+		static const unsigned char all_nodes_mac[6] = { 0x33, 0x33, 0, 0, 0, 0x01 };
+		const unsigned char *src = d + 18 + 8, *target = d + 18 + 40 + 8;
+		int dad = memcmp(src, unspec, 16) == 0;
+
+		if (!nosaic_gw_is6(t->vlan, target))
+			return 0;
+		/* Duplicate address detection asks from ::, and is answered to
+		 * all nodes, unsolicited; anything else, to the asker. */
+		tap_tx_svi(t, r, nosaic_gw_na(r, target, dad ? all_nodes : src,
+					      dad ? all_nodes_mac : d + 6, !dad));
+		return 1;
+	}
+
+	if (len < 16 + 28 || d[16] != 0x08 || d[17] != 0x06 || d[24] != 0 || d[25] != 1)
+		return 0;                               /* not an ARP request */
+	memcpy(&tip, d + 16 + 26, 4);                   /* target protocol address */
+	if (!nosaic_gw_is(t->vlan, tip))
+		return 0;
+	/* The reply: to the asker, from the virtual MAC. */
+	memcpy(r, d + 16 + 10, 6);                      /* its sender hardware address */
+	memcpy(r + 6, vmac, 6);
+	r[12] = 0x08; r[13] = 0x06;
+	r[14] = 0; r[15] = 1; r[16] = 0x08; r[17] = 0; r[18] = 6; r[19] = 4;
+	r[20] = 0; r[21] = 2;                           /* reply */
+	memcpy(r + 22, vmac, 6);
+	memcpy(r + 28, &tip, 4);
+	memcpy(r + 32, d + 16 + 10, 6);
+	memcpy(r + 38, d + 16 + 16, 4);                 /* its sender protocol address */
+	tap_tx_svi(t, r, sizeof(r));
+	return 1;
+}
+
 static bcm_rx_t tap_rx(int unit, bcm_pkt_t *pkt, void *cookie)
 {
 	int i, vid;
@@ -281,9 +397,10 @@ static bcm_rx_t tap_rx(int unit, bcm_pkt_t *pkt, void *cookie)
 	/*
 	 * The VLAN the frame arrived in, from the frame itself.
 	 *
-	 * Every front-panel port sits alone in its own service VLAN, so the tag
-	 * on a punted frame names the port it came from exactly, and it is data
-	 * off the wire rather than a number the SDK derived.
+	 * Every routed port sits alone in its own service VLAN, so the tag on
+	 * a punted frame names the port it came from exactly, and it is data
+	 * off the wire rather than a number the SDK derived. A frame in a user
+	 * VLAN belongs to that VLAN's SVI, whichever member port it came in on.
 	 */
 	vid = 0;
 	if (pkt->pkt_data[0].len > 16) {
@@ -293,14 +410,53 @@ static bcm_rx_t tap_rx(int unit, bcm_pkt_t *pkt, void *cookie)
 			vid = ((p[14] << 8) | p[15]) & 0xfff;
 	}
 
-	for (i = 0; i < ntaps; i++) {
-		unsigned char  flat[TAP_MTU];
-		unsigned char *d;
-		int            len;
+	/*
+	 * By VLAN first. A routed port's service VLAN and a user VLAN's SVI
+	 * are the two things a VID can name, and neither depends on src_port
+	 * -- which is not trustworthy on the 40G ports, below.
+	 */
+	if (vid != 0) {
+		pthread_rwlock_rdlock(&tap_lock);
+		for (i = 0; i < ntaps; i++) {
+			if (taps[i].fd >= 0 && taps[i].vlan == vid) {
+				bcm_rx_t r = tap_deliver(&taps[i], pkt);
+				pthread_rwlock_unlock(&tap_lock);
+				return r;
+			}
+		}
+		pthread_rwlock_unlock(&tap_lock);
 
+		pthread_rwlock_rdlock(&svi_lock);
+		for (i = 0; i < nsvi; i++) {
+			if (svis[i].fd >= 0 && svis[i].vlan == vid) {
+				bcm_rx_t r;
+
+				if (nosaic_gw_on(vid) && gateway_rx(&svis[i], pkt)) {
+					pthread_rwlock_unlock(&svi_lock);
+					return BCM_RX_HANDLED;
+				}
+				r = tap_deliver(&svis[i], pkt);
+
+				pthread_rwlock_unlock(&svi_lock);
+				return r;
+			}
+		}
+		pthread_rwlock_unlock(&svi_lock);
+
+		/* A user VLAN nobody routes for. The CPU is not a member of
+		 * one, so this is a stray -- and handing it to the member
+		 * port's routed tap would put a switched frame on a routed
+		 * interface. */
+		if (nosaic_vlan_is_user(vid)) {
+			rx_nosvi++;
+			return BCM_RX_NOT_HANDLED;
+		}
+	}
+
+	pthread_rwlock_rdlock(&tap_lock);
+	for (i = 0; i < ntaps; i++) {
 		/*
-		 * Either identifies the tap, and the VLAN is the one that works
-		 * on every port.
+		 * By source port, for a frame whose VLAN named nothing.
 		 *
 		 * src_port is what the chip put in the punt header, and on this
 		 * board's 40G ports it is neither the logical port nor anything
@@ -314,30 +470,15 @@ static bcm_rx_t tap_rx(int unit, bcm_pkt_t *pkt, void *cookie)
 		 * ports received. The far end saw link, received our hellos and
 		 * replied; nothing ever reached ospfd here, and no adjacency
 		 * formed on a link whose counters showed clean traffic arriving.
+		 * That is why the VLAN is tried first.
 		 */
-		if (taps[i].port != pkt->src_port &&
-		    !(vid != 0 && taps[i].vlan == vid))
-			continue;
-
-		len = pkt->tot_len ? (int)pkt->tot_len : (int)pkt->pkt_data[0].len;
-		if (len > (int)pkt->pkt_data[0].len)
-			len = (int)pkt->pkt_data[0].len;   /* never read past the block */
-		if (len <= 0)
-			return BCM_RX_NOT_HANDLED;
-
-		/* Punted frames arrive tagged; Linux wants what was on the wire. */
-		d = pkt->pkt_data[0].data;
-		if (len > 16 && d[12] == 0x81 && d[13] == 0x00 &&
-		    len - 4 <= (int)sizeof(flat)) {
-			memcpy(flat, d, 12);
-			memcpy(flat + 12, d + 16, (size_t)(len - 16));
-			len -= 4;
-			d = flat;
+		if (taps[i].fd >= 0 && taps[i].port == pkt->src_port) {
+			bcm_rx_t r = tap_deliver(&taps[i], pkt);
+			pthread_rwlock_unlock(&tap_lock);
+			return r;
 		}
-		if (write(taps[i].fd, d, (size_t)len) != len)
-			return BCM_RX_NOT_HANDLED;
-		return BCM_RX_HANDLED;
 	}
+	pthread_rwlock_unlock(&tap_lock);
 
 	/*
 	 * A frame the chip punted to us from a port we have no tap for.
@@ -389,8 +530,15 @@ static bcm_rx_t tap_rx(int unit, bcm_pkt_t *pkt, void *cookie)
 	return BCM_RX_NOT_HANDLED;
 }
 
-/* Linux -> wire. */
-static int tap_tx(struct tap *t, const unsigned char *buf, int len)
+/*
+ * Linux -> wire: tag, pad and hand to the DMA engine, to the ports given.
+ *
+ * pbm is where the frame goes and upbm the subset that sends it untagged.
+ * For a routed port both are the one port; for an SVI they are whatever the
+ * VLAN's membership and the chip's L2 table say (tap_tx_svi).
+ */
+static int tap_send(struct tap *t, const unsigned char *buf, int len,
+		    bcm_pbmp_t pbm, bcm_pbmp_t upbm)
 {
 	unsigned char *frame;
 	bcm_pkt_t *tx_pkt;
@@ -398,36 +546,6 @@ static int tap_tx(struct tap *t, const unsigned char *buf, int len)
 
 	if (tx_ring[0] == NULL || len < 12 || len + 4 > TAP_MTU)
 		return -1;
-
-	/*
-	 * Don't hand a frame to a port with no link.
-	 *
-	 * bcm_tx ANDs the packet's port bitmap with the bitmap linkscan
-	 * maintains, so a dark port yields no descriptor. The SDK then prints
-	 * "Could not send pkt with dv_vcnt = 0", invokes the completion
-	 * callback inline, AND RETURNS SUCCESS -- so without this the frame is
-	 * counted in tx_ok as though it went out, and the log fills up.
-	 *
-	 * This only became visible when this board declared a tap for all 54
-	 * of its ports rather than only the cabled ones. Linux sends router
-	 * solicitations and MLD out of every interface it has, so 52 dark
-	 * ports produced a steady drip of failed transmits reported as
-	 * successes. Declaring every port is right -- a cable plugged in later
-	 * should just work -- so the transmit path has to tolerate dark ones.
-	 *
-	 * Checked per frame rather than cached: this is the CPU-originated
-	 * slow path at a few frames a second, and a cached copy would need a
-	 * linkscan handler to stay honest.
-	 */
-	{
-		int link = 0;
-
-		if (bcm_port_link_status_get(tap_unit, t->port, &link) ==
-		    BCM_E_NONE && !link) {
-			t->tx_nolink++;
-			return -1;
-		}
-	}
 
 	/*
 	 * A full ring means every packet is still with the DMA engine. Drop
@@ -462,10 +580,8 @@ static int tap_tx(struct tap *t, const unsigned char *buf, int len)
 	tx_pkt->pkt_len         = (uint32)len;
 	tx_pkt->tot_len         = (uint32)len;
 	tx_pkt->flags          |= BCM_TX_CRC_APPEND;
-	BCM_PBMP_CLEAR(tx_pkt->tx_pbmp);
-	BCM_PBMP_PORT_ADD(tx_pkt->tx_pbmp, t->port);
-	BCM_PBMP_CLEAR(tx_pkt->tx_upbmp);
-	BCM_PBMP_PORT_ADD(tx_pkt->tx_upbmp, t->port);  /* leave the wire untagged */
+	BCM_PBMP_ASSIGN(tx_pkt->tx_pbmp, pbm);
+	BCM_PBMP_ASSIGN(tx_pkt->tx_upbmp, upbm);   /* untagged where the VLAN is */
 
 	/*
 	 * The cookie is the slot, and pkt->call_back -- set once at allocation
@@ -481,6 +597,231 @@ static int tap_tx(struct tap *t, const unsigned char *buf, int len)
 	}
 	t->tx_ok++;
 	return 0;
+}
+
+/* Linux -> wire, from a routed port's tap. */
+static int tap_tx(struct tap *t, const unsigned char *buf, int len)
+{
+	bcm_pbmp_t pbm;
+
+	/*
+	 * A switched port's routed tap stays quiet. Linux still sends router
+	 * solicitations and MLD out of every interface it has, and from this
+	 * tap they would go out of a port that now belongs to a VLAN -- onto
+	 * a segment that has an SVI to speak for it.
+	 */
+	if (nosaic_vlan_port_switched(t->port) || nosaic_lag_port_claimed(t->port)) {
+		t->tx_switched++;
+		return -1;
+	}
+
+	/*
+	 * Don't hand a frame to a port with no link.
+	 *
+	 * bcm_tx ANDs the packet's port bitmap with the bitmap linkscan
+	 * maintains, so a dark port yields no descriptor. The SDK then prints
+	 * "Could not send pkt with dv_vcnt = 0", invokes the completion
+	 * callback inline, AND RETURNS SUCCESS -- so without this the frame is
+	 * counted in tx_ok as though it went out, and the log fills up.
+	 *
+	 * This only became visible when this board declared a tap for all 54
+	 * of its ports rather than only the cabled ones. Linux sends router
+	 * solicitations and MLD out of every interface it has, so 52 dark
+	 * ports produced a steady drip of failed transmits reported as
+	 * successes. Declaring every port is right -- a cable plugged in later
+	 * should just work -- so the transmit path has to tolerate dark ones.
+	 *
+	 * Checked per frame rather than cached: this is the CPU-originated
+	 * slow path at a few frames a second, and a cached copy would need a
+	 * linkscan handler to stay honest.
+	 */
+	{
+		int link = 0;
+
+		if (bcm_port_link_status_get(tap_unit, t->port, &link) ==
+		    BCM_E_NONE && !link) {
+			t->tx_nolink++;
+			return -1;
+		}
+	}
+
+	BCM_PBMP_CLEAR(pbm);
+	BCM_PBMP_PORT_ADD(pbm, t->port);
+	return tap_send(t, buf, len, pbm, pbm);  /* leave the wire untagged */
+}
+
+/*
+ * Linux -> wire, from an SVI: into the VLAN.
+ *
+ * A known unicast destination goes to the one port the chip's L2 table has
+ * it behind; anything else -- broadcast, multicast, a MAC the chip has not
+ * learned -- floods to the VLAN's members, which is what the chip itself
+ * would do with it. Transmit from the CPU names its ports explicitly, so
+ * this is the lookup the pipeline would otherwise have done.
+ */
+/* A frame's destination and source MAC, folded: which LAG member it takes. */
+static unsigned frame_hash(const unsigned char *buf)
+{
+	unsigned h = 0;
+	int i;
+
+	for (i = 0; i < 12; i++)
+		h = h * 31 + buf[i];
+	return h;
+}
+
+/*
+ * ⚠ THE KERNEL SOLICITS FROM THE GATEWAY ADDRESS, AND THAT CANNOT BE TURNED OFF.
+ *
+ * Answering a ping to an IPv6 gateway address, the kernel replies from it,
+ * and a neighbour solicitation it sends to find the host first takes that
+ * source too: ndisc_solicit uses the triggering packet's source whenever it
+ * is an address of the interface, deprecated or not. The solicitation
+ * carries the SVI's own MAC, so the host learns "the gateway is at the SVI's
+ * MAC" over the virtual one. A Nexus did. IPv4 has arp_announce for this;
+ * IPv6 has no equivalent.
+ *
+ * So a solicitation or advertisement the kernel sends from a gateway address
+ * leaves from the SVI's own link-local address instead, with its checksum
+ * made good. The kernel still hears the answer: that is sent to the
+ * link-local, at the SVI's MAC.
+ */
+static void nd_from_own(struct tap *t, unsigned char *buf, int len)
+{
+	unsigned char *ip = buf + 14, *icmp = buf + 54;
+	int plen, i;
+	uint32_t sum = 0;
+
+	if (len < 14 + 40 + 24 || buf[12] != 0x86 || buf[13] != 0xdd || ip[6] != 58 ||
+	    (icmp[0] != 135 && icmp[0] != 136) || !nosaic_gw_is6(t->vlan, ip + 8))
+		return;
+	plen = ip[4] << 8 | ip[5];
+	if (plen < 24 || 14 + 40 + plen > len)
+		return;
+	/* fe80::/64 with the interface id the kernel derives from the MAC. */
+	memset(ip + 8, 0, 16);
+	ip[8] = 0xfe; ip[9] = 0x80;
+	ip[16] = t->mac[0] ^ 0x02; ip[17] = t->mac[1]; ip[18] = t->mac[2];
+	ip[19] = 0xff; ip[20] = 0xfe;
+	ip[21] = t->mac[3]; ip[22] = t->mac[4]; ip[23] = t->mac[5];
+	icmp[2] = icmp[3] = 0;
+	for (i = 0; i < 32; i += 2)
+		sum += (uint32_t)(ip[8 + i] << 8 | ip[8 + i + 1]);
+	sum += (uint32_t)plen + 58;
+	for (i = 0; i + 1 < plen; i += 2)
+		sum += (uint32_t)(icmp[i] << 8 | icmp[i + 1]);
+	if (plen & 1)
+		sum += (uint32_t)(icmp[plen - 1] << 8);
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	sum = ~sum & 0xffff;
+	icmp[2] = (unsigned char)(sum >> 8);
+	icmp[3] = (unsigned char)sum;
+}
+
+static int tap_tx_svi(struct tap *t, const unsigned char *buf, int len)
+{
+	bcm_pbmp_t m, u, pbm, upbm;
+	int p = -1;
+
+	if (len < 12 || nosaic_vlan_members(t->vlan, &m, &u) != 0)
+		return -1;
+	BCM_PBMP_ASSIGN(pbm, m);
+	if (!(buf[0] & 1)) {
+		bcm_l2_addr_t l2;
+
+		if (bcm_l2_addr_get(tap_unit, (uint8 *)buf, (bcm_vlan_t)t->vlan,
+				    &l2) == BCM_E_NONE &&
+		    (p = nosaic_l2_port(tap_unit, &l2)) >= 0) {
+			/* Learned on a LAG: one of its distributing members. */
+			if (BCM_GPORT_IS_TRUNK(p))
+				p = nosaic_lag_pick(nosaic_lag_of_tid(BCM_GPORT_TRUNK_GET(p)),
+						    frame_hash(buf));
+		}
+		if (p >= 0 && BCM_PBMP_MEMBER(m, p)) {
+			BCM_PBMP_CLEAR(pbm);
+			BCM_PBMP_PORT_ADD(pbm, p);
+		}
+	}
+	/* A LAG in the VLAN gets one copy, not one per member: its partner
+	 * would take every copy as a separate frame. */
+	nosaic_lag_flood_mask(&pbm, frame_hash(buf));
+	/* And not out of a port the spanning tree is blocking: the CPU's
+	 * transmit names its ports and bypasses the chip's own state check. */
+	{
+		bcm_pbmp_t in;
+		bcm_port_t q;
+
+		BCM_PBMP_ASSIGN(in, pbm);
+		BCM_PBMP_ITER(in, q)
+			if (!nosaic_rstp_forwarding(q))
+				BCM_PBMP_PORT_REMOVE(pbm, q);
+	}
+	if (BCM_PBMP_IS_NULL(pbm)) {
+		t->tx_nolink++;                     /* a VLAN with no members */
+		return -1;
+	}
+	BCM_PBMP_ASSIGN(upbm, pbm);
+	BCM_PBMP_AND(upbm, u);
+	return tap_send(t, buf, len, pbm, upbm);
+}
+
+/*
+ * Linux -> wire, from a routed LAG's tap: to ONE distributing member.
+ *
+ * Sending to every member would hand the partner the same frame once per
+ * link, which is exactly what a LAG exists to prevent. The member comes from a
+ * hash of the addresses so a conversation stays on one link, the way the
+ * chip's own trunk hash keeps it for forwarded traffic.
+ */
+static int tap_tx_lag(struct tap *t, const unsigned char *buf, int len)
+{
+	bcm_pbmp_t pbm;
+	int p;
+
+	if (len < 12)
+		return -1;
+	if (nosaic_vlan_lag_switched(t->lag)) {
+		t->tx_switched++;               /* switched: an SVI speaks for it */
+		return -1;
+	}
+	p = nosaic_lag_pick(t->lag, frame_hash(buf));
+	if (p < 0) {
+		t->tx_nolink++;                 /* no member is distributing */
+		return -1;
+	}
+	BCM_PBMP_CLEAR(pbm);
+	BCM_PBMP_PORT_ADD(pbm, p);
+	return tap_send(t, buf, len, pbm, pbm);
+}
+
+/*
+ * A frame the datapath itself originates, to one port: LACPDUs. Tagged with
+ * vid for the transmit path's sake and sent untagged, like everything else.
+ */
+int nosaic_tap_xmit(int port, int vid, const unsigned char *frame, int len)
+{
+	static struct tap ctl;          /* counters only; one caller, the LAG thread */
+	bcm_pbmp_t pbm;
+
+	ctl.vlan = vid;
+	BCM_PBMP_CLEAR(pbm);
+	BCM_PBMP_PORT_ADD(pbm, port);
+	return tap_send(&ctl, frame, len, pbm, pbm);
+}
+
+/* A frame the datapath originates into a VLAN, as its SVI would send it: a
+ * virtual gateway's gratuitous ARP. */
+int nosaic_tap_svi_xmit(int vid, const unsigned char *frame, int len)
+{
+	int i, rv = -1;
+
+	pthread_rwlock_rdlock(&svi_lock);
+	for (i = 0; i < nsvi; i++)
+		if (svis[i].fd >= 0 && svis[i].vlan == vid && !svis[i].lag)
+			rv = tap_tx_svi(&svis[i], frame, len);
+	pthread_rwlock_unlock(&svi_lock);
+	return rv;
 }
 
 /* Create one tap device, up, with its own MAC. */
@@ -545,7 +886,24 @@ static int tap_open(struct tap *t, const char *name, bcm_port_t port, int index,
 		{
 			unsigned b[6];
 			const char *base = nosaic_props_get("tap_mac_base");
+			static char derived[32];
 			static int warned;
+
+			/*
+			 * Unset, the switch's own address, worked out at boot by
+			 * /etc/nosaic/switch-mac.sh from the board's identity, its
+			 * network.conf or eth0 (internal/imgbuild/switchmac.go).
+			 * The property still wins: it is an operator saying so.
+			 */
+			if (base == NULL) {
+				FILE *f = fopen("/run/nosaic/base_mac", "r");
+
+				if (f != NULL) {
+					if (fgets(derived, sizeof(derived), f) != NULL)
+						base = derived;
+					fclose(f);
+				}
+			}
 
 			if (base != NULL && sscanf(base, "%x:%x:%x:%x:%x:%x",
 						   &b[0], &b[1], &b[2], &b[3],
@@ -561,11 +919,12 @@ static int tap_open(struct tap *t, const char *name, bcm_port_t port, int index,
 			} else if (!warned) {
 				warned = 1;
 				fprintf(stderr,
-					"tap: no usable tap_mac_base, so tap addresses are "
+					"tap: no tap_mac_base and nothing in "
+					"/run/nosaic/base_mac, so tap addresses are "
 					"02:00:00:00:00:xx -- the SAME on every NOSaic "
 					"switch. Two of them on one segment, or two ports "
-					"of either in one VLAN, will collide. Set "
-					"tap_mac_base to this board's own MAC.\n");
+					"of either in one VLAN, will collide. Give eth0 "
+					"its mac in network.conf, or set tap_mac_base.\n");
 			}
 		}
 		ifr.ifr_hwaddr.sa_data[5] = (char)(0x50 + index);
@@ -752,6 +1111,84 @@ static int tap_vlan_setup(int unit, struct tap *t, int vid)
 	return 0;
 }
 
+/*
+ * ⚠ BEFORE THE PORTS ARE ENABLED, NOT PORT BY PORT AFTERWARDS.
+ *
+ * The chip starts with every port in VLAN 1. tap_vlan_setup takes each port
+ * out as its tap is made -- but that is after nosaic_sdk_ports() has enabled
+ * the ports and waited seconds for them to negotiate, and for all that time
+ * the chip is one bridge across every port it has. A neighbour with two links
+ * to this switch has its own broadcasts handed back to it on the other link,
+ * and learns its own MAC on the wrong port.
+ *
+ * That happened: a 7050SX2 datapath restarted, and the 7050TX-64 on its two
+ * 40G links took 384,000 of its own frames back, learned both its own MACs
+ * on the links to the SX2, and dropped every frame addressed to it from then
+ * on. OSPF there sat in ExStart, hellos crossing and nothing else.
+ *
+ * So every port leaves VLAN 1 here, at once, before one is enabled. What
+ * arrives before a port has its own VLAN goes to the CPU, which has not
+ * started listening, and nowhere else.
+ *
+ * ⚠ AND L2 AGING ON. The SDK leaves it off unless told -- Broadcom's own
+ * shell turns it on from its startup script, which nothing here runs -- and
+ * with it off every learned MAC is permanent. The frames above were long gone
+ * 45 minutes later; the entries they left were not. 300 s is 802.1D's
+ * default. Entries this datapath installs (MLAG's synced MACs) are static
+ * and do not age.
+ */
+/* mac aging, in seconds; 0 is never. Set by nosaic_tap_aging_set, and put
+ * into the chip by nosaic_tap_prepare at start. */
+static int age_s = 300;
+
+int nosaic_tap_aging_set(int unit, int seconds, char *err, size_t n)
+{
+	int rv;
+
+	if (seconds != 0 && (seconds < 10 || seconds > 1000000)) {
+		if (err != NULL)
+			snprintf(err, n, "mac aging %d s: must be 10 to 1000000, or 0 for never", seconds);
+		return -1;
+	}
+	/* 0 is the SDK's "aging off", which is what never means here. */
+	rv = bcm_l2_age_timer_set(unit, seconds);
+	if (rv != BCM_E_NONE) {
+		if (err != NULL)
+			snprintf(err, n, "mac aging %d s: the chip refused it (%d)", seconds, rv);
+		return -1;
+	}
+	age_s = seconds;
+	printf("tap: mac aging %d s\n", seconds);
+	fflush(stdout);
+	return 0;
+}
+
+int nosaic_tap_aging_get(void)
+{
+	return age_s;
+}
+
+void nosaic_tap_prepare(int unit)
+{
+	bcm_port_config_t cfg;
+	int rv;
+
+	if (bcm_port_config_get(unit, &cfg) == BCM_E_NONE) {
+		rv = bcm_vlan_port_remove(unit, 1, cfg.port);
+		if (rv != BCM_E_NONE)
+			fprintf(stderr, "tap: the ports stay in VLAN 1 until their taps are made "
+				"(bcm_vlan_port_remove: %d); two links to one neighbour will "
+				"loop until then\n", rv);
+	}
+	rv = bcm_l2_age_timer_set(unit, age_s);
+	if (rv != BCM_E_NONE)
+		fprintf(stderr, "tap: bcm_l2_age_timer_set(%d): %d; learned MACs will "
+			"never age\n", age_s, rv);
+	else
+		printf("tap: every port out of VLAN 1 before enabling; L2 aging %d s\n", age_s);
+	fflush(stdout);
+}
+
 int nosaic_tap_start(int unit, const struct tap_spec *specs, int n)
 {
 	int i, rv;
@@ -876,10 +1313,12 @@ static int l2_dump_cb(int unit, bcm_l2_addr_t *info, void *user_data)
 	int *n = user_data;
 
 	if (*n < 24)
-		printf("l2:   %02x:%02x:%02x:%02x:%02x:%02x vlan %d port %d%s\n",
+		printf("l2:   %02x:%02x:%02x:%02x:%02x:%02x vlan %d mod %d port %d "
+		       "(local %d)%s\n",
 		       info->mac[0], info->mac[1], info->mac[2],
 		       info->mac[3], info->mac[4], info->mac[5],
-		       info->vid, info->port,
+		       info->vid, info->modid, info->port,
+		       nosaic_l2_port(unit, info),
 		       (info->flags & BCM_L2_STATIC) ? " static" : "");
 	(*n)++;
 	return BCM_E_NONE;
@@ -905,6 +1344,9 @@ void nosaic_tap_stats(void)
 	bcm_stat_sync(tap_unit);
 	for (i = 0; i < ntaps; i++) {
 		int link = -1;
+
+		if (taps[i].fd < 0)
+			continue;
 
 		/* Link state as LINKSCAN sees it, which is the state that matters:
 		 * the transmit path ANDs its port bitmap with linkscan's, and a port
@@ -963,10 +1405,11 @@ void nosaic_tap_stats(void)
 
 			printf("port: %s (port %d) link=%d lb=%d fmax=%d "
 			       "intf=%d ability=%#x tx-ok=%lu tx-err=%lu "
-			       "tx-nobuf=%lu tx-nolink=%lu",
+			       "tx-nobuf=%lu tx-nolink=%lu tx-switched=%lu",
 			       taps[i].name, taps[i].port, link, lb, fmax,
 			       (int)intf, (unsigned)fd,
-			       taps[i].tx_ok, taps[i].tx_err, taps[i].tx_nobuf, taps[i].tx_nolink);
+			       taps[i].tx_ok, taps[i].tx_err, taps[i].tx_nobuf, taps[i].tx_nolink,
+			       taps[i].tx_switched);
 		}
 		traffic = 0;
 		for (j = 0; j < (int)(sizeof(want) / sizeof(want[0])); j++) {
@@ -1074,6 +1517,9 @@ void nosaic_tap_stats(void)
 	}
 
 	printf("tap: %lu punted frame(s) matched no tap\n", rx_unmatched);
+	if (rx_nosvi != 0)
+		printf("tap: %lu punted frame(s) in a user vlan with no svi\n",
+		       rx_nosvi);
 	for (i = 0; i < nunclaimed; i++)
 		printf("tap:   src_port %d: %lu frame(s)\n",
 		       unclaimed[i].src, unclaimed[i].n);
@@ -1143,14 +1589,22 @@ void nosaic_tap_stats(void)
 
 int nosaic_tap_count(void)
 {
-	return ntaps;
+	int n;
+
+	pthread_rwlock_rdlock(&tap_lock);
+	n = ntaps;
+	pthread_rwlock_unlock(&tap_lock);
+	return n;
 }
 
 int nosaic_tap_info(int i, const char **name, int *port, int *vlan, int *mtu,
 		    unsigned char mac[6])
 {
-	if (i < 0 || i >= ntaps)
+	pthread_rwlock_rdlock(&tap_lock);
+	if (i < 0 || i >= ntaps || taps[i].fd < 0) {
+		pthread_rwlock_unlock(&tap_lock);
 		return -1;
+	}
 	if (name != NULL)
 		*name = taps[i].name;
 	if (port != NULL)
@@ -1161,36 +1615,246 @@ int nosaic_tap_info(int i, const char **name, int *port, int *vlan, int *mtu,
 		*mtu = taps[i].mtu;
 	if (mac != NULL)
 		memcpy(mac, taps[i].mac, 6);
+	pthread_rwlock_unlock(&tap_lock);
 	return 0;
+}
+
+int nosaic_tap_port_add(int unit, const char *name, int port, int vlan, int mtu,
+			unsigned char mac[6])
+{
+	int i, slot = -1;
+
+	pthread_rwlock_wrlock(&tap_lock);
+	for (i = 0; i < ntaps; i++) {
+		if (taps[i].fd >= 0 && taps[i].port == port) {
+			if (mac != NULL)
+				memcpy(mac, taps[i].mac, 6);
+			pthread_rwlock_unlock(&tap_lock);
+			return 0;
+		}
+		if (taps[i].fd < 0 && slot < 0)
+			slot = i;
+	}
+	if (slot < 0) {
+		if (ntaps >= MAX_TAPS) {
+			pthread_rwlock_unlock(&tap_lock);
+			fprintf(stderr, "tap: %s: all %d port taps are in use\n",
+				name, MAX_TAPS);
+			return -1;
+		}
+		slot = ntaps;
+	}
+	memset(&taps[slot], 0, sizeof(taps[slot]));
+	taps[slot].fd = -1;
+	if (tap_open(&taps[slot], name, port, slot, mtu) != 0) {
+		taps[slot].fd = -1;
+		pthread_rwlock_unlock(&tap_lock);
+		return -1;
+	}
+	if (tap_frame_max(unit, port, mtu) != 0) {
+		close(taps[slot].fd);
+		taps[slot].fd = -1;
+		pthread_rwlock_unlock(&tap_lock);
+		return -1;
+	}
+	taps[slot].vlan = vlan;
+	taps[slot].mtu = mtu;
+	if (tap_vlan_setup(unit, &taps[slot], vlan) != 0) {
+		close(taps[slot].fd);
+		taps[slot].fd = -1;
+		pthread_rwlock_unlock(&tap_lock);
+		return -1;
+	}
+	if (mac != NULL)
+		memcpy(mac, taps[slot].mac, 6);
+	if (slot == ntaps)
+		ntaps++;
+	printf("tap: %s <-> port %d\n", taps[slot].name, taps[slot].port);
+	fflush(stdout);
+	pthread_rwlock_unlock(&tap_lock);
+	return 0;
+}
+
+void nosaic_tap_port_del(int port, char *name_out, size_t name_len)
+{
+	int i;
+
+	if (name_out != NULL && name_len > 0)
+		name_out[0] = '\0';
+	pthread_rwlock_wrlock(&tap_lock);
+	for (i = 0; i < ntaps; i++) {
+		if (taps[i].fd >= 0 && taps[i].port == port) {
+			int vid = taps[i].vlan;
+
+			if (name_out != NULL && name_len > 0)
+				snprintf(name_out, name_len, "%s", taps[i].name);
+			close(taps[i].fd);
+			taps[i].fd = -1;
+			taps[i].port = -1;
+			taps[i].vlan = 0;
+			if (vid > 1) {
+				bcm_pbmp_t pbm;
+				BCM_PBMP_CLEAR(pbm);
+				BCM_PBMP_PORT_ADD(pbm, port);
+				(void)bcm_vlan_port_remove(tap_unit, (bcm_vlan_t)vid, pbm);
+				(void)bcm_vlan_destroy(tap_unit, (bcm_vlan_t)vid);
+			}
+		}
+	}
+	pthread_rwlock_unlock(&tap_lock);
+}
+
+int nosaic_tap_svi_add(int vid, const char *name, unsigned char mac[6])
+{
+	int i, slot = -1;
+
+	pthread_rwlock_wrlock(&svi_lock);
+	for (i = 0; i < nsvi; i++) {
+		if (svis[i].fd >= 0 && svis[i].vlan == vid) {
+			memcpy(mac, svis[i].mac, 6);        /* already there */
+			pthread_rwlock_unlock(&svi_lock);
+			return 0;
+		}
+		if (svis[i].fd < 0 && slot < 0)
+			slot = i;
+	}
+	if (slot < 0) {
+		if (nsvi >= MAX_SVI) {
+			pthread_rwlock_unlock(&svi_lock);
+			fprintf(stderr, "tap: %s: all %d SVI taps are in use\n",
+				name, MAX_SVI);
+			return -1;
+		}
+		slot = nsvi;
+	}
+	memset(&svis[slot], 0, sizeof(svis[slot]));
+	svis[slot].fd = -1;
+	/*
+	 * The MAC's last byte continues past the ports' (0x50 + port index),
+	 * so an SVI's address is distinct from every port's on this switch and,
+	 * through tap_mac_base, from every other switch's.
+	 */
+	if (tap_open(&svis[slot], name, -1, MAX_TAPS + slot, 0) != 0) {
+		svis[slot].fd = -1;
+		pthread_rwlock_unlock(&svi_lock);
+		return -1;
+	}
+	svis[slot].vlan = vid;
+	svis[slot].port = -1;
+	memcpy(mac, svis[slot].mac, 6);
+	if (slot == nsvi)
+		nsvi++;
+	pthread_rwlock_unlock(&svi_lock);
+	printf("tap: %s <-> vlan %d\n", name, vid);
+	fflush(stdout);
+	return 0;
+}
+
+/* A routed LAG's tap: an SVI-like tap on its service VLAN, marked so its
+ * transmit goes to one member. */
+int nosaic_tap_lag_add(int vid, const char *name, unsigned char mac[6], int lag)
+{
+	int i, rv = nosaic_tap_svi_add(vid, name, mac);
+
+	if (rv != 0)
+		return rv;
+	pthread_rwlock_wrlock(&svi_lock);
+	for (i = 0; i < nsvi; i++)
+		if (svis[i].fd >= 0 && svis[i].vlan == vid)
+			svis[i].lag = lag;
+	pthread_rwlock_unlock(&svi_lock);
+	return 0;
+}
+
+void nosaic_tap_svi_del(int vid)
+{
+	int i;
+
+	pthread_rwlock_wrlock(&svi_lock);
+	for (i = 0; i < nsvi; i++) {
+		if (svis[i].fd >= 0 && svis[i].vlan == vid) {
+			/* A tap made without IFF_TUN_PERSIST goes away with its
+			 * fd, and the kernel takes its addresses and routes with
+			 * it -- which is what DelSVI means. */
+			close(svis[i].fd);
+			svis[i].fd = -1;
+			svis[i].vlan = 0;
+			svis[i].lag = 0;
+		}
+	}
+	pthread_rwlock_unlock(&svi_lock);
 }
 
 void nosaic_tap_pump(void (*tick)(void), int tick_ms)
 {
-	struct pollfd fds[MAX_TAPS];
+	struct pollfd fds[MAX_TAPS + MAX_SVI];
+	int           tapfd[MAX_TAPS];
+	int           svifd[MAX_SVI];
 	unsigned char buf[TAP_MTU];
-	int i;
+	int i, n, ns;
 
 	for (;;) {
-		for (i = 0; i < ntaps; i++) {
+		pthread_rwlock_rdlock(&tap_lock);
+		n = ntaps;
+		for (i = 0; i < n; i++) {
+			tapfd[i] = taps[i].fd;
 			fds[i].fd = taps[i].fd;
 			fds[i].events = POLLIN;
 			fds[i].revents = 0;
 		}
-		if (poll(fds, (nfds_t)ntaps, tick != NULL ? tick_ms : -1) < 0) {
+		pthread_rwlock_unlock(&tap_lock);
+		pthread_rwlock_rdlock(&svi_lock);
+		ns = nsvi;
+		for (i = 0; i < ns; i++) {
+			svifd[i] = svis[i].fd;
+			fds[n + i].fd = svis[i].fd;       /* -1 is ignored by poll */
+			fds[n + i].events = POLLIN;
+			fds[n + i].revents = 0;
+		}
+		pthread_rwlock_unlock(&svi_lock);
+
+		/*
+		 * Never wait for ever. An SVI made while the pump sleeps in
+		 * poll() is not in this set, and would stay deaf -- sending
+		 * nothing -- until some other tap happened to have a frame.
+		 */
+		if (poll(fds, (nfds_t)(n + ns), tick != NULL ? tick_ms : 1000) < 0) {
 			if (errno == EINTR)
 				continue;
 			return;
 		}
 		if (tick != NULL)
 			tick();
-		for (i = 0; i < ntaps; i++) {
+		pthread_rwlock_rdlock(&tap_lock);
+		for (i = 0; i < n; i++) {
 			ssize_t len;
 
-			if (!(fds[i].revents & POLLIN))
+			if (taps[i].fd < 0 || taps[i].fd != tapfd[i] ||
+			    !(fds[i].revents & POLLIN))
 				continue;
 			len = read(taps[i].fd, buf, sizeof(buf));
 			if (len > 0)
 				tap_tx(&taps[i], buf, (int)len);
 		}
+		pthread_rwlock_unlock(&tap_lock);
+		pthread_rwlock_rdlock(&svi_lock);
+		for (i = 0; i < ns; i++) {
+			ssize_t len;
+
+			/* The slot may have been closed, or even reused, since
+			 * the poll: only read an fd that is still this one. */
+			if (!(fds[n + i].revents & POLLIN) || svifd[i] < 0 ||
+			    svis[i].fd != svifd[i])
+				continue;
+			len = read(svis[i].fd, buf, sizeof(buf));
+			if (len > 0 && svis[i].lag)
+				tap_tx_lag(&svis[i], buf, (int)len);
+			else if (len > 0) {
+				if (nosaic_gw_on(svis[i].vlan))
+					nd_from_own(&svis[i], buf, (int)len);
+				tap_tx_svi(&svis[i], buf, (int)len);
+			}
+		}
+		pthread_rwlock_unlock(&svi_lock);
 	}
 }

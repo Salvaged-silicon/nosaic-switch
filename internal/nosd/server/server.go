@@ -134,6 +134,13 @@ func (s *Server) dispatch(req proto.Request) proto.Response {
 		}
 		return done(s.sw.SetPortMTU(p.Name, p.MTU))
 
+	case proto.OpSetPortBreakout:
+		var b proto.PortBreakoutArgs
+		if err := json.Unmarshal(req.Args, &b); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return done(s.sw.SetPortBreakout(b.Name, b.Mode))
+
 	case proto.OpPortCounters:
 		if err := json.Unmarshal(req.Args, &p); err != nil {
 			return proto.ErrorResponse(err)
@@ -161,6 +168,162 @@ func (s *Server) dispatch(req proto.Request) proto.Response {
 			return proto.ErrorResponse(err)
 		}
 		return done(s.sw.SetPortVLAN(v.Port, v.VID, v.Tagged))
+
+	case proto.OpDelPortVLAN:
+		if err := json.Unmarshal(req.Args, &v); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return done(s.sw.DelPortVLAN(v.Port, v.VID))
+
+	case proto.OpVLANs:
+		vl, err := s.sw.VLANs()
+		if err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return ok(vl)
+
+	case proto.OpAddLAG, proto.OpSetLAGMembers, proto.OpDelLAG:
+		var l proto.LAGArgs
+		if err := json.Unmarshal(req.Args, &l); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		switch req.Op {
+		case proto.OpAddLAG:
+			return done(s.sw.AddLAG(l.Name, l.LACP))
+		case proto.OpSetLAGMembers:
+			return done(s.sw.SetLAGMembers(l.Name, l.Ports))
+		}
+		return done(s.sw.DelLAG(l.Name))
+
+	case proto.OpLAGs:
+		lags, err := s.sw.LAGs()
+		if err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return ok(lags)
+
+	case proto.OpSetSTP:
+		var a proto.STPArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return done(s.sw.SetSTP(switchapi.STPConfig{Enabled: a.Enabled, Priority: a.Priority,
+			HelloTime: a.HelloTime, ForwardDelay: a.ForwardDelay, MaxAge: a.MaxAge}))
+
+	case proto.OpSetSTPPort:
+		var a proto.STPPortArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return done(s.sw.SetSTPPort(a.Name, switchapi.STPPortConfig{Edge: a.Edge, Cost: a.Cost,
+			Priority: a.Priority, BPDUGuard: a.BPDUGuard, RootGuard: a.RootGuard}))
+
+	case proto.OpSTP:
+		st, err := s.sw.STP()
+		if err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return ok(st)
+
+	case proto.OpSetMLAG:
+		var a proto.MLAGArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return done(s.sw.SetMLAG(switchapi.MLAGConfig{Enabled: a.Enabled, PeerLink: a.PeerLink,
+			PeerAddress: a.PeerAddress, Priority: a.Priority, HelloMs: a.HelloMs,
+			DeadMs: a.DeadMs, SettleMs: a.SettleMs, HeartbeatPort: a.HeartbeatPort,
+			ReloadDelay: a.ReloadDelay}))
+
+	case proto.OpSetLAGOptions:
+		var a proto.LAGOptionsArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return done(s.sw.SetLAGOptions(a.Name, switchapi.LAGOptions{Rate: a.Rate,
+			Passive: a.Passive, PortPriority: a.PortPriority}))
+
+	case proto.OpSetLACPPrio:
+		var a proto.PriorityArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return done(s.sw.SetLACPSystemPriority(a.Priority))
+
+	case proto.OpSetMACAging:
+		var a proto.MACAgingArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return done(s.sw.SetMACAging(a.Seconds))
+
+	case proto.OpSetPortTunnel:
+		var a proto.PortTunnelArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return done(s.sw.SetPortTunnel(a.Name, a.SVID))
+
+	case proto.OpSetPortTPID:
+		var a proto.PortTPIDArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return done(s.sw.SetPortTPID(a.Name, a.TPID))
+
+	case proto.OpMACAging:
+		sec, err := s.sw.MACAging()
+		if err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return ok(proto.MACAgingArgs{Seconds: sec})
+
+	case proto.OpSetLAGMLAG:
+		var a proto.LAGMLAGArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return done(s.sw.SetLAGMLAG(a.Name, a.ID))
+
+	case proto.OpMLAG:
+		st, err := s.sw.MLAG()
+		if err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return ok(st)
+
+	case proto.OpSetVirtualMAC, proto.OpAddGateway, proto.OpDelGateway:
+		var a proto.GatewayArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		if req.Op == proto.OpSetVirtualMAC {
+			return done(s.sw.SetVirtualMAC(a.MAC))
+		}
+		p, err := netip.ParsePrefix(a.Prefix)
+		if err != nil {
+			return proto.ErrorResponse(err)
+		}
+		if req.Op == proto.OpAddGateway {
+			return done(s.sw.AddVirtualGateway(a.SVI, p))
+		}
+		return done(s.sw.DelVirtualGateway(a.SVI, p))
+
+	case proto.OpGateways:
+		g, err := s.sw.VirtualGateways()
+		if err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return ok(g)
+
+	case proto.OpAddSVI, proto.OpDelSVI:
+		if err := json.Unmarshal(req.Args, &v); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		if req.Op == proto.OpAddSVI {
+			return done(s.sw.AddSVI(v.VID))
+		}
+		return done(s.sw.DelSVI(v.VID))
 
 	case proto.OpFDB:
 		f, err := s.sw.FDB()

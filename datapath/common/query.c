@@ -44,12 +44,31 @@
 #include "tapbridge.h"
 #include "acl.h"
 #include "query.h"
+#include "lag.h"
+#include "vlan.h"
+#include "vlan.h"
+#include "lag.h"
+#include "rstp.h"
+#include "mlag.h"
+#include "gateway.h"
+#include "lldp.h"
+#include "vxlan.h"
 
 static int query_unit;
 
 /* The BDE's pool, if the datapath handed it over. NULL is a legitimate state:
  * see nosaic_query_set_dmapool. */
 static struct nosaic_dmapool *query_pool;
+
+static int (*breakout_fn)(int unit, const char *name, const char *mode,
+			  char *err, int errlen);
+
+void nosaic_query_set_breakout(int (*fn)(int unit, const char *name,
+					 const char *mode,
+					 char *err, int errlen))
+{
+	breakout_fn = fn;
+}
 
 void nosaic_query_set_dmapool(struct nosaic_dmapool *p)
 {
@@ -125,20 +144,11 @@ static void json_str(FILE *out, const char *s)
 }
 
 /*
- * A request's arguments. The protocol is flat enough that finding a key and
- * reading what follows it is a parser: the CLI writes the JSON and nothing
- * here needs more than a number or a string out of it.
+ * A request's string arguments. The protocol is flat enough that finding a
+ * key and reading what follows it is a parser: the CLI writes the JSON and
+ * nothing here needs more than a number or a string out of it. The number
+ * half is req_int above.
  */
-static int req_int(const char *req, const char *key, int missing)
-{
-	char pat[40];
-	const char *p;
-
-	snprintf(pat, sizeof(pat), "\"%s\":", key);
-	p = strstr(req, pat);
-	return p ? atoi(p + strlen(pat)) : missing;
-}
-
 static void req_str(const char *req, const char *key, char *out, size_t len)
 {
 	char pat[40];
@@ -165,7 +175,7 @@ static void req_str(const char *req, const char *key, char *out, size_t len)
  * no matter what the chip did, which is exactly the failure this exists to
  * catch.
  */
-static void port_json(FILE *out, int i)
+static int port_json(FILE *out, int i, int first)
 {
 	const char *name = NULL;
 	unsigned char mac[6];
@@ -174,10 +184,10 @@ static void port_json(FILE *out, int i)
 	bcm_vlan_t pvid = 0;
 	bcm_stg_t stg = -1;
 	bcm_pbmp_t pbm, ubm;
-	int cpu_member = -1;
+	int cpu_member = -1, lag;
 
 	if (nosaic_tap_info(i, &name, &port, &want_vlan, &want_mtu, mac) != 0)
-		return;
+		return 0;
 
 	if (bcm_port_link_status_get(query_unit, port, &link) != BCM_E_NONE)
 		link = -1;
@@ -213,14 +223,25 @@ static void port_json(FILE *out, int i)
 	if (pvid != 0 && bcm_vlan_port_get(query_unit, pvid, &pbm, &ubm) == BCM_E_NONE)
 		cpu_member = BCM_PBMP_MEMBER(pbm, 0) ? 1 : 0;
 
+	/*
+	 * What the port is being used as. A switched port lives in a user VLAN,
+	 * not its routed service VLAN, and the CPU is a member only if the VLAN
+	 * has an SVI; a LAG member is carried by its LAG's tap, not its own; and
+	 * a port spanning tree blocks is doing its job. Without these the
+	 * comparison calls all three faults.
+	 */
+	lag = nosaic_lag_of_port(port);
 	fprintf(out,
 		"%s{\"name\":\"%s\",\"port\":%d,\"link\":%d,\"enabled\":%d,"
 		"\"pvid\":%d,\"want_vlan\":%d,\"stg\":%d,\"stp\":%d,"
 		"\"cpu_member\":%d,\"frame_max\":%d,\"speed\":%d,"
+		"\"switched\":%d,\"lag\":\"%s\","
 		"\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\"}",
-		i ? "," : "", name, port, link, enabled, (int)pvid, want_vlan,
+		first ? "" : ",", name, port, link, enabled, (int)pvid, want_vlan,
 		(int)stg, stp, cpu_member, frame_max, speed,
+		nosaic_vlan_port_switched(port) ? 1 : 0, lag ? nosaic_lag_name(lag) : "",
 		mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	return 1;
 }
 
 /*
@@ -264,9 +285,239 @@ static int route_cb(int unit, int index, bcm_l3_route_t *r, void *ud)
 	return BCM_E_NONE;
 }
 
+/* The reply to a write: ok, an error with its reason, or unsupported. */
+static void reply(FILE *out, int rv, const char *err)
+{
+	if (rv == 0) {
+		fprintf(out, "{\"ok\":true}\n");
+		return;
+	}
+	fprintf(out, "{\"ok\":false,\"error\":");
+	json_str(out, err[0] != '\0' ? err : "failed");
+	fprintf(out, "%s}\n", rv == -2 ? ",\"unsupported\":true" : "");
+}
+
+/*
+ * VLANs and SVIs, switchapi 1.2. Matched on the op field exactly rather than
+ * by substring like the rest: "vlan.port" is a prefix of "vlan.port.del", and
+ * a request carries port names that could contain anything.
+ */
+static int handle_vlan(FILE *out, const char *req)
+{
+	char op[32], port[64], err[160];
+	int vid = req_int(req, "vid", 0), rv;
+
+	req_str(req, "op", op, sizeof(op));
+	req_str(req, "port", port, sizeof(port));
+	err[0] = '\0';
+	if (strcmp(op, "vlans") == 0) {
+		nosaic_vlan_query(out);
+		return 1;
+	} else if (strcmp(op, "vlan.add") == 0) {
+		rv = nosaic_vlan_add(vid, err, sizeof(err));
+	} else if (strcmp(op, "vlan.del") == 0) {
+		rv = nosaic_vlan_del(vid, err, sizeof(err));
+	} else if (strcmp(op, "vlan.port") == 0) {
+		rv = nosaic_vlan_port_set(port, vid,
+					  strstr(req, "\"tagged\":true") != NULL,
+					  err, sizeof(err));
+	} else if (strcmp(op, "vlan.tunnel") == 0 || strcmp(op, "port.tpid") == 0) {
+		char nm[32];
+
+		req_str(req, "name", nm, sizeof(nm));
+		rv = strcmp(op, "vlan.tunnel") == 0
+			? nosaic_vlan_tunnel(nm, req_int(req, "svid", 0), err, sizeof(err))
+			: nosaic_vlan_tpid(nm, req_int(req, "tpid", 0), err, sizeof(err));
+	} else if (strcmp(op, "vlan.port.del") == 0) {
+		rv = nosaic_vlan_port_del(port, vid, err, sizeof(err));
+	} else if (strcmp(op, "svi.add") == 0) {
+		rv = nosaic_svi_add(vid, err, sizeof(err));
+	} else if (strcmp(op, "svi.del") == 0) {
+		rv = nosaic_svi_del(vid, err, sizeof(err));
+	} else {
+		return 0;
+	}
+	reply(out, rv, err);
+	return 1;
+}
+
+/*
+ * SetPortAdmin: the port enabled or disabled in the chip, so a port taken
+ * down drops its link and the far end sees it go -- what pulling the cable
+ * does, and the way to test a LAG's failover without anyone in the lab.
+ */
+static int port_admin(const char *name, int up, char *err, size_t n)
+{
+	int i, rv;
+
+	for (i = 0; i < nosaic_tap_count(); i++) {
+		const char *tn = NULL;
+		int port = -1;
+
+		if (nosaic_tap_info(i, &tn, &port, NULL, NULL, NULL) != 0 || tn == NULL ||
+		    strcmp(tn, name) != 0)
+			continue;
+		rv = bcm_port_enable_set(query_unit, port, up);
+		if (rv != BCM_E_NONE) {
+			snprintf(err, n, "%s: bcm_port_enable_set: %s", name, bcm_errmsg(rv));
+			return -1;
+		}
+		printf("port: %s administratively %s\n", name, up ? "up" : "down");
+		fflush(stdout);
+		return 0;
+	}
+	snprintf(err, n, "no such port %s", name);
+	return -1;
+}
+
+/*
+ * LAGs, switchapi 1.3. The member list is the one array any request carries,
+ * "ports":["swp1","swp2"]; absent is empty.
+ */
+static int handle_lag(FILE *out, const char *req)
+{
+	char op[32], name[64], err[160], buf[16][32];
+	const char *ports[16];
+	int rv, n = 0;
+
+	req_str(req, "op", op, sizeof(op));
+	req_str(req, "name", name, sizeof(name));
+	err[0] = '\0';
+	if (strcmp(op, "lags") == 0) {
+		nosaic_lag_query(out);
+		return 1;
+	} else if (strcmp(op, "lag.add") == 0) {
+		rv = nosaic_lag_add(name, strstr(req, "\"lacp\":true") != NULL,
+				    err, sizeof(err));
+	} else if (strcmp(op, "lag.members") == 0) {
+		const char *p = strstr(req, "\"ports\":[");
+
+		if (p != NULL) {
+			for (p += 9; *p != '\0' && *p != ']'; p++) {
+				size_t k = 0;
+
+				if (*p != '"')
+					continue;
+				if (n == 16) {
+					reply(out, -1, "a LAG takes at most 16 members");
+					return 1;
+				}
+				for (p++; *p != '\0' && *p != '"' && k + 1 < sizeof(buf[n]); p++)
+					buf[n][k++] = *p;
+				buf[n][k] = '\0';
+				ports[n] = buf[n];
+				n++;
+				if (*p == '\0')
+					break;
+			}
+		}
+		rv = nosaic_lag_members(name, ports, n, err, sizeof(err));
+	} else if (strcmp(op, "lag.del") == 0) {
+		rv = nosaic_lag_del(name, err, sizeof(err));
+	} else if (strcmp(op, "stp") == 0) {
+		nosaic_rstp_query(out);
+		return 1;
+	} else if (strcmp(op, "mac.aging.set") == 0) {
+		rv = nosaic_tap_aging_set(query_unit, req_int(req, "seconds", 300), err, sizeof(err));
+	} else if (strcmp(op, "mac.aging") == 0) {
+		fprintf(out, "{\"ok\":true,\"result\":{\"seconds\":%d}}\n", nosaic_tap_aging_get());
+		return 1;
+	} else if (strcmp(op, "stp.set") == 0) {
+		rv = nosaic_rstp_set(strstr(req, "\"enabled\":true") != NULL,
+				     req_int(req, "priority", 32768), req_int(req, "hello_time", 0),
+				     req_int(req, "forward_delay", 0), req_int(req, "max_age", 0),
+				     err, sizeof(err));
+	} else if (strcmp(op, "stp.port") == 0) {
+		rv = nosaic_rstp_port(name, strstr(req, "\"edge\":true") != NULL,
+				      req_int(req, "cost", 0), req_int(req, "port_priority", 0),
+				      strstr(req, "\"bpdu_guard\":true") != NULL,
+				      strstr(req, "\"root_guard\":true") != NULL, err, sizeof(err));
+	} else if (strcmp(op, "mlag") == 0) {
+		nosaic_mlag_query(out);
+		return 1;
+	} else if (strcmp(op, "mlag.set") == 0) {
+		char plink[32], paddr[64];
+
+		req_str(req, "peer_link", plink, sizeof(plink));
+		req_str(req, "peer_address", paddr, sizeof(paddr));
+		rv = nosaic_mlag_set(strstr(req, "\"enabled\":true") != NULL, plink, paddr,
+				     req_int(req, "priority", 32768), req_int(req, "hello_ms", 0),
+				     req_int(req, "dead_ms", 0), req_int(req, "settle_ms", 0),
+				     req_int(req, "heartbeat_port", 0), req_int(req, "reload_delay", 0),
+				     err, sizeof(err));
+	} else if (strcmp(op, "lag.options") == 0) {
+		char rate[16];
+
+		req_str(req, "rate", rate, sizeof(rate));
+		rv = nosaic_lag_options(name, rate, strstr(req, "\"passive\":true") != NULL,
+					req_int(req, "port_priority", 0), err, sizeof(err));
+	} else if (strcmp(op, "lacp.priority") == 0) {
+		rv = nosaic_lag_sys_prio(req_int(req, "priority", 0), err, sizeof(err));
+	} else if (strcmp(op, "lag.mlag") == 0) {
+		rv = nosaic_mlag_set_lag(name, req_int(req, "mlag", 0), err, sizeof(err));
+	} else if (strcmp(op, "gateways") == 0) {
+		nosaic_gw_query(out);
+		return 1;
+	} else if (strcmp(op, "lldp") == 0) {
+		nosaic_lldp_query(out);
+		return 1;
+	} else if (strcmp(op, "lldp.config") == 0) {
+		nosaic_lldp_config_query(out);
+		return 1;
+	} else if (strcmp(op, "lldp.set") == 0) {
+		rv = nosaic_lldp_set(name, strstr(req, "\"enabled\":true") != NULL, err, sizeof(err));
+	} else if (strcmp(op, "vxlan") == 0) {
+		nosaic_vxlan_query(out);
+		return 1;
+	} else if (strcmp(op, "vxlan.vtep") == 0) {
+		char ip[32] = "";
+		req_str(req, "ip", ip, sizeof(ip));
+		rv = nosaic_vxlan_set_vtep(ip, err, sizeof(err));
+	} else if (strcmp(op, "vxlan.vni.add") == 0) {
+		char vrf[32] = "";
+		req_str(req, "vrf", vrf, sizeof(vrf));
+		rv = nosaic_vxlan_add_vni(req_int(req, "vni", 0), req_int(req, "vid", 0),
+					  vrf, strstr(req, "\"l3\":true") != NULL,
+					  err, sizeof(err));
+	} else if (strcmp(op, "vxlan.vni.del") == 0) {
+		rv = nosaic_vxlan_del_vni(req_int(req, "vni", 0), err, sizeof(err));
+	} else if (strcmp(op, "gateway.mac") == 0) {
+		char mac[32];
+
+		req_str(req, "mac", mac, sizeof(mac));
+		rv = nosaic_gw_set_mac(mac, err, sizeof(err));
+	} else if (strcmp(op, "gateway.add") == 0 || strcmp(op, "gateway.del") == 0) {
+		char svi[32], prefix[64];
+
+		req_str(req, "svi", svi, sizeof(svi));
+		req_str(req, "prefix", prefix, sizeof(prefix));
+		rv = strcmp(op, "gateway.add") == 0 ?
+		     nosaic_gw_add(svi, prefix, err, sizeof(err)) :
+		     nosaic_gw_del(svi, prefix, err, sizeof(err));
+	} else if (strcmp(op, "port.admin") == 0) {
+		rv = port_admin(name, strstr(req, "\"up\":true") != NULL, err, sizeof(err));
+	} else if (strcmp(op, "port.breakout") == 0) {
+		char mode[32] = "";
+		req_str(req, "mode", mode, sizeof(mode));
+		if (breakout_fn == NULL) {
+			fprintf(out, "{\"ok\":false,\"unsupported\":true,"
+				     "\"error\":\"port breakout not supported by this datapath\"}\n");
+			return 1;
+		}
+		rv = breakout_fn(query_unit, name, mode, err, sizeof(err));
+	} else {
+		return 0;
+	}
+	reply(out, rv, err);
+	return 1;
+}
+
 static void handle(FILE *out, const char *req)
 {
 	int i;
+
+	if (handle_vlan(out, req) || handle_lag(out, req))
+		return;
 
 	/*
 	 * Matched by substring rather than parsed.
@@ -457,9 +708,11 @@ static void handle(FILE *out, const char *req)
 	}
 
 	if (strstr(req, "\"asic.ports\"") != NULL) {
+		int emitted = 0;
+
 		fprintf(out, "{\"ok\":true,\"result\":[");
 		for (i = 0; i < nosaic_tap_count(); i++)
-			port_json(out, i);
+			emitted += port_json(out, i, emitted == 0);
 		fprintf(out, "]}\n");
 		return;
 	}
@@ -515,7 +768,7 @@ static void handle(FILE *out, const char *req)
 	if (strstr(req, "\"capabilities\"") != NULL) {
 		bcm_l3_info_t info;
 		struct nosaic_acl_caps acl;
-		int maxv4 = 0, maxecmp = 0;
+		int maxv4 = 0, maxecmp = 0, maxlags = 0, maxlagm = 0;
 
 		bcm_l3_info_t_init(&info);
 		if (bcm_l3_info(query_unit, &info) == BCM_E_NONE) {
@@ -523,6 +776,7 @@ static void handle(FILE *out, const char *req)
 			maxecmp = info.l3info_max_ecmp;
 		}
 		nosaic_acl_capability(&acl);
+		nosaic_lag_capability(&maxlags, &maxlagm);
 
 		/*
 		 * ⚠ ECMP WAS NEVER REPORTED, AND IT HAD BEEN WORKING ALL ALONG.
@@ -538,18 +792,39 @@ static void handle(FILE *out, const char *req)
 		 * The width comes from the chip rather than from a constant here: it
 		 * is what the silicon reports it can do, which is the same rule the
 		 * port speeds follow.
+		 *
+		 * ⚠ AND VLANS WERE REPORTED BEFORE THEY WERE THERE. This said
+		 * "VLANs":true while every vlan.* request fell through to
+		 * "unsupported" -- the capability model's one rule broken the
+		 * other way round from ECMP. They are real now (vlan.c), and so
+		 * are SVIs. L2Learning stays false: the chip learns, but l2.fdb
+		 * is not served, and the capability is about the call.
 		 */
+		int active_ports = 0;
+
+		for (i = 0; i < nosaic_tap_count(); i++)
+			if (nosaic_tap_info(i, NULL, NULL, NULL, NULL, NULL) == 0)
+				active_ports++;
 		fprintf(out,
-			"{\"ok\":true,\"result\":{\"Contract\":\"1.1\","
+			"{\"ok\":true,\"result\":{\"Contract\":\"1.13\","
 			"\"Driver\":\"%s\",\"MaxPorts\":%d,\"VLANs\":true,"
-			"\"MaxVLANs\":4094,\"L2Learning\":true,\"L3\":true,"
+			"\"MaxVLANs\":4094,\"SVIs\":true,\"L2Learning\":false,\"L3\":true,"
 			"\"MaxV4\":%d,\"ECMP\":%s,\"MaxECMP\":%d,"
 			"\"ACL\":%s,\"ACLEntries\":%d,"
-			"\"ACL6\":%s,\"ACL6Entries\":%d}}\n",
-			NOSAIC_QUERY_DRIVER, nosaic_tap_count(), maxv4,
+			"\"ACL6\":%s,\"ACL6Entries\":%d,"
+			"\"LAGs\":%s,\"MaxLAGs\":%d,\"MaxLAGMembers\":%d,"
+			"\"LACP\":%s,\"STP\":%s,\"MLAG\":%s,\"VirtualGateway\":%s,"
+			"\"VirtualGateway6\":%s,\"MACAging\":true,\"QinQ\":true}}\n",
+			NOSAIC_QUERY_DRIVER, active_ports, maxv4,
 			maxecmp > 1 ? "true" : "false", maxecmp,
 			acl.v4 ? "true" : "false", acl.v4_total,
-			acl.v6 ? "true" : "false", acl.v6_total);
+			acl.v6 ? "true" : "false", acl.v6_total,
+			maxlags > 0 ? "true" : "false", maxlags, maxlagm,
+			maxlags > 0 ? "true" : "false",
+			nosaic_rstp_supported() ? "true" : "false",
+			nosaic_mlag_supported() ? "true" : "false",
+			nosaic_gw_supported() ? "true" : "false",
+			nosaic_gw_supported() ? "true" : "false");
 		return;
 	}
 
@@ -584,7 +859,7 @@ static void handle(FILE *out, const char *req)
 
 	if (strstr(req, "\"ports\"") != NULL &&
 	    strstr(req, "\"asic.ports\"") == NULL) {
-		int i;
+		int i, emitted = 0;
 
 		fprintf(out, "{\"ok\":true,\"result\":[");
 		for (i = 0; i < nosaic_tap_count(); i++) {
@@ -595,7 +870,7 @@ static void handle(FILE *out, const char *req)
 			if (nosaic_tap_info(i, &name, &port, &vlan, &mtu, mac) != 0)
 				continue;
 			fprintf(out, "%s{\"Name\":\"%s\",\"Index\":%d}",
-				i ? "," : "", name, port);
+				emitted++ ? "," : "", name, port);
 		}
 		fprintf(out, "]}\n");
 		return;
@@ -726,6 +1001,16 @@ static void *serve(void *arg)
 
 int nosaic_query_start(int unit, const char *path)
 {
+	/* The VLAN table answers here, so it starts with the thing that serves
+	 * it: every datapath calls this, and none has to be told separately. */
+	nosaic_vlan_start(unit);
+	nosaic_lag_start(unit);
+	nosaic_rstp_start(unit);
+	nosaic_mlag_start(unit);
+	nosaic_gw_start(unit);
+	nosaic_lldp_start(unit);
+	nosaic_vxlan_start(unit);
+
 	struct sockaddr_un a;
 	pthread_t th;
 	int fd, *arg;

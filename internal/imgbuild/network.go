@@ -44,6 +44,8 @@ const applyNetwork = `#!/bin/sh
 # something other than a rebuild.
 CONF=/etc/nosaic/network.conf
 [ -r /mnt/data/config/network.conf ] && CONF=/mnt/data/config/network.conf
+# A test names its own file; nothing on a switch sets this.
+[ -n "$NOSAIC_NET_CONF" ] && CONF=$NOSAIC_NET_CONF
 [ -r "$CONF" ] || exit 0
 
 # How long to wait for the datapath to create its interfaces.
@@ -86,7 +88,13 @@ POLL_SECS=5
 # wants. A number means keep going, that many seconds apart.
 RECONCILE_SECS=${NOSAIC_NET_RECONCILE:-0}
 
-say() { echo "NOSAIC-NET $*"; }
+say() {
+    # A second argument of "quiet" drops the line: the VLAN pass runs every
+    # few seconds while the datapath starts, and its ports not existing yet
+    # is the expected state, not news.
+    [ "${2:-}" = quiet ] && return 0
+    echo "NOSAIC-NET $1"
+}
 
 say "using $CONF"
 
@@ -107,6 +115,216 @@ for f in /proc/sys/net/ipv4/ip_forward /proc/sys/net/ipv6/conf/all/forwarding; d
     fi
 done
 
+# VRFs, before the interfaces that belong to them.
+#
+#     vrf mgmt table 1001
+#
+# The management port has to be out of the main table. The main table is what
+# the datapath mirrors into the chip, and it is what the kernel consults for a
+# packet that transits the box. With eth0 in it, a packet that missed in the
+# ASIC and was punted could be routed out of the management port, and the
+# management network's routes had to be "pinned" into the front-panel routing
+# table by hand. A VRF gives the management port a table of its own. It is the
+# same answer Cisco (vrf management) and Cumulus (vrf mgmt) reached.
+#
+# The table number is the operator's, not a name: busybox's ip has no
+# "vrf NAME" route keyword, so every route line below is translated to
+# "table N" through this line.
+vrf_table() {
+    awk -v v="$1" '$1=="vrf" && $2==v && $3=="table" {print $4; exit}' "$CONF"
+}
+
+apply_vrfs() {
+while read -r kind name tbl id rest; do
+    [ "$kind" = "vrf" ] || continue
+    if [ "$tbl" != "table" ] || [ -z "$id" ]; then
+        say "vrf $name: expected 'vrf $name table <N>'"
+        continue
+    fi
+    if ! ip link show "$name" >/dev/null 2>&1; then
+        if ip link add "$name" type vrf table "$id" 2>/dev/null; then
+            say "vrf $name table $id"
+        else
+            # The usual cause is a kernel without CONFIG_NET_VRF. That kernel
+            # is outside the A/B slot, so an image upgrade does not bring it.
+            say "vrf $name table $id FAILED"
+            continue
+        fi
+    fi
+    ip link show "$name" 2>/dev/null | head -1 | grep -q "[<,]UP[,>]" \
+        || ip link set dev "$name" up 2>/dev/null
+done < "$CONF"
+
+# Services listen in the default VRF, and a connection arriving on a VRF
+# member does not reach them without this: sshd would answer on the front
+# panel and not on the management port, which is the wrong way round.
+# Binding each service to the VRF would be the alternative, and dropbear has no
+# option for it, and busybox has no "ip vrf exec".
+if grep -q '^vrf ' "$CONF"; then
+    for f in /proc/sys/net/ipv4/tcp_l3mdev_accept /proc/sys/net/ipv4/udp_l3mdev_accept; do
+        [ -w "$f" ] && [ "$(cat "$f")" != 1 ] && echo 1 > "$f" && say "$(basename "$f") on"
+    done
+fi
+}
+
+# VLANs, switch ports and routed VLAN interfaces, before the addresses.
+#
+#     lag po1 lacp swp49,swp50
+#     mlag on peer-link po1 peer-address 10.10.34.3 reload-delay 120
+#     lacp system-priority 100
+#     mac aging 600
+#     lag po7 lacp swp49 mlag 7 rate slow
+#     stp on priority 4096 hello 2 forward-delay 15 max-age 20
+#     stp on priority 4096
+#     stp port swp1 edge bpdu-guard
+#     stp port swp49 root-guard
+#     vlan 10
+#     switchport swp1 access 10
+#     switchport swp49 trunk 10,20 native 1
+#     iface vlan10 10.0.10.1/24
+#
+# Each line is handed to the CLI, which talks to the datapath, so the same
+# file does the same thing on a chip and on the virtual board. switchport
+# states a port's whole membership, and an iface on vlan<N> brings its SVI
+# into being first -- vlan<N> does not exist until the datapath makes it, and
+# the address loop below would otherwise wait for it for ever.
+#
+# Every one of them is safe to repeat, which is what lets this run on the
+# reconcile timer: a datapath restart forgets every VLAN, and the next pass
+# puts them back the way it puts back addresses.
+#
+# Like addresses, a line taken OUT of the file is not undone on the switch:
+# "nosaic vlan del", "switchport <port> none" or "svi del" does that.
+#
+# $1 = "quiet" while waiting for the datapath, whose ports do not exist yet.
+apply_vlans() {
+command -v nosaic >/dev/null 2>&1 || return 0
+grep -Eq '^(vlan|switchport|lag|lacp|stp|mlag|gateway|mac|lldp|vxlan|interface)[[:space:]]|^iface[[:space:]]+vlan[0-9]' "$CONF" || return 0
+# The LACP system priority first: every LAG negotiates with it from the start.
+# The MAC aging time and LLDP settings with it.
+while read -r kind rest; do
+    case "$kind" in lacp|mac|lldp) ;; *) continue ;; esac
+    [ -n "$rest" ] || continue
+    # shellcheck disable=SC2086 -- rest is the arguments, word-split on purpose
+    out=$(nosaic $kind $rest 2>&1) || say "$kind $rest FAILED: $out" "$1"
+done < "$CONF"
+# LAGs first, in a pass of their own: a switchport or iface line may name one,
+# and it has to exist before it can be put in a VLAN or given an address.
+while read -r kind a mode ports; do
+    [ "$kind" = "lag" ] && [ -n "$a" ] || continue
+    out=$(nosaic lag "$a" "$mode" $ports 2>&1) || say "lag $a $mode $ports FAILED: $out" "$1"
+done < "$CONF"
+# MLAG next: its peer-link may be a LAG, which exists now.
+while read -r kind rest; do
+    [ "$kind" = "mlag" ] && [ -n "$rest" ] || continue
+    # shellcheck disable=SC2086 -- rest is the mlag arguments, word-split on purpose
+    out=$(nosaic mlag $rest 2>&1) || say "mlag $rest FAILED: $out" "$1"
+done < "$CONF"
+# Spanning tree next, before any port joins a VLAN: with it on, a port that
+# joins starts out discarding, and a loop in the file is never a loop on the
+# wire, even for the seconds this pass takes.
+while read -r kind rest; do
+    [ "$kind" = "stp" ] && [ -n "$rest" ] || continue
+    # shellcheck disable=SC2086 -- rest is the stp arguments, word-split on purpose
+    out=$(nosaic stp $rest 2>&1) || say "stp $rest FAILED: $out" "$1"
+done < "$CONF"
+while read -r kind a rest; do
+    out=""
+    case "$kind" in
+        vlan)
+            [ -n "$a" ] || continue
+            out=$(nosaic vlan add "$a" 2>&1) || say "vlan $a FAILED: $out" "$1"
+            ;;
+        switchport)
+            [ -n "$a" ] || continue
+            # shellcheck disable=SC2086 -- rest is the membership, word-split on purpose
+            out=$(nosaic switchport "$a" $rest 2>&1) || say "switchport $a $rest FAILED: $out" "$1"
+            ;;
+        iface)
+            case "$a" in
+                vlan[0-9]*)
+                    out=$(nosaic svi add "${a#vlan}" 2>&1) || say "svi $a FAILED: $out" "$1"
+                    ;;
+            esac
+            ;;
+    esac
+done < "$CONF"
+# Virtual gateways last: they live on SVIs, which exist now. The MAC first,
+# so the addresses are answered with it from the start.
+#
+#     gateway mac 00:00:5e:00:01:01
+#     gateway vlan10 10.0.10.254/24
+#     gateway vlan10 2001:db8:10::fe/64
+while read -r kind a b; do
+    [ "$kind" = "gateway" ] && [ "$a" = "mac" ] && [ -n "$b" ] || continue
+    out=$(nosaic gateway mac "$b" 2>&1) || say "gateway mac $b FAILED: $out" "$1"
+done < "$CONF"
+while read -r kind a b; do
+    [ "$kind" = "gateway" ] && [ "$a" != "mac" ] && [ -n "$b" ] || continue
+    out=$(nosaic gateway add "$a" "$b" 2>&1) || say "gateway $a $b FAILED: $out" "$1"
+done < "$CONF"
+# Port admin state: "interface <name> up|down". Applies to front-panel ports
+# that the datapath controls but whose state is not visible to the kernel.
+while read -r kind name state; do
+    [ "$kind" = "interface" ] && [ -n "$name" ] && [ -n "$state" ] || continue
+    out=$(nosaic interface "$name" "$state" 2>&1) || say "interface $name $state FAILED: $out" "$1"
+done < "$CONF"
+# VXLAN / EVPN:
+#     vxlan vtep 10.255.0.1
+#     vxlan vni 10700 vlan 700
+#     vxlan vni 50100 vrf tenant-a vlan 4001
+ip link set dev lo up 2>/dev/null || true
+VTEP_IP=""
+while read -r kind sub a rest; do
+    [ "$kind" = "vxlan" ] && [ "$sub" = "vtep" ] && [ -n "$a" ] || continue
+    VTEP_IP="$a"
+    out=$(nosaic vxlan vtep "$a" 2>&1) || say "vxlan vtep $a FAILED: $out" "$1"
+done < "$CONF"
+while read -r kind sub vni k1 v1 k2 v2; do
+    [ "$kind" = "vxlan" ] && [ "$sub" = "vni" ] && [ -n "$vni" ] || continue
+    vid=""
+    vrf=""
+    [ "$k1" = "vlan" ] && vid="$v1"
+    [ "$k1" = "vrf" ]  && vrf="$v1"
+    [ "$k2" = "vlan" ] && vid="$v2"
+    [ "$k2" = "vrf" ]  && vrf="$v2"
+    [ -n "$vid" ] || continue
+    # Create Linux bridge (and vxloc<vid> dummy slave for L2 VNIs) first.
+    # The vxlan<vni> netdev itself is created via netlink by nosd inside
+    # "nosaic vxlan vni add" because BusyBox "ip link add type vxlan" ignores
+    # id/dstport/local/nolearning and creates a VNI-0 device.
+    if [ -n "$VTEP_IP" ]; then
+        br="br$vid"
+        if ! ip link show "$br" >/dev/null 2>&1; then
+            ip link add "$br" type bridge stp_state 0 2>/dev/null || true
+        fi
+        [ -n "$vrf" ] && ip link set dev "$br" master "$vrf" 2>/dev/null || true
+        ip link set dev "$br" up 2>/dev/null || true
+        if [ -z "$vrf" ]; then
+            loc="vxloc$vid"
+            if ! ip link show "$loc" >/dev/null 2>&1; then
+                ip link add "$loc" type dummy 2>/dev/null || true
+            fi
+            ip link set dev "$loc" master "$br" 2>/dev/null || true
+            ip link set dev "$loc" up 2>/dev/null || true
+        fi
+    fi
+    if [ -n "$vrf" ]; then
+        out=$(nosaic vxlan vni add "$vni" vrf "$vrf" vlan "$vid" 2>&1) \
+            || say "vxlan vni $vni vrf $vrf vlan $vid FAILED: $out" "$1"
+    else
+        out=$(nosaic vxlan vni add "$vni" vlan "$vid" 2>&1) \
+            || say "vxlan vni $vni vlan $vid FAILED: $out" "$1"
+    fi
+    if [ -n "$VTEP_IP" ]; then
+        vx="vxlan$vni"
+        br="br$vid"
+        ip link set dev "$vx" master "$br" 2>/dev/null || true
+        ip link set dev "$vx" up 2>/dev/null || true
+    fi
+done < "$CONF"
+}
+
 # Interfaces first: a route cannot be installed through a device that has no
 # address, and the error if you try names neither.
 apply_ifaces() {
@@ -119,6 +337,25 @@ while read -r kind name rest; do
     addr=$(echo "$rest" | awk '{print $1}')
     mtu=$(echo "$rest" | awk '{for(i=1;i<=NF;i++) if($i=="mtu") print $(i+1)}')
     mac=$(echo "$rest" | awk '{for(i=1;i<=NF;i++) if($i=="mac") print $(i+1)}')
+    vrf=$(echo "$rest" | awk '{for(i=1;i<=NF;i++) if($i=="vrf") print $(i+1)}')
+
+    # "mac auto" means ask the board, and it is what makes an image generic.
+    #
+    # A management NIC whose own EEPROM was never programmed comes up with a
+    # vendor OUI and an all-zero suffix, so every unit of that model presents
+    # the SAME address. Writing the right one into this file fixes one switch
+    # and makes the image wrong for every other: the next unit built from it
+    # then presents the first one's identity. The board's identity PROM knows
+    # its own allocated block, so "auto" reads it from there.
+    #
+    # Resolved once per pass rather than cached: this script is retried until
+    # the datapath's ports exist, and on an early pass the i2c device may not
+    # be instantiated yet. Failing quietly and trying again next pass is
+    # right; the interface keeps whatever it has until the answer arrives.
+    if [ "$mac" = "auto" ]; then
+        mac=$(nosaic platform mac 2>/dev/null) || mac=""
+        [ -z "$mac" ] && say "$name mac auto: the board cannot say yet"
+    fi
 
     # A mac of "board" means ask the hardware, and it is what a board should say.
     #
@@ -160,9 +397,25 @@ while read -r kind name rest; do
     have_addr=$(ip -o addr show dev "$name" 2>/dev/null | grep -c "${addr%%/*}/")
     have_mac=$(cat /sys/class/net/"$name"/address 2>/dev/null)
     is_up=$(ip link show "$name" 2>/dev/null | head -1 | grep -c "[<,]UP[,>]")
+    have_vrf=$(ip -o link show "$name" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="master") print $(i+1)}')
     if [ "$have_addr" -ge 1 ] && [ "$is_up" -ge 1 ] &&
-       { [ -z "$mac" ] || [ "$have_mac" = "$mac" ]; }; then
+       { [ -z "$mac" ] || [ "$have_mac" = "$mac" ]; } &&
+       { [ -z "$vrf" ] || [ "$have_vrf" = "$vrf" ]; }; then
         continue
+    fi
+    # Into the VRF before anything else, and only when it is not there already.
+    #
+    # Enslaving cycles the interface down and up, which the kernel does to
+    # flush its routes and neighbours -- and a static IPv6 address does not
+    # survive the down. So this goes before the addresses, and it is guarded
+    # by the same "already correct" rule as the MAC below: a pass that
+    # re-enslaved every time would flap the management port every few seconds.
+    if [ -n "$vrf" ] && [ "$have_vrf" != "$vrf" ]; then
+        if ip link set dev "$name" master "$vrf" 2>/dev/null; then
+            say "$name vrf $vrf"
+        else
+            say "$name FAILED to join vrf $vrf"
+        fi
     fi
     # The address, before the interface comes up. A board states one when its
     # hardware does not carry it anywhere the driver can find: on these
@@ -216,15 +469,27 @@ while read -r kind dest via gw rest; do
         *:*) fam="-6" ;;
         *)   fam="" ;;
     esac
-    ip $fam route show | grep -q "^${dest} via ${gw}" && continue
-    if ip $fam route add "$dest" via "$gw" $rest 2>/dev/null; then
-        say "route $dest via $gw"
+    # "vrf NAME" becomes "table N". Everything else on the line is ip's.
+    vrf=$(echo "$rest" | awk '{for(i=1;i<=NF;i++) if($i=="vrf") print $(i+1)}')
+    table=""
+    if [ -n "$vrf" ]; then
+        rest=$(echo "$rest" | awk '{s=""; for(i=1;i<=NF;i++) if($i=="vrf") i++; else s=s" "$i; print s}')
+        table=$(vrf_table "$vrf")
+        if [ -z "$table" ]; then
+            say "route $dest via $gw: no 'vrf $vrf table <N>' line"
+            continue
+        fi
+        table="table $table"
+    fi
+    ip $fam route show $table | grep -q "^${dest} via ${gw}" && continue
+    if ip $fam route add "$dest" via "$gw" $rest $table 2>/dev/null; then
+        say "route $dest via $gw${vrf:+ vrf $vrf}"
     else
         # Worth saying out loud. The common cause is a gateway that is not on
         # any configured subnet, and a silent failure there is a box that comes
         # up looking correct and is reachable from nowhere.
-        ip $fam route show | grep -q "^${dest} " \
-            || say "route $dest via $gw FAILED"
+        ip $fam route show $table | grep -q "^${dest} " \
+            || say "route $dest via $gw${vrf:+ vrf $vrf} FAILED"
     fi
 done < "$CONF"
 }
@@ -235,6 +500,8 @@ announced=""
 routed=0
 while : ; do
     : > "$ABSENT"
+    apply_vrfs
+    apply_vlans quiet
     apply_ifaces
     missing=$?
     # After the first pass, whatever exists is configured -- so put its routes
@@ -265,6 +532,10 @@ ABSENT_FINAL="$ABSENT"
 # -- which is exactly the situation where someone wants to log in and find out
 # why. Front-panel ports create their routes on the second pass.
 apply_routes
+
+# Once more, out loud: whatever still fails now is worth a line.
+apply_vlans
+apply_ifaces >/dev/null 2>&1 || :
 
 if [ -s "$ABSENT_FINAL" ]; then
     say "never appeared after ${WAIT_SECS}s: $(tr "\n" " " < "$ABSENT_FINAL")"
@@ -299,6 +570,8 @@ if [ "$RECONCILE_SECS" -gt 0 ] 2>/dev/null; then
         # NOT silenced. A pass with nothing to do already prints nothing,
         # so anything this says is an address or a route that had gone --
         # which is the one thing an operator needs to see in the log.
+        apply_vrfs
+        apply_vlans
         apply_ifaces || :
         apply_routes
         apply_ports
@@ -307,9 +580,38 @@ fi
 `
 
 func writeNetwork(o Options, rootfs string) (bool, error) {
+	/*
+	 * ⚠ THE SCRIPT ALWAYS SHIPS. THE CONFIG IS OPTIONAL.
+	 *
+	 * These used to be installed together, so a board that shipped no
+	 * config/network.conf got no apply-network.sh either -- and the caller
+	 * then skipped the service as well. The effect was that taking one lab
+	 * switch's addresses OUT of the image took addressing out of every
+	 * switch built from it, with no message anywhere: the script that would
+	 * have said "no network configuration" was the thing not installed.
+	 * The box came up on the console with a random tg3 MAC and no route in.
+	 *
+	 * A switch's own addresses belong in /mnt/data/config/network.conf,
+	 * which the script prefers and which survives an upgrade. So the script
+	 * is what makes a generic image usable, and it has to be there whether
+	 * or not the board model ships defaults of its own.
+	 */
+	if err := writeFile(rootfs, "/etc/nosaic/apply-network.sh", applyNetwork, 0o755); err != nil {
+		return false, err
+	}
+
 	src := filepath.Join(o.Root, "platform", o.Board.ID, "config", "network.conf")
 	b, err := os.ReadFile(src)
 	if os.IsNotExist(err) {
+		siteSrc := filepath.Join(o.Root, "platform", o.Board.ID, "config", "network.site.conf")
+		if sb, serr := os.ReadFile(siteSrc); serr == nil {
+			b, err = sb, nil
+			src = siteSrc
+		}
+	}
+	if os.IsNotExist(err) {
+		fmt.Fprintf(o.Log, "    no board network configuration; this image expects\n")
+		fmt.Fprintf(o.Log, "    /mnt/data/config/network.conf on the switch itself\n")
 		return false, nil
 	}
 	if err != nil {
@@ -318,10 +620,7 @@ func writeNetwork(o Options, rootfs string) (bool, error) {
 	if err := writeFile(rootfs, "/etc/nosaic/network.conf", string(b), 0o644); err != nil {
 		return false, err
 	}
-	if err := writeFile(rootfs, "/etc/nosaic/apply-network.sh", applyNetwork, 0o755); err != nil {
-		return false, err
-	}
-	fmt.Fprintf(o.Log, "    network configuration from the board\n")
+	fmt.Fprintf(o.Log, "    network configuration from %s\n", filepath.Base(src))
 	return true, nil
 }
 
@@ -405,6 +704,16 @@ func writeBoardFRR(o Options, rootfs string) (bool, error) {
 	src := filepath.Join(o.Root, "platform", o.Board.ID, "config", "frr.conf")
 	b, err := os.ReadFile(src)
 	if os.IsNotExist(err) {
+		// The local, gitignored copy the identity check points people at --
+		// honoured for routing exactly as network.site.conf is for
+		// addressing. Without it the advice "keep it in frr.site.conf" led
+		// to an image whose FRR had no configuration at all.
+		siteSrc := filepath.Join(o.Root, "platform", o.Board.ID, "config", "frr.site.conf")
+		if sb, serr := os.ReadFile(siteSrc); serr == nil {
+			b, err, src = sb, nil, siteSrc
+		}
+	}
+	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
@@ -416,7 +725,7 @@ func writeBoardFRR(o Options, rootfs string) (bool, error) {
 	if err := os.Chown(filepath.Join(rootfs, "etc/frr/frr.conf"), frrUID, frrGID); err != nil {
 		return false, fmt.Errorf("frr.conf ownership: %w", err)
 	}
-	fmt.Fprintf(o.Log, "    routing configuration from the board\n")
+	fmt.Fprintf(o.Log, "    routing configuration from %s\n", filepath.Base(src))
 	return true, nil
 }
 

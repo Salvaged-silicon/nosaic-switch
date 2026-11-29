@@ -101,6 +101,7 @@ int nosaic_show_caps(void)
 	snprintf(s, sizeof(s), "%d max", nosaic_jint(resp, "MaxPorts", 0));
 	put(&t, r, 0, "ports");    put(&t, r++, 1, s);
 	put(&t, r, 0, "vlans");    put(&t, r++, 1, nosaic_jbool(resp, "VLANs", 0) ? "true" : "false");
+	put(&t, r, 0, "svis");     put(&t, r++, 1, nosaic_jbool(resp, "SVIs", 0) ? "true" : "false");
 	put(&t, r, 0, "l3");       put(&t, r++, 1, nosaic_jbool(resp, "L3", 0) ? "true" : "false");
 	if (nosaic_jbool(resp, "ACL", 0)) {
 		snprintf(s, sizeof(s), "yes, %d rules", nosaic_jint(resp, "ACLEntries", 0));
@@ -123,6 +124,22 @@ int nosaic_show_caps(void)
 	} else {
 		put(&t, r, 0, "ecmp"); put(&t, r++, 1, "no");
 	}
+	if (nosaic_jbool(resp, "LAGs", 0)) {
+		snprintf(s, sizeof(s), "yes, %d, up to %d members each%s",
+			 nosaic_jint(resp, "MaxLAGs", 0),
+			 nosaic_jint(resp, "MaxLAGMembers", 0),
+			 nosaic_jbool(resp, "LACP", 0) ? ", lacp" : "");
+		put(&t, r, 0, "lags"); put(&t, r++, 1, s);
+	} else {
+		put(&t, r, 0, "lags"); put(&t, r++, 1, "no");
+	}
+	put(&t, r, 0, "stp"); put(&t, r++, 1, nosaic_jbool(resp, "STP", 0) ? "yes, rstp" : "no");
+	put(&t, r, 0, "mlag"); put(&t, r++, 1, nosaic_jbool(resp, "MLAG", 0) ? "yes" : "no");
+	put(&t, r, 0, "virtual gateway");
+	put(&t, r++, 1, !nosaic_jbool(resp, "VirtualGateway", 0) ? "no" :
+	    nosaic_jbool(resp, "VirtualGateway6", 0) ? "yes, ipv4 and ipv6" : "yes, ipv4");
+	put(&t, r, 0, "mac aging"); put(&t, r++, 1, nosaic_jbool(resp, "MACAging", 0) ? "yes" : "no");
+	put(&t, r, 0, "qinq"); put(&t, r++, 1, nosaic_jbool(resp, "QinQ", 0) ? "yes" : "no");
 	emit(&t);
 	free(resp);
 	return 0;
@@ -390,5 +407,31 @@ int nosaic_show_acl(void)
 		return 0;
 	}
 	emit(&t);
+	return 0;
+}
+
+int nosaic_port_cmd(int argc, char **argv)
+{
+	char req[256], *resp;
+
+	if (argc != 5 || strcmp(argv[2], "breakout") != 0 ||
+	    (strcmp(argv[4], "40g") != 0 && strcmp(argv[4], "4x10g") != 0)) {
+		fprintf(stderr, "usage: nosaic port breakout <port> <40g|4x10g>\n");
+		return 2;
+	}
+	snprintf(req, sizeof(req),
+		 "{\"op\":\"port.breakout\",\"args\":{\"name\":\"%s\",\"mode\":\"%s\"}}",
+		 argv[3], argv[4]);
+	resp = nosaic_query_once(NOSAIC_QUERY_SOCKET, req);
+	if (resp == NULL) {
+		no_datapath();
+		return 1;
+	}
+	if (refused(resp)) {
+		free(resp);
+		return 1;
+	}
+	free(resp);
+	printf("%s set to %s\n", argv[3], argv[4]);
 	return 0;
 }

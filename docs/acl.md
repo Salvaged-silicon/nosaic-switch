@@ -3,8 +3,9 @@
 What `nosaic config set acl_<seq> "<rule>"` does, on a board whose datapath has
 a field processor to put it in. Proven on the
 [Edgecore AS5610-52X](../platform/edgecore-as5610-52x/README.md#acls), IPv4 on
-2026-09-16 and IPv6 the day after; built into the 7050SX2's datapath and not
-yet tested there.
+2026-09-16 and IPv6 the day after; IPv4 on the 7050SX2 (Trident2+) on
+2026-09-17; and on the Trident2, the 7050TX-64 and the Nexus 3172TQ, on
+2026-09-27.
 
 ## A rule is a setting
 
@@ -140,6 +141,20 @@ And the day after, for IPv6 and for L4 ports:
 - `deny ipv4 src 2001:db8::/32` and `deny ipv6 src 10.0.0.0/8` were refused,
   each naming the prefix and the family it does not belong to.
 
+On the Trident2, 2026-09-27, the third Broadcom chip:
+
+- The 7050TX-64 reports 2560 IPv4 and 1024 IPv6 rules. On a single-wide IPv4
+  group and a double-wide IPv6 one, that is the chip's own choice, as on
+  the others.
+- `deny in et32 proto icmp src <neighbour>` took 10 of 10 of the Nexus's pings
+  and counted 10; a permit above it let 10 of 10 through, counted on the
+  permit.
+- `deny in et32 proto ospf` took the adjacency to the Nexus down and left the
+  other four Full. `deny in et52 ipv6 proto ospf` took the OSPFv3 adjacency to
+  the AS5610 down, counting 4 and 5 hellos. Both came back when removed.
+- On the Nexus 3172TQ, the same chip on another vendor's board, a deny on
+  eth1_32 blocked and counted 10 of 10, and removing it let them through.
+
 ## The contract, and where each piece is
 
 Access lists are part of `switch-api`, contract 1.1: three methods on the
@@ -165,7 +180,7 @@ encoding would be a second grammar to keep in step.
 |---|---|---|---|
 | `mem` (the reference) | memory | nothing; it forwards nothing | the conformance suite, in `go test` |
 | `virt` (veth) | one nftables chain on the prerouting hook, rewritten atomically on each change | `drop`; `accept` for a permit ends the chain so a later deny is shadowed | `boot/virt/dataplane-test.sh` in CI: pings from a neighbour namespace, dropped, counted, restored |
-| `nosd-tdp`, `nosd-td2p` (Broadcom) | the configuration file, then the ingress field processor | the FP entry's drop, paired with cancel-copy-to-CPU | the measurements above, on the AS5610 |
+| `nosd-tdp`, `nosd-td2p`, `nosd-td2` (Broadcom) | the configuration file, then the ingress field processor | the FP entry's drop, paired with cancel-copy-to-CPU | the measurements above, on the AS5610, the 7050SX2, the 7050TX-64 and the Nexus |
 
 `datapath/common/acl.c` is the whole Broadcom side: written against the
 SDK's `bcm_field` API alone, so it is shared by every Broadcom datapath, and

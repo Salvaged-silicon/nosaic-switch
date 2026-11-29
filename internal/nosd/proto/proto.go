@@ -43,6 +43,10 @@ type Response struct {
 	Error       string          `json:"error,omitempty"`
 	Unsupported bool            `json:"unsupported,omitempty"`
 	Result      json.RawMessage `json:"result,omitempty"`
+	// Partial marks a result the datapath could only partly read -- the
+	// chip's forwarding table, when its traversal stopped early -- so an
+	// absence in it is not conclusive.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // ErrorResponse builds a failure response, preserving whether the cause was an
@@ -88,24 +92,53 @@ func (e remoteError) Unwrap() error {
 // Operation names. Strings rather than numbers so a capture is readable and a
 // mismatched client says what it asked for.
 const (
-	OpCapabilities = "capabilities"
-	OpPorts        = "ports"
-	OpPortStatus   = "port.status"
-	OpSetPortAdmin = "port.admin"
-	OpSetPortMTU   = "port.mtu"
-	OpPortCounters = "port.counters"
-	OpAddVLAN      = "vlan.add"
-	OpDelVLAN      = "vlan.del"
-	OpSetPortVLAN  = "vlan.port"
-	OpFDB          = "l2.fdb"
-	OpAddAddress   = "l3.addr.add"
-	OpDelAddress   = "l3.addr.del"
-	OpAddRoute     = "l3.route.add"
-	OpDelRoute     = "l3.route.del"
-	OpRoutes       = "l3.routes"
-	OpACL          = "acl"
-	OpSetACL       = "acl.set"
-	OpDelACL       = "acl.del"
+	OpCapabilities    = "capabilities"
+	OpPorts           = "ports"
+	OpPortStatus      = "port.status"
+	OpSetPortAdmin    = "port.admin"
+	OpSetPortMTU      = "port.mtu"
+	OpSetPortBreakout = "port.breakout"
+	OpPortCounters    = "port.counters"
+	OpAddVLAN         = "vlan.add"
+	OpDelVLAN         = "vlan.del"
+	OpSetPortVLAN     = "vlan.port"
+	OpDelPortVLAN     = "vlan.port.del"
+	OpVLANs           = "vlans"
+	OpAddSVI          = "svi.add"
+	OpDelSVI          = "svi.del"
+	OpAddLAG          = "lag.add"
+	OpSetLAGMembers   = "lag.members"
+	OpDelLAG          = "lag.del"
+	OpLAGs            = "lags"
+	OpSetSTP          = "stp.set"
+	OpSetSTPPort      = "stp.port"
+	OpSTP             = "stp"
+	OpSetMLAG         = "mlag.set"
+	OpSetLAGOptions   = "lag.options"
+	OpSetLACPPrio     = "lacp.priority"
+	OpSetMACAging     = "mac.aging.set"
+	OpSetPortTunnel   = "vlan.tunnel"
+	OpSetPortTPID     = "port.tpid"
+	OpMACAging        = "mac.aging"
+	OpSetLAGMLAG      = "lag.mlag"
+	OpMLAG            = "mlag"
+	OpSetVirtualMAC   = "gateway.mac"
+	OpAddGateway      = "gateway.add"
+	OpDelGateway      = "gateway.del"
+	OpGateways        = "gateways"
+	OpFDB             = "l2.fdb"
+	OpAddAddress      = "l3.addr.add"
+	OpDelAddress      = "l3.addr.del"
+	OpAddRoute        = "l3.route.add"
+	OpDelRoute        = "l3.route.del"
+	OpRoutes          = "l3.routes"
+	OpACL             = "acl"
+	OpSetACL          = "acl.set"
+	OpDelACL          = "acl.del"
+	OpSetVTEP         = "vxlan.vtep"
+	OpAddVNI          = "vxlan.vni.add"
+	OpDelVNI          = "vxlan.vni.del"
+	OpVXLAN           = "vxlan"
 )
 
 // Argument shapes.
@@ -116,10 +149,81 @@ type PortArgs struct {
 	MTU  int    `json:"mtu,omitempty"`
 }
 
+type PortBreakoutArgs struct {
+	Name string `json:"name"`
+	Mode string `json:"mode"`
+}
+
 type VLANArgs struct {
 	VID    int    `json:"vid"`
 	Port   string `json:"port,omitempty"`
 	Tagged bool   `json:"tagged,omitempty"`
+}
+
+// LAGArgs is a LAG by name; Ports is its whole membership for lag.members.
+type LAGArgs struct {
+	Name  string   `json:"name"`
+	LACP  bool     `json:"lacp,omitempty"`
+	Ports []string `json:"ports,omitempty"`
+}
+
+// STPArgs sets the bridge. No omitempty: false and priority 0 are both
+// meaningful, and a datapath that parses by key must find them.
+type STPArgs struct {
+	Enabled      bool `json:"enabled"`
+	Priority     int  `json:"priority"`
+	HelloTime    int  `json:"hello_time"`
+	ForwardDelay int  `json:"forward_delay"`
+	MaxAge       int  `json:"max_age"`
+}
+
+// STPPortArgs configures one interface. Cost 0 is the speed's default.
+type STPPortArgs struct {
+	Name      string `json:"name"`
+	Edge      bool   `json:"edge"`
+	Cost      int    `json:"cost"`
+	Priority  int    `json:"port_priority"`
+	BPDUGuard bool   `json:"bpdu_guard"`
+	RootGuard bool   `json:"root_guard"`
+}
+
+// MLAGArgs sets the pair; no omitempty, for the same reason as STPArgs.
+type MLAGArgs struct {
+	Enabled       bool   `json:"enabled"`
+	PeerLink      string `json:"peer_link"`
+	PeerAddress   string `json:"peer_address"`
+	Priority      int    `json:"priority"`
+	HelloMs       int    `json:"hello_ms"`
+	DeadMs        int    `json:"dead_ms"`
+	SettleMs      int    `json:"settle_ms"`
+	HeartbeatPort int    `json:"heartbeat_port"`
+	ReloadDelay   int    `json:"reload_delay"`
+}
+
+// LAGOptionsArgs tunes a LAG's LACP.
+type LAGOptionsArgs struct {
+	Name         string `json:"name"`
+	Rate         string `json:"rate"`
+	Passive      bool   `json:"passive"`
+	PortPriority int    `json:"port_priority"`
+}
+
+// PriorityArgs carries one priority.
+type PriorityArgs struct {
+	Priority int `json:"priority"`
+}
+
+// LAGMLAGArgs gives a LAG its MLAG id, or 0 to take it back.
+type LAGMLAGArgs struct {
+	Name string `json:"name"`
+	ID   int    `json:"mlag"`
+}
+
+// GatewayArgs names an SVI and an address, or carries the virtual MAC.
+type GatewayArgs struct {
+	SVI    string `json:"svi,omitempty"`
+	Prefix string `json:"prefix,omitempty"`
+	MAC    string `json:"mac,omitempty"`
 }
 
 type AddrArgs struct {
@@ -172,4 +276,21 @@ type ACLList struct {
 	Total6     int        `json:"Total6"`
 	Free6      int        `json:"Free6"`
 	Rules      []ACLEntry `json:"Rules"`
+}
+
+// MACAgingArgs sets, and reports, the MAC aging time in seconds.
+type MACAgingArgs struct {
+	Seconds int `json:"seconds"`
+}
+
+// PortTunnelArgs makes a port a customer port of service VLAN SVID.
+type PortTunnelArgs struct {
+	Name string `json:"name"`
+	SVID int    `json:"svid"`
+}
+
+// PortTPIDArgs sets a port's outer tag ethertype.
+type PortTPIDArgs struct {
+	Name string `json:"name"`
+	TPID int    `json:"tpid"`
 }

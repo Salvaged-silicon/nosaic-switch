@@ -14,7 +14,7 @@
  * got 8, silently, and the network service then waited out its full deadline
  * for interfaces that were never going to be made.
  */
-#define NOSAIC_MAX_TAPS 64
+#define NOSAIC_MAX_TAPS 132
 
 /* One hardware port presented to Linux under a name. */
 struct tap_spec {
@@ -57,6 +57,18 @@ void nosaic_tap_link_filter(int (*fn)(int port));
 
 int nosaic_tap_start(int unit, const struct tap_spec *specs, int n);
 
+/*
+ * Before any port is enabled: every front-panel port out of VLAN 1, and L2
+ * aging on. Each datapath's nosaic_sdk_ports() calls it first. See the
+ * comment in tapbridge.c for what each prevents.
+ */
+void nosaic_tap_prepare(int unit);
+
+/* The MAC aging time, switchapi's SetMACAging: 0 (never) or 10-1000000 s.
+ * 0, or -1 with a reason in err. */
+int nosaic_tap_aging_set(int unit, int seconds, char *err, size_t errlen);
+int nosaic_tap_aging_get(void);
+
 /* How many taps exist, and what each one is.
  *
  * The chip has to be programmed to match the interface: same MAC, same VLAN,
@@ -68,6 +80,29 @@ int nosaic_tap_start(int unit, const struct tap_spec *specs, int n);
 int nosaic_tap_count(void);
 int nosaic_tap_info(int i, const char **name, int *port, int *vlan, int *mtu,
 		    unsigned char mac[6]);
+
+/* Dynamically add or remove a front-panel port tap (used by live flexport). */
+int  nosaic_tap_port_add(int unit, const char *name, int port, int vlan, int mtu,
+			 unsigned char mac[6]);
+void nosaic_tap_port_del(int port, char *name_out, size_t name_len);
+
+/*
+ * A tap for a routed VLAN interface, named name (vlan<VID>), carrying VID
+ * vid. Its MAC is written to mac. Not a port: nosaic_tap_count and
+ * nosaic_tap_info do not include it. Deleting it destroys the interface.
+ */
+int  nosaic_tap_svi_add(int vid, const char *name, unsigned char mac[6]);
+void nosaic_tap_svi_del(int vid);
+
+/* A routed LAG's tap, po<N>, on its service VLAN; deleted with
+ * nosaic_tap_svi_del(vid). Its transmit goes to one distributing member. */
+int  nosaic_tap_lag_add(int vid, const char *name, unsigned char mac[6], int lag);
+
+/* Send a frame the datapath originates into VLAN vid through its SVI. */
+int  nosaic_tap_svi_xmit(int vid, const unsigned char *frame, int len);
+
+/* Send a frame the datapath originates (an LACPDU) out of one port. */
+int  nosaic_tap_xmit(int port, int vid, const unsigned char *frame, int len);
 
 /* Print what the chip did with each bridged port: frames in and out, and the
  * discards and errors that separate "never sent" from "sent and rejected". */

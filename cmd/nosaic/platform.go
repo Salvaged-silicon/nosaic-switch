@@ -19,6 +19,7 @@ import (
 	// honest about what exists.
 	_ "github.com/salvaged-silicon/nosaic-switch/internal/platformhal/as4610"
 	_ "github.com/salvaged-silicon/nosaic-switch/internal/platformhal/n3172tq" // registers the "n3172tq" driver
+	_ "github.com/salvaged-silicon/nosaic-switch/internal/platformhal/s6000"   // registers the "s6000" driver
 	"github.com/salvaged-silicon/nosaic-switch/internal/platformhal/scd"
 	"github.com/salvaged-silicon/nosaic-switch/internal/platformhal/sff"
 )
@@ -26,6 +27,7 @@ import (
 const platformUsage = `usage: nosaic platform <command>
 
   status               what the board reports about itself
+  mac                  the board's own base MAC, from its identity PROM
   release-asic         take the switch chip out of reset and wait for it
   asic                 what the switch chip says about itself (read-only)
   transceivers         which front-panel cages have modules in them
@@ -219,6 +221,9 @@ func platformStatus(hal platformhal.HAL, b *board.Board) error {
 	} else {
 		fmt.Fprintf(w, "identity\t%s  serial %s  rev %s  sid %s\n",
 			id.Model, id.Serial, id.Revision, id.SID)
+		if len(id.MAC) > 0 {
+			fmt.Fprintf(w, "mac\t%s  (%d addresses)\n", id.MAC, id.MACCount)
+		}
 	}
 
 	for _, r := range []platformhal.Reset{platformhal.ResetSwitchCore, platformhal.ResetSwitchPCIe} {

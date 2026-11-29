@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
@@ -42,7 +43,22 @@ type Switch struct {
 	cfg   Config
 	names []string
 	nft   bool // nftables works here, so access lists are real
+	vlans bool // the bridge tool is here, so VLANs and SVIs are real
+	lags  bool // the kernel has bonding, so LAGs and LACP are real
 	acls  map[int]switchapi.ACLRule
+	// stpPorts is each interface's spanning-tree configuration, applied when
+	// it joins the bridge. The only virt state not read back from the kernel:
+	// a port's cost lives on it only while it is a bridge port.
+	stpPorts stpPortCfg
+	// aging is the MAC aging time as set, in seconds; nil for the default.
+	aging *int
+	// listening is when each bridge port was first seen in listening, for
+	// telling root guard's hold from a port coming up (STP).
+	listening map[string]time.Time
+	// lagPrio and lacpPrio are LACP settings: the kernel bond keeps the
+	// system priority itself, but a new bond has to be given it.
+	lagPrio  map[string]int
+	lacpPrio int
 }
 
 // New builds a virtual switch. Nothing is created until Start.
@@ -53,7 +69,7 @@ func New(cfg Config) *Switch {
 	if cfg.Peer == "" {
 		cfg.Peer = "-p"
 	}
-	s := &Switch{cfg: cfg, nft: nftWorks(), acls: map[int]switchapi.ACLRule{}}
+	s := &Switch{cfg: cfg, nft: nftWorks(), vlans: bridgeWorks(), lags: bondWorks(), acls: map[int]switchapi.ACLRule{}}
 	for i := 1; i <= cfg.Ports; i++ {
 		s.names = append(s.names, fmt.Sprintf("swp%d", i))
 	}
@@ -62,22 +78,29 @@ func New(cfg Config) *Switch {
 
 // Capabilities reports honestly what this datapath does.
 //
-// VLANs are declared absent rather than faked. Doing them properly means a
-// bridge with VLAN filtering, which changes how addresses behave on a port,
-// and half-implementing them would be worse than not having them: the
-// conformance suite exists precisely to stop a datapath claiming something it
-// does not do.
+// VLANs are a VLAN-filtering bridge (vlan.go), and are declared only where the
+// bridge tool is there to drive one. Where it is not they are refused rather
+// than faked: the conformance suite exists precisely to stop a datapath
+// claiming something it does not do.
 func (s *Switch) Capabilities() switchapi.Capabilities {
 	return switchapi.Capabilities{
-		Contract:   switchapi.Version,
-		Driver:     "virt",
-		MaxPorts:   s.cfg.Ports,
-		VLANs:      false,
-		L2Learning: false,
-		L3:         true,
-		IPv6:       true,
-		ECMP:       true,
-		MaxECMP:    32,
+		Contract:      switchapi.Version,
+		Driver:        "virt",
+		MaxPorts:      s.cfg.Ports,
+		VLANs:         s.vlans,
+		MaxVLANs:      4094 * b2i(s.vlans),
+		SVIs:          s.vlans,
+		LAGs:          s.lags,
+		MaxLAGs:       64 * b2i(s.lags),
+		MaxLAGMembers: 16 * b2i(s.lags),
+		LACP:          s.lags,
+		STP:           s.vlans,
+		MACAging:      s.vlans,
+		L2Learning:    false,
+		L3:            true,
+		IPv6:          true,
+		ECMP:          true,
+		MaxECMP:       32,
 		// Real when nftables works in this namespace, absent when it does
 		// not; see acl.go. The counts are nominal: nftables has no fixed
 		// table, and a number an operator can size against beats "unknown".
@@ -136,9 +159,12 @@ func (s *Switch) Start() error {
 // not one anybody should run on a switch.
 func (s *Switch) Close() error { return nil }
 
+// exists asks the kernel, not sysfs. /sys/class/net shows the namespace sysfs
+// was mounted in, which is not this process's after an unshare -n: the test
+// harness runs exactly that way, and there the bridge made a moment earlier
+// was invisible and the next AddVLAN tried to create it again.
 func exists(name string) bool {
-	_, err := os.Stat("/sys/class/net/" + name)
-	return err == nil
+	return exec.Command("ip", "link", "show", "dev", name).Run() == nil
 }
 
 func (s *Switch) Ports() ([]switchapi.Port, error) {
@@ -154,6 +180,10 @@ func (s *Switch) known(name string) error {
 		if n == name {
 			return nil
 		}
+	}
+	// A LAG is accepted wherever a port is.
+	if s.lags && isLAG(name) {
+		return nil
 	}
 	return fmt.Errorf("no such port %q", name)
 }
@@ -219,6 +249,10 @@ func (s *Switch) SetPortMTU(name string, mtu int) error {
 
 // PortCounters reads sysfs rather than parsing ip output: the numbers are
 // there directly, and it works even when the interface is down.
+func (s *Switch) SetPortBreakout(name, mode string) error {
+	return switchapi.ErrUnsupported
+}
+
 func (s *Switch) PortCounters(name string) (switchapi.Counters, error) {
 	if err := s.known(name); err != nil {
 		return switchapi.Counters{}, err
@@ -239,16 +273,12 @@ func (s *Switch) PortCounters(name string) (switchapi.Counters, error) {
 	}, nil
 }
 
-// VLANs are not implemented, and say so. See Capabilities.
-func (s *Switch) AddVLAN(int) error                   { return switchapi.Unsupported("vlans") }
-func (s *Switch) DelVLAN(int) error                   { return switchapi.Unsupported("vlans") }
-func (s *Switch) SetPortVLAN(string, int, bool) error { return switchapi.Unsupported("vlans") }
 func (s *Switch) FDB() ([]switchapi.FDBEntry, error) {
 	return nil, switchapi.Unsupported("l2 learning")
 }
 
 func (s *Switch) AddAddress(name string, addr netip.Prefix) error {
-	if err := s.known(name); err != nil {
+	if err := s.knownL3(name); err != nil {
 		return err
 	}
 	_, err := ipCmd("addr", "add", addr.String(), "dev", name)
@@ -256,7 +286,7 @@ func (s *Switch) AddAddress(name string, addr netip.Prefix) error {
 }
 
 func (s *Switch) DelAddress(name string, addr netip.Prefix) error {
-	if err := s.known(name); err != nil {
+	if err := s.knownL3(name); err != nil {
 		return err
 	}
 	_, err := ipCmd("addr", "del", addr.String(), "dev", name)

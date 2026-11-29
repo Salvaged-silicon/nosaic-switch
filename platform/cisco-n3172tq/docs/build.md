@@ -165,11 +165,12 @@ quick-write probe is a write to every address on a bus carrying a fan
 controller and two power supplies. And it leaves the mux deselected on exit
 even if interrupted.
 
-⚠ **The result is not yet something `board.yml` accepts.** `platform_hal.i2c`
-and the Linux-i2c HAL behind it were written for the Edgecore AS4610 and live
-on `board/edgecore-as4610-54t`. Two boards now want it, which is the argument
-for landing it on `main`. Until then `--yaml` prints the block as a record of
-what was measured.
+⚠ **The result is a record, not something this board's `board.yml` takes.**
+`platform_hal.i2c` and `internal/platformhal/i2cmap.go` are on `main` now, but
+they do not fit this board: `I2CMap` requires a board controller, and here
+that is CCTRL, the one part we cannot reach. This board has its own HAL,
+`n3172tq`, instead ([hardware.md](hardware.md#platform-hal)), and `--yaml`
+prints the block as a record of what was measured.
 
 ### The Broadcom SDK is a build dependency and is never shipped
 
@@ -193,6 +194,39 @@ strange failure:
 ```
 nosd-td2: no port map, so the chip would initialise and reach no front-panel cage
 ```
+
+## The switch's own identity, which the image does not carry
+
+⚠ **A FRESHLY BUILT IMAGE CONFIGURES NO NETWORKING AT ALL, AND THAT IS
+DELIBERATE.**
+
+`config/network.conf` holds the management address, the routing identity and
+the addressing of every link; `config/frr.conf` holds the router-id and the
+advertised prefixes. All of it belongs to one machine, so neither is in the
+repository. Build without them and the image ships no `network.conf`, no
+`apply-network.sh` and FRR's own neutral default -- a switch that comes up on
+the console and waits to be told what it is.
+
+Both have a documented `.example` beside them:
+
+```sh
+cd platform/cisco-n3172tq/config
+cp network.conf.example network.conf
+cp frr.conf.example frr.conf
+$EDITOR network.conf frr.conf
+```
+
+⚠ **Keep `mac auto` in the management stanza.** This board's NIC EEPROM is
+blank -- `eth0` comes up as `00:a0:c9:00:00:00` on every 3172TQ -- so writing
+a real address there fixes one switch and makes the image wrong for every
+other. `auto` reads the board's own allocated block from its ID PROM; see
+`nosaic platform mac`.
+
+For a switch that already runs, the better home is the data partition:
+`/mnt/data/config/network.conf` overrides whatever the image shipped, survives
+an upgrade, and lets one image be identical across a fleet.
+
+## The port map you have to generate
 
 Three files, all read off a switch running the vendor's OS, all landing in
 `config/`, all gitignored:

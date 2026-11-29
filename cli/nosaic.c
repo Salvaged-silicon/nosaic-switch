@@ -46,6 +46,32 @@ static const char usage[] =
 "  show ports              the ports, as the datapath reports them\n"
 "  show routes             the chip's forwarding table\n"
 "  show acl                the access-list rules and what each has matched\n"
+"  show vlans              the VLANs, their members and their SVIs\n"
+"  show lags               the LAGs and which members are carrying traffic\n"
+"  show stp                the spanning tree: root, and each port's role and state\n"
+"  show mlag               the MLAG pair: role, peer, and each MLAG interface\n"
+"  show gateways           the virtual gateways and their MAC\n"
+"\n"
+"  vlan add|del <vid>      create or remove a VLAN\n"
+"  switchport <port> access <vid> | trunk <vid,...> [native <vid>] | none\n"
+"                          a port's whole VLAN membership; none routes again\n"
+"  port breakout <port> <40g|4x10g>\n"
+"                          switch a QSFP+ cage between 40G and 4x10G\n"
+"  svi add|del <vid>       the routed interface vlan<vid>\n"
+"  lag <poN> lacp|static <port,...> [mlag <id>] [rate fast|slow]\n"
+"      [mode active|passive] [port-priority <n>] | none\n"
+"  lacp system-priority <n> the switch's LACP system priority\n"
+"  mac aging <seconds>     how long a learned MAC lives unseen; 0 is never\n"
+"                          a LAG's whole membership; none removes it\n"
+"  stp on [priority <n>] [hello <s>] [forward-delay <s>] [max-age <s>] | off\n"
+"                          rapid spanning tree over the switched ports\n"
+"  stp port <port> [edge] [cost <n>] [priority <n>] [bpdu-guard] [root-guard]\n"
+"                          one port's or LAG's settings\n"
+"  mlag on peer-link <port> [peer-address <ip>] [priority <n>] [hello <ms>]\n"
+"      [dead <ms>] [settle <ms>] [heartbeat-port <n>] [reload-delay <s>] | off\n"
+"                          one of an MLAG pair\n"
+"  gateway add|del <svi> <address/len> | gateway mac <mac>\n"
+"                          a virtual gateway both of a pair answer for\n"
 "\n"
 "  acl add <seq> <rule>    add or replace an access-list rule; it is persisted\n"
 "                          as the setting acl_<seq> and applied at once\n"
@@ -394,11 +420,43 @@ int main(int argc, char **argv)
 			return nosaic_show_routes();
 		if (argc > 2 && strcmp(argv[2], "acl") == 0)
 			return nosaic_show_acl();
-		fprintf(stderr, "usage: nosaic show <ports|routes|acl|caps>\n");
+		if (argc > 2 && strcmp(argv[2], "vlans") == 0)
+			return nosaic_show_vlans();
+		if (argc > 2 && strcmp(argv[2], "lags") == 0)
+			return nosaic_show_lags();
+		if (argc > 2 && strcmp(argv[2], "stp") == 0)
+			return nosaic_show_stp();
+		if (argc > 2 && strcmp(argv[2], "mac") == 0)
+			return nosaic_show_mac();
+		if (argc > 2 && strcmp(argv[2], "mlag") == 0)
+			return nosaic_show_mlag();
+		if (argc > 2 && strcmp(argv[2], "gateways") == 0)
+			return nosaic_show_gateways();
+		fprintf(stderr, "usage: nosaic show <ports|routes|vlans|lags|stp|mlag|gateways|acl|caps>\n");
 		return 2;
 	}
 	if (strcmp(argv[1], "acl") == 0)
 		return nosaic_acl_cmd(argc, argv);
+	if (strcmp(argv[1], "vlan") == 0)
+		return nosaic_vlan_cmd(argc, argv);
+	if (strcmp(argv[1], "svi") == 0)
+		return nosaic_svi_cmd(argc, argv);
+	if (strcmp(argv[1], "switchport") == 0)
+		return nosaic_switchport_cmd(argc, argv);
+	if (strcmp(argv[1], "port") == 0)
+		return nosaic_port_cmd(argc, argv);
+	if (strcmp(argv[1], "lag") == 0)
+		return nosaic_lag_cmd(argc, argv);
+	if (strcmp(argv[1], "lacp") == 0)
+		return nosaic_lacp_cmd(argc, argv);
+	if (strcmp(argv[1], "mac") == 0)
+		return nosaic_mac_cmd(argc, argv);
+	if (strcmp(argv[1], "stp") == 0)
+		return nosaic_stp_cmd(argc, argv);
+	if (strcmp(argv[1], "mlag") == 0)
+		return nosaic_mlag_cmd(argc, argv);
+	if (strcmp(argv[1], "gateway") == 0)
+		return nosaic_gateway_cmd(argc, argv);
 	if (strcmp(argv[1], "upgrade") == 0)
 		return nosaic_upgrade(argc, argv);
 	if (strcmp(argv[1], "platform") != 0) {

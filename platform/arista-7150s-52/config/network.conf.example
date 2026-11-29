@@ -1,0 +1,48 @@
+# EXAMPLE ONLY -- this file is NOT shipped in the image and is NOT read by
+# anything. It is the shape of the file plus the reasoning behind it.
+#
+# Every address and router-id below is a placeholder. Put your
+# own in /mnt/data/config/network.conf on the switch, or keep them beside this
+# file as network.conf / network.site.conf, which .gitignore excludes.
+#
+# Network configuration for the Arista DCS-7150S-52.
+#
+#   iface <name> <address/prefix> [mtu <n>] [mac <addr>]
+#   route <prefix|default> via <gateway> [dev <iface>]
+
+# Management. A BCM5785 southbridge function (14e4:1699) driven by tg3 -- a
+# normal NIC, present whether or not the ASIC is, which on this board matters
+# more than usual because the ASIC is absent until something releases it.
+#
+# The MAC is not in the NIC. It lives in prefdl on an i2c SEEPROM, so tg3 finds
+# no address and would otherwise come up with a random one, and a switch whose
+# identity changes every boot is not a switch anyone can find twice.
+#
+# "mac board" means read it from the hardware. It used to be a literal here --
+# this chassis's own MacAddrBase, copied in by hand on 2026-09-23 -- and that
+# made the IMAGE chassis-specific: flash it onto a second 7150S-52 and two
+# boxes claim one address. The value belongs to the unit, so the unit is asked.
+#
+# The EEPROM's location is board data, in board.yml: host i2c-1 address 0x52.
+iface eth0 <mgmt-address>/<len> mac board
+
+# The management segment's gateway.
+route default via <mgmt-gateway>
+
+# Loopback carries the OSPF router-id.
+iface lo <loopback>/32
+
+# Front-panel ports. Only et1 and et2 have established SBus device IDs and
+# verified link partners in this lab. Ports 3-8 are in the table but their
+# cables are not connected; leaving them out avoids a 5-second lane lock
+# timeout on every boot.
+#
+# et1 (panel port 1, FM6000 physical port 40) → the link partner <peer-address>/<len>
+# et2 (panel port 2, FM6000 physical port 20) → the link partner <peer-address>/<len>
+iface et1 <et1-address>/<len> mtu 1600
+iface et2 <et2-address>/<len> mtu 1600
+
+# Admin state. Without it a cold boot leaves the EPL's PCS disabled
+# (EPL_CFG_B 0x00080000): `show ports` reads oper up, and nothing moves.
+interface et1 up
+interface et2 up

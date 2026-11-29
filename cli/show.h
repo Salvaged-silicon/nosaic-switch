@@ -34,6 +34,22 @@ int nosaic_show_ports(void);
 int nosaic_show_routes(void);
 int nosaic_show_acl(void);
 int nosaic_acl_cmd(int argc, char **argv);
+int nosaic_vlan_cmd(int argc, char **argv);
+int nosaic_svi_cmd(int argc, char **argv);
+int nosaic_switchport_cmd(int argc, char **argv);
+int nosaic_port_cmd(int argc, char **argv);
+int nosaic_show_vlans(void);
+int nosaic_lag_cmd(int argc, char **argv);
+int nosaic_lacp_cmd(int argc, char **argv);
+int nosaic_mac_cmd(int argc, char **argv);
+int nosaic_show_mac(void);
+int nosaic_show_lags(void);
+int nosaic_stp_cmd(int argc, char **argv);
+int nosaic_show_stp(void);
+int nosaic_mlag_cmd(int argc, char **argv);
+int nosaic_show_mlag(void);
+int nosaic_gateway_cmd(int argc, char **argv);
+int nosaic_show_gateways(void);
 
 /* What the datapath's DMA pool holds, and which allocation names hold it.
  *

@@ -46,6 +46,14 @@ type Board struct {
 	ASIC string `yaml:"asic"`
 	Boot string `yaml:"boot"`
 
+	// LoaderNBI asks the build for an NBI container on the data partition,
+	// named kickstart.nbi, for a board whose firmware cannot be told to boot
+	// anything of ours. The Nexus 3172TQ is the case: its boot manager ignores
+	// UEFI BootOrder and BootNext and always launches the vendor loader, so the
+	// loader is the only thing that runs on every boot and an NBI is the only
+	// format it takes. See internal/imgbuild/nbi.go.
+	LoaderNBI bool `yaml:"loader_nbi"`
+
 	Profile string `yaml:"profile"`
 	Kernel  string `yaml:"kernel"`
 	Status  string `yaml:"status"`
@@ -122,6 +130,14 @@ type Board struct {
 	// This is a workaround for that unreliability, not a feature: a board
 	// that wants to forward unsets it.
 	DatapathNoBoot bool `yaml:"datapath_no_boot"`
+	// BootRearm is a script under the board directory that re-arms whatever
+	// the firmware needs in order to boot NOSaic unattended next time.
+	//
+	// For a board whose firmware consumes its boot request when it acts on
+	// it. The Nexus 3172TQ's BdsDxe clears the CMOS record that sends it to
+	// the EFI shell, so the running system has to write it again on every
+	// boot. Installed to /etc/nosaic and run once, early, and must exit 0.
+	BootRearm string `yaml:"boot_rearm"`
 
 	// Flash layout, in MiB. Zero means the default, which suits a board with
 	// modest flash; a board with room should say so rather than inherit a
@@ -309,6 +325,11 @@ func (b *Board) Validate(root string) []string {
 	if b.Boot == "" {
 		bad("boot is required")
 	}
+	if b.BootRearm != "" {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(b.Path), b.BootRearm)); err != nil {
+			bad("boot_rearm %q: %v", b.BootRearm, err)
+		}
+	}
 	if !oneOf(b.Status, validStatus) {
 		bad("status %q must be one of %s", b.Status, strings.Join(validStatus, ", "))
 	}
@@ -362,10 +383,10 @@ func (b *Board) Validate(root string) []string {
 	// the EFI startup script as well -- so a test for `!= "aboot"` refuses a
 	// perfectly correct UEFI board. Anything added here that renders
 	// KernelParams has to be added to this list too.
-	if b.KernelParams != "" && b.Boot != "aboot" && b.Boot != "uefi" && b.Boot != "" {
-		bad("kernel_params is read only by the aboot and uefi backends, and "+
+	if b.KernelParams != "" && b.Boot != "aboot" && b.Boot != "uefi" && !(b.Boot == "onie-sfx" && b.Arch == "x86_64") && b.Boot != "" {
+		bad("kernel_params is read only by the aboot, uefi, and x86_64 onie-sfx backends, and "+
 			"this board boots with %q. Put them where that bootloader gets "+
-			"its command line -- for uboot and onie-sfx that is "+
+			"its command line -- for uboot and non-x86_64 onie-sfx that is "+
 			"u_boot_nos_bootcmd", b.Boot)
 	}
 

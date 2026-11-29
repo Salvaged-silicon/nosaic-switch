@@ -265,6 +265,10 @@ func (c *Client) SetPortAdmin(name string, up bool) error {
 	return c.call(proto.OpSetPortAdmin, proto.PortArgs{Name: name, Up: up}, nil)
 }
 
+func (c *Client) SetPortBreakout(name, mode string) error {
+	return c.call(proto.OpSetPortBreakout, proto.PortBreakoutArgs{Name: name, Mode: mode}, nil)
+}
+
 func (c *Client) SetPortMTU(name string, mtu int) error {
 	return c.call(proto.OpSetPortMTU, proto.PortArgs{Name: name, MTU: mtu}, nil)
 }
@@ -284,6 +288,165 @@ func (c *Client) DelVLAN(vid int) error {
 
 func (c *Client) SetPortVLAN(name string, vid int, tagged bool) error {
 	return c.call(proto.OpSetPortVLAN, proto.VLANArgs{Port: name, VID: vid, Tagged: tagged}, nil)
+}
+
+func (c *Client) DelPortVLAN(name string, vid int) error {
+	return c.call(proto.OpDelPortVLAN, proto.VLANArgs{Port: name, VID: vid}, nil)
+}
+
+func (c *Client) VLANs() ([]switchapi.VLAN, error) {
+	var vl []switchapi.VLAN
+	return vl, c.call(proto.OpVLANs, nil, &vl)
+}
+
+func (c *Client) AddSVI(vid int) error {
+	return c.call(proto.OpAddSVI, proto.VLANArgs{VID: vid}, nil)
+}
+
+func (c *Client) DelSVI(vid int) error {
+	return c.call(proto.OpDelSVI, proto.VLANArgs{VID: vid}, nil)
+}
+
+func (c *Client) AddLAG(name string, lacp bool) error {
+	return c.call(proto.OpAddLAG, proto.LAGArgs{Name: name, LACP: lacp}, nil)
+}
+
+func (c *Client) SetLAGMembers(name string, ports []string) error {
+	// Never omitted: an empty membership is a statement, "no members", and
+	// omitempty would turn it into a request with nothing in it.
+	if ports == nil {
+		ports = []string{}
+	}
+	return c.call(proto.OpSetLAGMembers, struct {
+		Name  string   `json:"name"`
+		Ports []string `json:"ports"`
+	}{name, ports}, nil)
+}
+
+func (c *Client) DelLAG(name string) error {
+	return c.call(proto.OpDelLAG, proto.LAGArgs{Name: name}, nil)
+}
+
+func (c *Client) SetSTP(cfg switchapi.STPConfig) error {
+	return c.call(proto.OpSetSTP, proto.STPArgs{Enabled: cfg.Enabled, Priority: cfg.Priority,
+		HelloTime: cfg.HelloTime, ForwardDelay: cfg.ForwardDelay, MaxAge: cfg.MaxAge}, nil)
+}
+
+func (c *Client) SetSTPPort(name string, cfg switchapi.STPPortConfig) error {
+	return c.call(proto.OpSetSTPPort, proto.STPPortArgs{Name: name, Edge: cfg.Edge, Cost: cfg.Cost,
+		Priority: cfg.Priority, BPDUGuard: cfg.BPDUGuard, RootGuard: cfg.RootGuard}, nil)
+}
+
+type LLDPNeighbor struct {
+	Local    string `json:"local"`
+	Chassis  string `json:"chassis"`
+	Port     string `json:"port"`
+	SysName  string `json:"sysname"`
+	SysDesc  string `json:"sysdesc"`
+	PortDesc string `json:"portdesc"`
+	Mgmt     string `json:"mgmt"`
+	TTL      int    `json:"ttl"`
+}
+
+type LLDPConfig struct {
+	Enabled  bool     `json:"enabled"`
+	Eth0     bool     `json:"eth0"`
+	Disabled []string `json:"disabled"`
+}
+
+func (c *Client) LLDP() ([]LLDPNeighbor, error) {
+	var out []LLDPNeighbor
+	return out, c.call("lldp", nil, &out)
+}
+
+func (c *Client) LLDPConfig() (LLDPConfig, error) {
+	var out LLDPConfig
+	return out, c.call("lldp.config", nil, &out)
+}
+
+func (c *Client) SetLLDP(iface string, enabled bool) error {
+	return c.call("lldp.set", struct {
+		Name    string `json:"name,omitempty"`
+		Enabled bool   `json:"enabled"`
+	}{Name: iface, Enabled: enabled}, nil)
+}
+
+func (c *Client) SetVTEP(ip string) error {
+	return c.call(proto.OpSetVTEP, struct {
+		IP string `json:"ip"`
+	}{IP: ip}, nil)
+}
+
+func (c *Client) AddVNI(vni, vid int, vrf string, l3 bool) error {
+	return c.call(proto.OpAddVNI, switchapi.VXLANVNI{
+		VNI: vni,
+		VID: vid,
+		VRF: vrf,
+		L3:  l3,
+	}, nil)
+}
+
+func (c *Client) DelVNI(vni int) error {
+	return c.call(proto.OpDelVNI, struct {
+		VNI int `json:"vni"`
+	}{VNI: vni}, nil)
+}
+
+func (c *Client) VXLAN() (switchapi.VXLANConfig, error) {
+	var out switchapi.VXLANConfig
+	return out, c.call(proto.OpVXLAN, nil, &out)
+}
+
+func (c *Client) STP() (switchapi.STPStatus, error) {
+	var st switchapi.STPStatus
+	return st, c.call(proto.OpSTP, nil, &st)
+}
+
+func (c *Client) SetMLAG(cfg switchapi.MLAGConfig) error {
+	return c.call(proto.OpSetMLAG, proto.MLAGArgs{Enabled: cfg.Enabled, PeerLink: cfg.PeerLink,
+		PeerAddress: cfg.PeerAddress, Priority: cfg.Priority, HelloMs: cfg.HelloMs,
+		DeadMs: cfg.DeadMs, SettleMs: cfg.SettleMs, HeartbeatPort: cfg.HeartbeatPort,
+		ReloadDelay: cfg.ReloadDelay}, nil)
+}
+
+func (c *Client) SetLAGOptions(name string, o switchapi.LAGOptions) error {
+	return c.call(proto.OpSetLAGOptions, proto.LAGOptionsArgs{Name: name, Rate: o.Rate,
+		Passive: o.Passive, PortPriority: o.PortPriority}, nil)
+}
+
+func (c *Client) SetLACPSystemPriority(p int) error {
+	return c.call(proto.OpSetLACPPrio, proto.PriorityArgs{Priority: p}, nil)
+}
+
+func (c *Client) SetLAGMLAG(name string, id int) error {
+	return c.call(proto.OpSetLAGMLAG, proto.LAGMLAGArgs{Name: name, ID: id}, nil)
+}
+
+func (c *Client) MLAG() (switchapi.MLAGStatus, error) {
+	var st switchapi.MLAGStatus
+	return st, c.call(proto.OpMLAG, nil, &st)
+}
+
+func (c *Client) SetVirtualMAC(mac string) error {
+	return c.call(proto.OpSetVirtualMAC, proto.GatewayArgs{MAC: mac}, nil)
+}
+
+func (c *Client) AddVirtualGateway(svi string, addr netip.Prefix) error {
+	return c.call(proto.OpAddGateway, proto.GatewayArgs{SVI: svi, Prefix: addr.String()}, nil)
+}
+
+func (c *Client) DelVirtualGateway(svi string, addr netip.Prefix) error {
+	return c.call(proto.OpDelGateway, proto.GatewayArgs{SVI: svi, Prefix: addr.String()}, nil)
+}
+
+func (c *Client) VirtualGateways() ([]switchapi.VirtualGateway, error) {
+	var g []switchapi.VirtualGateway
+	return g, c.call(proto.OpGateways, nil, &g)
+}
+
+func (c *Client) LAGs() ([]switchapi.LAG, error) {
+	var l []switchapi.LAG
+	return l, c.call(proto.OpLAGs, nil, &l)
 }
 
 func (c *Client) FDB() ([]switchapi.FDBEntry, error) {
@@ -401,4 +564,75 @@ func (c *Client) SetACL(r switchapi.ACLRule) error {
 
 func (c *Client) DelACL(seq int) error {
 	return c.call(proto.OpDelACL, proto.ACLDelArgs{Seq: seq}, nil)
+}
+
+// ASICPort is one port as the chip holds it, read back rather than
+// remembered: the diagnostic behind `nosaic verify ports`. Not part of the
+// switchapi contract -- it is about a chip's tables -- so the virtual
+// platform refuses it.
+type ASICPort struct {
+	Name      string `json:"name"`
+	Port      int    `json:"port"`
+	Link      int    `json:"link"`      // 1 up, 0 down, -1 unknown
+	Enabled   int    `json:"enabled"`   // likewise
+	PVID      int    `json:"pvid"`      // the VLAN an untagged frame joins
+	WantVLAN  int    `json:"want_vlan"` // the routed service VLAN the daemon gave it
+	STP       int    `json:"stp"`       // BCM_STG_STP_*: 4 is forwarding
+	CPUMember int    `json:"cpu_member"`
+	FrameMax  int    `json:"frame_max"`
+	Speed     int    `json:"speed"`
+	Switched  int    `json:"switched"` // in a user VLAN, not routed
+	LAG       string `json:"lag"`      // the LAG it is a member of, if any
+	MAC       string `json:"mac"`
+}
+
+// ASICPorts reads every port back from the chip.
+func (c *Client) ASICPorts() ([]ASICPort, error) {
+	var ps []ASICPort
+	return ps, c.call("asic.ports", nil, &ps)
+}
+
+// ASICRoute is one IPv4 entry of the chip's forwarding table.
+type ASICRoute struct {
+	Prefix string `json:"prefix"`
+	Intf   int    `json:"intf"`
+	ECMP   int    `json:"ecmp"`
+}
+
+// ASICRoutes reads the chip's IPv4 forwarding table back. partial says the
+// traversal stopped early, so a route missing from it may still be there.
+func (c *Client) ASICRoutes() (routes []ASICRoute, partial bool, err error) {
+	if err := c.enc.Encode(proto.Request{Op: "l3.routes"}); err != nil {
+		return nil, false, err
+	}
+	var resp proto.Response
+	if err := c.dec.Decode(&resp); err != nil {
+		return nil, false, err
+	}
+	if err := resp.Err(); err != nil {
+		return nil, false, err
+	}
+	if len(resp.Result) > 0 {
+		if err := json.Unmarshal(resp.Result, &routes); err != nil {
+			return nil, false, err
+		}
+	}
+	return routes, resp.Partial, nil
+}
+
+func (c *Client) SetMACAging(seconds int) error {
+	return c.call(proto.OpSetMACAging, proto.MACAgingArgs{Seconds: seconds}, nil)
+}
+
+func (c *Client) MACAging() (int, error) {
+	var a proto.MACAgingArgs
+	return a.Seconds, c.call(proto.OpMACAging, nil, &a)
+}
+
+func (c *Client) SetPortTunnel(name string, svid int) error {
+	return c.call(proto.OpSetPortTunnel, proto.PortTunnelArgs{Name: name, SVID: svid}, nil)
+}
+
+func (c *Client) SetPortTPID(name string, tpid int) error {
+	return c.call(proto.OpSetPortTPID, proto.PortTPIDArgs{Name: name, TPID: tpid}, nil)
 }

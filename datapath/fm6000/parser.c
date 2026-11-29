@@ -58,8 +58,15 @@ static int parser_carries_traffic(unsigned port)
 	return 0;
 }
 
-/* A port that has not come up. Link state goes in the same field. */
-#define PARSER_FLAGS_DOWN	0x0001u
+/*
+ * The port's default VLAN, in [31:16] of word 0. This was read as a
+ * "link down" flag for a long time and cleared on link-up -- which set the
+ * port's default VLAN to 0, an empty VLAN. A forwarding chip holds 1 here on
+ * every port that is not routed, internal ports included (0x00010000 on
+ * ports 1 and 3); a routed port holds its own VLAN, which fm_routed_port()
+ * writes. [hardware read-back, 2026-11-29]
+ */
+#define PARSER_DEFAULT_VLAN	0x0001u
 
 static int write_entry(struct fm6000 *d, unsigned port, unsigned entry,
 		       uint32_t w0, uint32_t w1, unsigned *n)
@@ -109,9 +116,9 @@ int fm_parser_fields_init(struct fm6000 *d, unsigned *written)
 					 port != FM6000_ALTA_CPU &&
 					 port != FM6000_ALTA_INTERNAL;
 
-			/* Internal ports are always up; only front-panel ports
-			 * start down and get the flag cleared in link_up(). */
-			w0 = front ? (PARSER_FLAGS_DOWN << 16) : 0;
+			/* Every port in VLAN 1; only front-panel ports carry
+			 * 0x100 | GLORT in the low half. */
+			w0 = PARSER_DEFAULT_VLAN << 16;
 			if (front)
 				w0 |= 0x100u | glort;
 			w1 = ((uint32_t)glort << 16) | 1u;
@@ -145,9 +152,8 @@ int fm_parser_fields_init(struct fm6000 *d, unsigned *written)
 /*
  * Update the parser seed after a front-panel port's SerDes comes up.
  *
- * The initial seed carries FLAGS_DOWN so the chip knows the port hasn't
- * linked yet. Once SerDes is up that flag must be cleared or the chip
- * continues treating the port as down in the forwarding path.
+ * Rewrites word 0 with the default VLAN kept (see PARSER_DEFAULT_VLAN: this
+ * used to clear it, believing it a link-down flag) and the port's GLORT.
  *
  * Only entry 0 (the live seed) is updated; entry 1 stays zero.
  * ECC is valid from the full init, so a single-entry update is safe.
@@ -164,7 +170,7 @@ int fm_parser_port_link_up(struct fm6000 *d, unsigned fp_port)
 	glort = fm6000_glort_of(alta);
 
 	return write_entry(d, alta, 0,
-			   (0x100u | glort),
+			   (PARSER_DEFAULT_VLAN << 16) | 0x100u | glort,
 			   ((uint32_t)glort << 16) | 1u,
 			   &n);
 }

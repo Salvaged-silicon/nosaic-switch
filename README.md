@@ -5,11 +5,20 @@
 A network operating system for **end-of-service-life switches and routers** — hardware
 the vendor has abandoned, given a modern, open, maintained OS.
 
-> **Two switches run NOSaic from their own flash and forward packets in hardware.**
-> An Arista 7050SX2-72Q and an Edgecore AS5610-52X — different CPU architectures,
-> different Broadcom generations, the same operating system and the same commands.
-> Both hold OSPFv2 and OSPFv3 adjacencies, take A/B upgrades that the switch itself
-> commits or rolls back, and come back from a cold power cut on their own.
+> **Four switches run NOSaic and forward packets in hardware.** An Arista
+> 7050SX2-72Q, an Arista 7050TX-64 and an Edgecore AS5610-52X run from their own
+> flash; a Cisco Nexus 3172TQ netboots it. They span two CPU architectures, three
+> Broadcom generations and three vendors, and run one operating system with one
+> set of commands. They route with OSPF, and switch and route VLANs in silicon —
+> access, trunk and routed VLAN interfaces, proven between NOSaic switches on
+> three chip families, bundle links into LACP port-channels, break
+> switching loops with rapid spanning tree guarded against rogue BPDUs, carry
+> customer VLANs through QinQ tunnels, and pair up for MLAG with a shared IPv4
+> and IPv6 gateway. They route with IS-IS as well as OSPF, and can check their
+> own chip against Linux with `nosaic verify`. Their management ports sit in a
+> VRF of their own. The ones
+> installed to flash take A/B upgrades that the switch itself commits or rolls
+> back, and come back from a cold power cut on their own.
 >
 > Nothing is called *production*, and nothing will be until it has run somewhere that
 > matters for longer than a lab afternoon. Each board states what has been demonstrated
@@ -17,6 +26,10 @@ the vendor has abandoned, given a modern, open, maintained OS.
 > [where it has got to](#where-it-has-got-to) for the measurements behind that.
 > [docs/DESIGN.md](docs/DESIGN.md) is where it is going;
 > [docs/MILESTONES.md](docs/MILESTONES.md) is what lands when.
+> Operating one: [the CLI](docs/cli.md), [VLANs and SVIs](docs/vlan.md),
+> [link aggregation](docs/lag.md), [spanning tree](docs/stp.md), [MLAG](docs/mlag.md), [virtual gateway](docs/gateway.md),
+> [IS-IS](docs/isis.md), [the management VRF](docs/vrf.md),
+> [access lists](docs/acl.md).
 
 ## The switches
 
@@ -29,9 +42,10 @@ hand-maintained list of hardware on the front page is the first thing to go stal
 | Switch | Silicon | Arch | Boots via | Status |
 |---|---|---|---|---|
 | [arista 7050sx2-72q](platform/arista-7050sx2-72q/) | td2p | x86_64 | aboot | experimental |
-| [arista 7050tx-64](platform/arista-7050tx-64/) | td2 | x86_64 | aboot | bringup |
+| [arista 7050tx-64](platform/arista-7050tx-64/) | td2 | x86_64 | aboot | experimental |
 | [arista 7150s-52](platform/arista-7150s-52/) | fm6000 | x86_64 | aboot | bringup |
 | [cisco n3172tq](platform/cisco-n3172tq/) | td2 | x86_64 | uefi | bringup |
+| [dell s6000-on](platform/dell-s6000-on/) | td2 | x86_64 | onie-sfx | bringup |
 | [edgecore as4610-54t](platform/edgecore-as4610-54t/) | helix4 | armhf | onie-sfx | planned |
 | [edgecore as5610-52x](platform/edgecore-as5610-52x/) | tdp | powerpc | onie-sfx | experimental |
 | [nosaic virt](platform/virt-x86_64/) | virt | x86_64 | virt | bringup |
@@ -48,6 +62,72 @@ Every board carries at least three pages — **install**, **build** and a deep
 listing what is left, separated into what stops it working and what does not. They live
 in the board's own directory, and [docs/switches.md](docs/switches.md) indexes them from
 what each directory actually contains.
+
+## What each switch can do
+
+Two different questions, answered separately: what NOSaic does on a chip today,
+and what the chip itself could do. The second is what decides whether a
+feature can ever come to a switch. VXLAN, for example, can come to the
+Tridents 2 and 2+, and never to the AS5610's Trident+, which predates it.
+
+**What NOSaic does today**, by datapath. Every switch reports its own with
+`nosaic show caps`.
+
+| Feature | Trident2+<br>7050SX2 | Trident2<br>7050TX, Nexus 3172 | Trident+<br>AS5610 | virtual board |
+|---|---|---|---|---|
+| Routing, OSPF, ECMP in silicon | ✅ | ✅ | ✅ | ✅ kernel |
+| VLANs, trunks, SVIs | ✅ | ✅ | ✅ | ✅ bridge |
+| QinQ (802.1ad tunnels) | ✅ | ✅ | ✅ | not supported |
+| LAG, static and LACP | ✅ | ✅ | ✅ | ✅ bonds |
+| Rapid spanning tree | ✅ | ✅ | ✅ | ✅ bridge, 802.1D |
+| BPDU guard, root guard | ✅ | 🔧 | ✅ | ✅ bridge |
+| MLAG | ✅ | ✅ | ✅ | not supported |
+| Virtual gateway, IPv4 | ✅ | ✅ | ✅ | not supported |
+| Virtual gateway, IPv6 | ✅ | ✅ | 🔧 | not supported |
+| MAC aging, settable | ✅ | ✅ | ✅ | ✅ bridge |
+| Access lists, IPv4 and IPv6 | ✅ | ✅ | ✅ | host nftables |
+| IS-IS (FRR isisd) | ✅ | ✅ | ✅ | 🔧 |
+| Management VRF | ✅ | ✅ | ✅ | not used |
+| `verify ports`, `verify routes` | ✅ | ✅ | ✅ | not used |
+
+✅ proven on the hardware with traffic · 🔧 built and in the daemon, not yet
+run on that chip · *not supported*: the board says so in `show caps` and
+refuses the command. On the virtual board that is by design: MLAG and the
+gateway need a chip to steer, and a Linux bridge is either 802.1Q or 802.1ad
+for every port at once, so it cannot tunnel on some ports and trunk on others.
+
+The Edgecore AS4610 (Helix4) has a datapath that compiles but has not run. The
+Arista 7150S (Intel FM6000) is being brought up on its own branch. Neither
+does any of this yet.
+
+**What the silicon can do**, for what NOSaic has not built yet. This comes
+from Broadcom's own feature tables in OpenBCM 6.5.24 (`src/soc/common/feature.c`),
+resolved for the exact chip in each switch by reading each table and the
+older ones it inherits from. The Tridents have variants with features fused
+off, so a family name is not enough. "Yes" means the silicon has it, not that
+it is worth building: TRILL, for one, is a dead end.
+
+| Silicon feature | Trident2+<br>BCM56860 | Trident2<br>BCM56854/55 | Trident+<br>BCM56846 | Helix4<br>BCM56340 |
+|---|---|---|---|---|
+| VXLAN | yes | yes | **no** | **no** |
+| VXLAN routing in one pass (RIOT) | yes | **no**, needs two passes | no | no |
+| MPLS | yes | yes | yes | yes |
+| L2GRE (NVGRE) | yes | yes | no | yes |
+| TRILL | yes | yes | yes | yes |
+| FCoE | yes | yes | no | no |
+| Resilient ECMP hashing | yes | yes | no | no |
+| BFD offload | yes | yes | no | yes |
+| PTP | yes | yes | no | yes |
+
+**Capacities** the chips report, from `show caps`:
+
+| | Trident2+ | Trident2 | Trident+ |
+|---|---|---|---|
+| ECMP | 1024 paths | 1024 paths | 1024 paths |
+| LAGs | 64, up to 16 members | 64, up to 16 members | 64, up to 16 members |
+| ACL rules, IPv4 / IPv6 | 10240 / 4096 | 2560 / 1024 | 1280 / 768 |
+
+When a feature lands, its row here changes in the same pull request.
 
 ## Where it has got to
 
@@ -98,10 +178,12 @@ the chip, not from configuration. The test written against veth passes unmodifie
 against hardware, which is what turns "the same commands on every switch" from a
 design commitment into a demonstrated one.
 
-What is genuinely still open on this board is smaller and specific: ECMP is
-untested, the `prefdl` SEEPROM is not read yet so the management MAC comes from
-configuration rather than from the board, and `fanread` returns garbage while
-temperatures, PSU presence and fan control all read correctly.
+What is genuinely still open on this board is smaller and specific. The
+`prefdl` SEEPROM is not read yet, so the management MAC comes from configuration
+rather than from the board: the datapath now derives its own addresses from that
+configured MAC, so this no longer leaks into anything else. And `fanread` returns
+garbage, while temperatures, PSU presence and fan control all read correctly.
+ECMP, once on this list, has routed in hardware since 2026-09-11.
 
 **The DMA pool reclaims now, and did not.** Both datapaths handed out the
 chip's DMA region by bumping a pointer, with a free that did nothing, on the
@@ -125,8 +207,83 @@ board's gitignored `config/authorized_keys`. Login takes 0.096 s where the
 
 Everything else outstanding is in each board's own list:
 **[7050SX2](platform/arista-7050sx2-72q/docs/todo.md)** ·
-**[virt-x86_64](platform/virt-x86_64/docs/todo.md)** ·
-**[AS5610-52X](platform/edgecore-as5610-52x/docs/todo.md)**.
+**[7050TX-64](platform/arista-7050tx-64/docs/todo.md)** ·
+**[AS5610-52X](platform/edgecore-as5610-52x/docs/todo.md)** ·
+**[Nexus 3172TQ](platform/cisco-n3172tq/docs/todo.md)** ·
+**[virt-x86_64](platform/virt-x86_64/docs/todo.md)**.
+
+## Switching, not only routing
+
+For most of its life NOSaic ran every front-panel port as a routed port. It
+switches now, in the chip, and the contract that says how is
+**switchapi 1.13**:
+
+- **VLANs and SVIs** ([docs/vlan.md](docs/vlan.md)). A port is routed until it
+  joins a VLAN; `switchport` makes it an access port or a trunk with a native
+  VLAN, and `svi add` gives the VLAN a routed interface, `vlan<VID>`. It was
+  proven with traffic between NOSaic switches on Trident2+, Trident2 and Trident+:
+  - tagged and native VLANs on one trunk;
+  - OSPF over an SVI;
+  - frames switched between access ports;
+  - packets routed from a routed port into a tagged VLAN.
+
+  Every one of those happened in silicon with the CPU's counters flat. The same
+  contract runs on the virtual board over a Linux bridge, and `make
+  dataplane-test` drives it on every build.
+- **Link aggregation** ([docs/lag.md](docs/lag.md)). `lag po1 lacp
+  et52,et53` bundles ports into `po1`, static or negotiated by LACP, routed or
+  as a VLAN trunk. The chip hashes traffic across the members, and the
+  datapath keeps the trunk to the members that have link and, for LACP, the
+  partner's agreement. It was proven between NOSaic switches on Trident2+,
+  Trident2 and Trident+, with failover under traffic in a second or less.
+- **Rapid spanning tree** ([docs/stp.md](docs/stp.md)). `stp on` runs
+  802.1D-2004 RSTP over the switched ports and LAGs, never the routed ones.
+  On a real loop between two NOSaic switches it blocked the redundant link.
+  When the forwarding link was cut, it failed over under traffic for two lost
+  pings. A LAG works as a port in the tree. `show stp` gives the times the
+  root is imposing, and **BPDU guard** and **root guard** protect edge ports
+  and the root's position: BPDU guard shut an AS5610 port on the first BPDU,
+  root guard held a 7050SX2 port against a better root.
+- **MLAG** ([docs/mlag.md](docs/mlag.md)). Two switches joined by a peer-link
+  present a LAG as one LACP partner, so a device cabled to both bundles the
+  links as one. Between a 7050SX2 and a 7050TX-64, with a Nexus 3172TQ
+  dual-homed, it carried traffic every way without duplicates. It survived
+  losing the device's link to one peer, the peer-link, and the peer itself,
+  the last two without losing a packet. The same held for a 7050SX2 paired
+  with an AS5610, across two chip generations and two CPU architectures. A
+  returning half holds its floods until its peer is ready, and a
+  `reload-delay` keeps a rebooted switch out until its routes are in.
+- **A virtual gateway** ([docs/gateway.md](docs/gateway.md)). Both switches of an
+  MLAG pair answer for one gateway address with one MAC and route for it, so a
+  host's default gateway survives either switch, over IPv4 and IPv6. With one
+  peer killed under traffic, all 1200 pings through the gateway still arrived,
+  in both families.
+- **QinQ** ([docs/vlan.md](docs/vlan.md#qinq-8021ad)). `switchport et32 tunnel
+  100` carries whatever a customer sends, tags and all, inside service VLAN
+  100; a trunk can take the 802.1ad TPID, 0x88a8. Proven with the 7050SX2 as
+  provider edge to a 7050TX and to an AS5610.
+- **MAC aging** ([docs/vlan.md](docs/vlan.md#mac-aging)). `mac aging <seconds>`,
+  300 by default. Aging was never switched on before this: learnt addresses
+  were permanent.
+- **IS-IS** ([docs/isis.md](docs/isis.md)). FRR's isisd runs on every switch
+  beside OSPF. Its routes go into the chip like any other; adjacencies and
+  transit forwarding were proven on all three Trident generations.
+- **A management VRF** ([docs/vrf.md](docs/vrf.md)). eth0 lives in its own
+  routing table, so what the front panel learns can never capture the switch's
+  own management traffic. That once cut an image pull to 21 KB/s and had to be
+  held off with a hand-written pin route.
+- **Access lists** ([docs/acl.md](docs/acl.md)). Ingress rules for IPv4 and
+  IPv6, in the field processor, with hit counters.
+- **Addresses of its own.** Every port and SVI MAC is derived from the switch's
+  own address, read at boot from its identity PROM or its own configuration, so
+  no two NOSaic switches hand out the same ones.
+
+`nosaic verify contract` runs the contract's conformance suite against whatever
+datapath is running, over its socket. The checks that gate the reference
+implementation apply unchanged to a switch in a rack. `nosaic verify ports` and
+`verify routes` set what Linux believes against what the chip holds, read back
+from the chip, and name anything that would stop traffic. The commands are in
+[docs/cli.md](docs/cli.md).
 
 ## The second architecture
 
@@ -161,6 +318,25 @@ nosaic board scaffold edgecore-as5610-52x \
 `nosaic check` then refuses the board until its documentation is real rather
 than the template's, which is how the three pages every board carries stay
 worth reading.
+
+## And two more
+
+The **[Arista 7050TX-64](platform/arista-7050tx-64/)** is the copper sibling of
+the SX2: Trident2 rather than Trident2+, and 48 ports of 10GBASE-T behind
+external PHYs that need their firmware loaded over MDIO before a single port
+will link. It boots from its own flash, routes over its 40G and copper links,
+and was the far end of the first VLAN trunk between two NOSaic switches. It is
+an MLAG peer of the SX2, runs access lists, QinQ and IS-IS, and restarts its
+datapath in 180 seconds, down from 374, now that PHY firmware already running is
+not downloaded again.
+
+The **[Cisco Nexus 3172TQ](platform/cisco-n3172tq/)** is the first board whose
+vendor never meant it to run anything else. Its firmware is the bootloader, so
+the way in was the vendor loader's own TFTP boot with three of its defects
+worked around. It netboots NOSaic, cools itself through its own platform HAL,
+routes over copper and 40G, and takes its addresses from its identity PROM.
+It is the dual-homed device in the lab's MLAG tests, and has run spanning tree,
+access lists and QinQ. It still netboots and has never been installed.
 
 If you have one of these switches, the ordered path from a rack to a forwarding
 box is **[the walkthrough](platform/arista-7050sx2-72q/docs/walkthrough.md)**.
@@ -205,7 +381,9 @@ section above says so; where it is not yet demonstrated on silicon, it says that
   each other on a board that can host either — `show caps` and `show ports` come back
   byte-for-byte identical, and so does the list of `upgrade` subcommands.
 - **Honest about capability.** Silicon varies. Every board advertises what it supports, and
-  an unsupported operation is reported rather than silently doing less.
+  an unsupported operation is reported rather than silently doing less. A conformance
+  suite checks that the two agree, and it runs against the hardware as well as the
+  virtual board.
 - **A/B images with rollback.** An immutable image under an overlay, two slots, trial boots
   and automatic rollback. Config is shared across slots; package overlays are not.
 
@@ -227,8 +405,9 @@ lists what there is to choose from, and offers to pick if you are at a terminal:
 $ nosaic build
 Which switch?
       BOARD               INSTALLS BY                                        STATUS
-  1.  arista-7050sx2-72q  a SWI booted by Aboot: copy to flash and point...  bringup
-  2.  virt-x86_64         no installer: QEMU is given the kernel...          bringup
+  1.  arista-7050sx2-72q  a SWI booted by Aboot: copy to flash and point...  experimental
+  2.  arista-7050tx-64    a SWI booted by Aboot: copy to flash and point...  experimental
+  ...
 
 number or name:
 ```
@@ -294,6 +473,11 @@ sequence, the packet DMA engine and its descriptor format. It also makes that
 board the only one whose datapath a contributor can build in full with nothing
 fetched. Where a chip is microcoded and the vendor's microcode is not
 redistributable, NOSaic generates its own rather than shipping theirs.
+OpenBCM 6.5.24 is built with two patches, in `recipes/openbcm/patches/`: one to
+build with a current toolchain, and one that sizes the L2 table walk's buffer
+to the table. Without the second, every entry visited cleared 532 bytes of
+uncached DMA memory, and a full walk of the MAC table held MLAG's lock for over
+a second.
 
 ## License
 

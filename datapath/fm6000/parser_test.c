@@ -35,6 +35,15 @@ int fm_wr(struct fm6000 *d, uint32_t word, uint32_t val)
 
 int fm_alive(struct fm6000 *d) { return 1; }
 
+/* The init ends with one read to flush the posted writes; not logged, since
+ * what this test checks is what gets written. */
+int fm_rd(struct fm6000 *d, uint32_t word, uint32_t *out)
+{
+	(void)d; (void)word;
+	*out = 0;
+	return FM_OK;
+}
+
 static void check(int cond, const char *what)
 {
 	if (cond)

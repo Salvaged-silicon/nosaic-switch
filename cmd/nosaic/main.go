@@ -43,29 +43,64 @@ const usage = `nosaic — a network OS for end-of-service-life switches and rout
 
 usage: nosaic <command> [args]
 
-available now
+building (on a build host)
   version                      print the build identity
   check                        validate the repository against the invariants
   boards                       list board ports and their status
+  board scaffold <id>          start a new board directory
   pkg build <name> --arch A    build a package from its recipe
   pkg info <file.nos>          show a package's manifest
   pkg verify <file.nos>        re-derive every digest in a package
   pkg order [--profile P]      list recipes in dependency order
   build [board]                assemble a board's image; lists boards if omitted
                                --allow-stale: compose packages older than their source
-  upgrade status <disk>        show which slot is active or on trial
-  upgrade install <img> [--slot b]       install into the inactive slot
+  docs index                   regenerate the board index
 
 on a running switch
-  show ports | routes | caps    what the datapath is doing
-  interface <name> up|down      administrative state
-  interface <name> mtu <n>      set the MTU
-  route add <prefix> via <ip> dev <port>
+  show ports | routes | vlans | lags | stp | mac | mlag | gateways | lldp | vxlan | acl | caps
+                               what the datapath is doing
+  interface <name> up|down     administrative state
+  interface <name> mtu <n>     set the MTU
+  route add <prefix> via <ip> dev <port> [via <ip> dev <port>...]
   route del <prefix>
-
-not yet implemented
-  upgrade                      A/B image upgrade          (M3)
-  platform hal                 report board sensors       (M6)
+  acl add <seq> <rule>         an access-list rule; see docs/acl.md
+  acl del <seq>
+  vlan add|del <vid>           a VLAN; see docs/vlan.md
+  switchport <port> access <vid>
+  switchport <port> trunk <vid,...> [native <vid>]
+  switchport <port> trunk <vid,...> tpid 0x88a8   an 802.1ad (QinQ) provider trunk
+  switchport <port> tunnel <svid>  a QinQ customer port of service VLAN svid
+  switchport <port> none       a port's whole VLAN membership; none routes again
+  port breakout <port> <40g|4x10g>
+                               switch a QSFP+ cage between 40G and 4x10G
+  svi add|del <vid>            the routed interface vlan<vid>
+  lag <poN> lacp|static <port,...> [mlag <id>] [rate fast|slow] [mode active|passive] [port-priority <n>]
+  lacp system-priority <n>     the switch's LACP system priority
+  lag <poN> none               a port-channel's whole membership; none removes it
+  stp on [priority <n>] [hello <s>] [forward-delay <s>] [max-age <s>] | stp off
+                               rapid spanning tree over the switched ports
+  stp port <port> [edge] [cost <n>] [priority <n>]
+                               one port's or LAG's settings; see docs/stp.md
+  mlag on peer-link <port> [peer-address <ip>] [priority <n>]
+          [hello <ms>] [dead <ms>] [settle <ms>] [heartbeat-port <n>] | mlag off
+                               one of an MLAG pair; see docs/mlag.md
+  gateway add|del <svi> <address/len> | gateway mac <mac>
+                               a virtual gateway both of a pair answer for
+  mac aging <seconds>          how long a learned MAC lives unseen; 0 is never (default 300)
+  lldp [iface] on|off          global or per-interface LLDP (e.g. eth0, swp1)
+  vxlan vtep <ip> | vni add <vni> [vrf <vrf>] vlan <vid> | vni del <vni>
+                               L2/L3 VXLAN & EVPN mappings; see docs/evpn.md
+  bgp <asn|neighbor|evpn|vrf|clear> ...
+                               BGP & EVPN control plane (FRR)
+  bfd <profile|peer> ...       BFD fast-failover timers and peers (FRR)
+  verify contract              run the switchapi conformance suite on this datapath
+  verify ports                 what Linux believes against what the chip holds, per port
+  verify routes                the kernel's routing table against the chip's forwarding table
+  config show [pattern] | get <name> | set <name> <value> | unset <name> | files
+  config running | diff | save
+                               inspect, diff, or save live config (network.conf + frr.conf)
+  upgrade status | install <img> [--slot a|b] | commit | confirm
+  platform <command>           the board itself; "nosaic platform" lists them
 
 `
 
@@ -183,8 +218,20 @@ func main() {
 			os.Exit(1)
 		}
 
-	case "show", "interface", "route", "acl":
+	case "show", "interface", "port", "route", "acl", "vlan", "svi", "switchport", "lag", "lacp", "stp", "mlag", "gateway", "mac", "lldp", "vxlan":
 		if err := switchCmd(args); err != nil {
+			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "bgp":
+		if err := bgpCmd(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "bfd":
+		if err := bfdCmd(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
 			os.Exit(1)
 		}
@@ -455,6 +502,7 @@ func buildImage(root, boardID, profileOverride string, ramBoot, allowStale bool)
 		}
 	}
 
+	bootMiB, slotMiB, _ := b.Layout()
 	img := boot.Image{
 		Kernel: res.Kernel, Initramfs: res.Initramfs,
 		Squashfs: res.Squashfs, Disk: res.Disk,
@@ -467,6 +515,8 @@ func buildImage(root, boardID, profileOverride string, ramBoot, allowStale bool)
 		FITHash:         b.UBootFITHash,
 		AbootMaxHWEpoch: b.AbootMaxHWEpoch,
 		KernelParams:    b.KernelParams,
+		BootMiB:         bootMiB,
+		SlotMiB:         slotMiB,
 		RAMBoot:         ramBoot,
 	}
 	outDir := filepath.Join(root, "out", "images", boardID)
@@ -750,7 +800,7 @@ func switchCmd(args []string) error {
 	switch args[0] {
 	case "show":
 		if len(args) < 2 {
-			return fmt.Errorf("usage: nosaic show <ports|routes|acl|caps>")
+			return fmt.Errorf("usage: nosaic show <ports|routes|vlans|lags|stp|mac|mlag|gateways|acl|caps>")
 		}
 		return showCmd(c, args[1], args[2:])
 
@@ -776,13 +826,53 @@ func switchCmd(args []string) error {
 		}
 		return fmt.Errorf("unknown interface command %q", args[2])
 
+	case "port":
+		return portCmd(c, args[1:])
+
 	case "route":
 		return routeCmd(c, args[1:])
 
 	case "acl":
 		return aclCmd(c, args[1:])
+
+	case "vlan":
+		return vlanCmd(c, args[1:])
+
+	case "svi":
+		return sviCmd(c, args[1:])
+
+	case "switchport":
+		return switchportCmd(c, args[1:])
+
+	case "lag":
+		return lagCmd(c, args[1:])
+	case "lacp":
+		return lacpCmd(c, args[1:])
+	case "stp":
+		return stpCmd(c, args[1:])
+	case "mac":
+		return macCmd(c, args[1:])
+	case "mlag":
+		return mlagCmd(c, args[1:])
+	case "gateway":
+		return gatewayCmd(c, args[1:])
+	case "lldp":
+		return lldpCmd(c, args[1:])
+	case "vxlan":
+		return vxlanCmd(c, args[1:])
 	}
 	return fmt.Errorf("unknown command %q", args[0])
+}
+
+func portCmd(c *nosdclient.Client, args []string) error {
+	if len(args) != 3 || args[0] != "breakout" || (args[2] != "40g" && args[2] != "4x10g") {
+		return fmt.Errorf("usage: nosaic port breakout <port> <40g|4x10g>")
+	}
+	if err := c.SetPortBreakout(args[1], args[2]); err != nil {
+		return err
+	}
+	fmt.Printf("%s set to %s\n", args[1], args[2])
+	return nil
 }
 
 func showCmd(c *nosdclient.Client, what string, rest []string) error {
@@ -796,6 +886,24 @@ func showCmd(c *nosdclient.Client, what string, rest []string) error {
 		fmt.Fprintf(w, "contract\t%s\n", caps.Contract)
 		fmt.Fprintf(w, "ports\t%d max\n", caps.MaxPorts)
 		fmt.Fprintf(w, "vlans\t%v\n", caps.VLANs)
+		fmt.Fprintf(w, "svis\t%v\n", caps.SVIs)
+		if caps.LAGs {
+			lacp := ""
+			if caps.LACP {
+				lacp = ", lacp"
+			}
+			fmt.Fprintf(w, "lags\tyes, %d, up to %d members each%s\n",
+				caps.MaxLAGs, caps.MaxLAGMembers, lacp)
+		} else {
+			fmt.Fprintf(w, "lags\tno\n")
+		}
+		fmt.Fprintf(w, "stp\t%v\n", caps.STP)
+		fmt.Fprintf(w, "mlag\t%v\n", caps.MLAG)
+		fmt.Fprintf(w, "virtual gateway\t%v\n", map[[2]bool]string{
+			{false, false}: "false", {true, false}: "true, ipv4", {true, true}: "true, ipv4 and ipv6",
+			{false, true}: "false"}[[2]bool{caps.VirtualGateway, caps.VirtualGateway6}])
+		fmt.Fprintf(w, "mac aging\t%v\n", caps.MACAging)
+		fmt.Fprintf(w, "qinq\t%v\n", caps.QinQ)
 		fmt.Fprintf(w, "l3\t%v\n", caps.L3)
 		if caps.ACL {
 			fmt.Fprintf(w, "acl\tyes, %d rules\n", caps.ACLEntries)
@@ -1011,6 +1119,39 @@ func showCmd(c *nosdclient.Client, what string, rest []string) error {
 			fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%s\n", r.Seq, action, match, r.Packets, status)
 		}
 		return nil
+
+	case "vlans":
+		return showVLANs(c, w)
+
+	case "lags":
+		return showLAGs(c, w)
+
+	case "stp":
+		return showSTP(c, w)
+
+	case "mac":
+		return showMAC(c, w)
+
+	case "mlag":
+		return showMLAG(c, w)
+
+	case "gateways":
+		return showGateways(c, w)
+
+	case "lldp":
+		return showLLDPCmd(c, w)
+
+	case "vxlan":
+		return showVXLANCmd(c, w)
+
+	case "bgp":
+		return showBGPCmd(w, rest)
+
+	case "evpn":
+		return showEVPNCmd(w)
+
+	case "bfd":
+		return showBFDCmd(w)
 
 	case "routes":
 		routes, err := c.Routes()
@@ -1290,6 +1431,12 @@ func configCmd(args []string) error {
 	}
 
 	switch sub {
+	case "running":
+		return configRunningCmd()
+	case "diff":
+		return configDiffCmd()
+	case "save":
+		return configSaveCmd()
 	case "show":
 		pat := ""
 		if len(args) > 1 {
@@ -1380,13 +1527,10 @@ func configCmd(args []string) error {
 	return fmt.Errorf("unknown config command %q", sub)
 }
 
-// verifyCmd compares what the datapath holds with what Linux believes.
-//
-// The full comparison lives in the C CLI today, which is the one that runs on
-// the board where it was needed. This exists so the verb means the same thing
-// on both, and so the gap is stated rather than discovered: a command that is
-// missing on one switch and present on another is the divergence the single
-// CLI exists to prevent.
+// verifyCmd compares what the datapath holds with what Linux believes (ports,
+// routes; verify.go), or runs the contract's conformance suite. The port and
+// route comparisons are the C CLI's, with the same verdicts, so the answer
+// does not depend on which switch it is asked on.
 func verifyCmd(args []string) error {
 	what := ""
 	if len(args) > 0 {
@@ -1394,10 +1538,23 @@ func verifyCmd(args []string) error {
 	}
 	switch what {
 	case "ports", "routes":
-		return fmt.Errorf("`verify %s` is implemented in the C CLI and not yet "+
-			"here; `nosaic show %s` reports the datapath's own view", what, what)
+		c, err := nosdclient.Dial(os.Getenv("NOSD_SOCKET"))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		if what == "ports" {
+			return verifyPorts(c)
+		}
+		return verifyRoutes(c)
+	case "contract":
+		c, err := nosdclient.Dial(os.Getenv("NOSD_SOCKET"))
+		if err != nil {
+			return err
+		}
+		return verifyContract(c)
 	}
-	return fmt.Errorf("usage: nosaic verify <ports|routes>")
+	return fmt.Errorf("usage: nosaic verify <contract|ports|routes>")
 }
 
 // humanBytes keeps the pool figures readable: 64 MiB is a size an operator

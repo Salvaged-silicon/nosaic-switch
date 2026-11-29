@@ -2014,9 +2014,9 @@ static void bring_up_ports(struct fm6000 *d)
 			rv == FM_OK ? "up" : "FAILED");
 		if (rv == FM_OK) {
 			/*
-			 * Clear PARSER_FLAGS_DOWN. The init seed marks every port
-			 * link-down; leaving it set after SerDes comes up causes
-			 * the chip to treat the port as down in the forwarding path.
+			 * Re-seed the port's parser defaults now its SerDes is up
+			 * (default VLAN 1 and its GLORT); a routed port is then
+			 * given its own VLAN by fm_routed_port().
 			 */
 			int pr = fm_parser_port_link_up(d, portlist[i]);
 			fprintf(stderr,
