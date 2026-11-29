@@ -1,0 +1,38 @@
+igb: do not claim the Intel/Fulcrum FM6000 switch ASIC
+
+The FM6000 (PCI 8086:155b) is a network switch ASIC that Intel acquired
+from Fulcrum Microsystems in 2011.  It shares its PCI vendor:device ID
+with the Intel I354, a legitimate Ethernet NIC that igb legitimately
+drives.
+
+On the Arista 7150S-52, the FM6000 is not present at bus enumeration
+time.  The SCD (another Intel PCI device on the same board) holds the
+FM6000 in PCIe reset, and after the switch daemon has configured the SCD
+the chip is released and appears via pciehp.  igb then claims it.
+
+igb_probe() calls pci_enable_device_mem().  On this board, AER recovery
+for the root port (0000:00:04.0) is running concurrently -- the PCIe link
+training from the SCD releasing the chip generates correctable errors --
+and pci_enable_device_mem() acquires the same device lock that the AER
+handler holds.  The kernel deadlocks silently: the console stops, the
+management NIC is up, and the switch is unreachable.
+
+The I354 is not present in any hardware this project targets.  Remove the
+I354 backplane device ID from igb's table so the FM6000 is never claimed,
+leaving it for the switch daemon to access via /dev/mem as it does for the
+rest of the chip's register map.
+
+---
+ drivers/net/ethernet/intel/igb/igb_main.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/intel/igb/igb_main.c b/drivers/net/ethernet/intel/igb/igb_main.c
+index 26cefef..7b7a38e 100644
+--- a/drivers/net/ethernet/intel/igb/igb_main.c
++++ b/drivers/net/ethernet/intel/igb/igb_main.c
+@@ -63,5 +63,4 @@ static const struct pci_device_id igb_pci_tbl[] = {
+ static const struct pci_device_id igb_pci_tbl[] = {
+-	{ PCI_VDEVICE(INTEL, E1000_DEV_ID_I354_BACKPLANE_1GBPS) },
+ 	{ PCI_VDEVICE(INTEL, E1000_DEV_ID_I354_SGMII) },
+ 	{ PCI_VDEVICE(INTEL, E1000_DEV_ID_I354_BACKPLANE_2_5GBPS) },
+ 	{ PCI_VDEVICE(INTEL, E1000_DEV_ID_I211_COPPER), board_82575 },

@@ -399,8 +399,10 @@ static void program_rings(struct fm_dma *dma, bool stop_engines)
 	 */
 	usleep(100000);	/* 100ms: DMA block LBUS-enable propagation */
 	fprintf(stderr, "nosd-fm6000: DMA program_rings: CFG group\n");
-	dma_wr_nc(d, FM6000_DMA_CFG,   0x37u);		/* install285: DMA_CFG BAR0 FIRST (restore fpdma order) */
-	dma_kmsg("nosd-fm6000: install285: DMA_CFG=0x37 BAR0 FIRST (restore fpdma order) [install285]");
+	/* install303: no BAR0 write of DMA_CFG. It is the same register as
+	 * PCI_DMA_CFG, already 0x37 via LBUS above, and on a link that is really
+	 * up the BAR0 write hangs the host (install302). */
+	dma_kmsg("nosd-fm6000: install303: first BAR0 write next: DMA_IP");
 	dma_wr_nc(d, FM6000_DMA_IP,    0xFFFFFFFFu);	/* clear pending interrupts */
 	dma_kmsg("nosd-fm6000: DMA230: DMA_IP done [install230]");
 	dma_wr_nc(d, FM6000_DMA_UNK68, 0);
@@ -576,6 +578,14 @@ void fm_dma_shutdown(struct fm_dma *dma)
 	ring_free(&dma->rx);
 }
 
+/* install358: bring-up knobs for the inline F64 tag. */
+uint16_t fm_dma_tx_ftype = 0x0100;
+uint16_t fm_dma_tx_vlan;
+/* install366: the ASIC expects a 4-byte FCS placeholder on inject (it recomputes
+ * it); without one the DMA eats the last 4 payload bytes (EdgeNOS 3cb3a62). */
+int fm_dma_tx_fcs = 1;
+int fm_dma_tx_tagmode;
+
 int fm_dma_tx(struct fm_dma *dma, const uint8_t *frame, uint16_t len,
 	      uint16_t sglort, uint16_t dglort)
 {
@@ -617,22 +627,47 @@ int fm_dma_tx(struct fm_dma *dma, const uint8_t *frame, uint16_t len,
 	 * validated with OSPF adjacency on this chassis (2026-08-07).
 	 */
 	memcpy(buf, frame, 12);                         /* DMAC + SMAC */
-	buf[12] = 0x01; buf[13] = 0x00;                 /* FTYPE = 0x0100 (SPECIAL) */
-	buf[14] = (uint8_t)(dglort >> 8);               /* DGLORT high */
-	buf[15] = (uint8_t)(dglort);                    /* DGLORT low */
+	buf[12] = (uint8_t)(fm_dma_tx_ftype >> 8); buf[13] = (uint8_t)fm_dma_tx_ftype; /* FTYPE (default 0x0100 SPECIAL) */
+	/* install367: ISL order is {FTYPE, VLAN, SGLORT, DGLORT} -- the order
+	 * the chip itself uses on frames it punts (07 01 | 03 ee | 00 01 | ff ff). */
+	buf[14] = (uint8_t)(fm_dma_tx_vlan >> 8); buf[15] = (uint8_t)fm_dma_tx_vlan; /* VLAN */
 	buf[16] = (uint8_t)(sglort >> 8);               /* SGLORT high */
 	buf[17] = (uint8_t)(sglort);                    /* SGLORT low */
-	buf[18] = 0x00; buf[19] = 0x00;                 /* VLAN  = 0 */
+	buf[18] = (uint8_t)(dglort >> 8);               /* DGLORT high */
+	buf[19] = (uint8_t)(dglort);                    /* DGLORT low */
 	memcpy(buf + 20, frame + 12, len - 12);         /* EType + payload */
 
 	d = desc_at(r, slot);
-	/* BD F64 field stays zero (chip uses the inline tag, not the BD field). */
+	/* BD F64 field: zero for inline mode (default). install365: in BD
+	 * modes the same 8 tag bytes go into the BD field instead and the frame
+	 * is sent untagged (1 = wire byte order, 2 = byte-reversed). */
 	d[FM6000_DESC_F64 + 0] = 0; d[FM6000_DESC_F64 + 1] = 0;
 	d[FM6000_DESC_F64 + 2] = 0; d[FM6000_DESC_F64 + 3] = 0;
 	d[FM6000_DESC_F64 + 4] = 0; d[FM6000_DESC_F64 + 5] = 0;
 	d[FM6000_DESC_F64 + 6] = 0; d[FM6000_DESC_F64 + 7] = 0;
+	if (fm_dma_tx_tagmode == 1 || fm_dma_tx_tagmode == 2) {
+		uint8_t tag[8];
+		int t;
+		memcpy(tag, buf + 12, 8);
+		for (t = 0; t < 8; t++)
+			d[FM6000_DESC_F64 + t] = fm_dma_tx_tagmode == 1 ? tag[t] : tag[7 - t];
+		memcpy(buf + 12, frame + 12, len - 12);	/* untagged frame */
+	}
 	{
-		uint16_t total = len + FM6000_F64_LEN;
+		uint16_t total = (fm_dma_tx_tagmode == 1 || fm_dma_tx_tagmode == 2) ? len : len + FM6000_F64_LEN;
+		/* install367: a TAP frame is not padded (an ARP is 42 bytes); the
+		 * fabric drops runts, so pad to the 60-byte Ethernet minimum. */
+		{
+			uint16_t tagl = (fm_dma_tx_tagmode == 1 || fm_dma_tx_tagmode == 2) ? 0 : FM6000_F64_LEN;
+			if (total < 60u + tagl) {
+				memset(buf + total, 0, 60u + tagl - total);
+				total = 60u + tagl;
+			}
+		}
+		if (fm_dma_tx_fcs) {
+			memset(buf + total, 0, 4);
+			total += 4;
+		}
 		desc_write(d, FM6000_DESC_HANDOFF, total, r->buf_phys[slot]);
 	}
 	/* Log first TX descriptor physical address once for diagnostics. */

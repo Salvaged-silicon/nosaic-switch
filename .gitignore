@@ -62,6 +62,15 @@ datapath/*/*.o
 datapath/*/nosd-*
 datapath/*/tdp-probe
 datapath/*/fm6000-probe
+datapath/fm6000/fm6000-esched-init
+datapath/fm6000/fm6000-memfill
+datapath/fm6000/fm6000-pcie-init
+datapath/fm6000/fm6000-si5338
+
+# Tables generated from a vendor-OS trace on your own switch: like the port
+# map, they are the vendor's numbers and are not ours to publish.
+datapath/fm6000/*_eos.h
+datapath/fm6000/crm_regions.h
 
 # The C CLI, for the same reason: it builds in its own directory and the
 # package builder copies the tree. This was missing while the datapath's

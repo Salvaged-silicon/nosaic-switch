@@ -63,6 +63,9 @@ static void esched_dbg(const char *msg)
 #define ESCHED_CPU_CFG_2	0x00fff000u
 
 /* Front-panel port ranges (full traffic class mask). */
+/* install327: 20-31 only. A CFG_1 write to port 32 takes the chip off
+ * the bus (install326); 20-31 are safe. et2 is port 20; et1 (port 40) is
+ * in the range that is not yet understood. */
 static const struct { unsigned lo, hi; } ESCHED_FRONT[] = {
 	{ 20, 47 },
 	{ 52, 75 },
@@ -194,6 +197,9 @@ int fm_esched_init(struct fm6000 *d, unsigned *written, uint32_t *culprit)
  * No-op when d->pcie_regs is NULL.  Never writes via LBUS (fatal for all
  * addresses in 0x002000-0x003fff regardless of ring state).
  */
+void (*fm_esched_mark)(struct fm6000 *d, const char *tag);
+int fm_esched_post_pulse;	/* install333: full per-port DRR init (BAR0 proven live) */
+
 int fm_esched_set_cfg2(struct fm6000 *d, unsigned flags)
 {
 	static const uint32_t drr_q[12] = {
@@ -216,13 +222,57 @@ int fm_esched_set_cfg2(struct fm6000 *d, unsigned flags)
 	esched_dbg("nosd-fm6000: ESCHED post-ring: writing DRR_Q[0..11]");
 	for (p = 0; p < 12; p++)
 		fm_wr_pcie(d, 0x003000u + p, drr_q[p]);
+	if (fm_esched_mark)
+		fm_esched_mark(d, "esched-drrq");
+	/* install332: DRR_Q is 12 TCs x 76 ports at stride 0x10 (SDK register
+	 * map); only port 0 was ever written. Give every port the same quanta,
+	 * and every port its DRR_CFG (golden: 0x00ffffff / 0x14ffffff alternate). */
+	if (fm_esched_post_pulse) {
+		struct timespec pace = { 0, 2000L };
+		unsigned port, tc;
+		for (port = 1; port < 76; port++)
+			for (tc = 0; tc < 12; tc++) {
+				fm_wr_pcie(d, 0x003000u + port * 0x10u + tc, drr_q[tc]);
+				nanosleep(&pace, NULL);
+			}
+		if (fm_esched_mark)
+			fm_esched_mark(d, "esched-drrq-all");
+		for (port = 0; port < 76; port++) {
+			fm_wr_pcie(d, 0x003800u + port, (port & 1) ? 0x14ffffffu : 0x00ffffffu);
+			nanosleep(&pace, NULL);
+		}
+		if (fm_esched_mark)
+			fm_esched_mark(d, "esched-drrcfg");
+	}
 
 	/* 2. CFG_1: front-panel and CPU (now that DRR_Q has valid quanta). */
 	esched_dbg("nosd-fm6000: ESCHED post-ring: writing CFG_1 (front-panel + CPU)");
-	for (i = 0; i < 2; i++)
-		for (p = ESCHED_FRONT[i].lo; p <= ESCHED_FRONT[i].hi; p++)
-			fm_wr_pcie(d, ESCHED_CFG_1(p), ESCHED_ALL_TC);
+	/* install328: deficit counters (ESCHED_DRR_DC_INIT, 1024 words) by
+	 * plain writes before any port is enabled; the hardware fill cannot
+	 * reach them (install317) and the scheduler faults ~8 s after CFG_1
+	 * enables a port without them (install326/327). */
+	if (fm_esched_post_pulse) {	/* post-pulse path only (BAR0 proven live there) */
+		/* install331: one write. A second write within ~6 ms killed the
+		 * chip (install330); DRR_DC_INIT looks like a trigger, not a table. */
+		fm_wr_pcie(d, 0x003c00u, 0u);
+		if (fm_esched_mark)
+			fm_esched_mark(d, "esched-dc-init");
+	}
+
+	/* install326: CPU port first, then one port at a time with a liveness
+	 * mark after each, to find the CFG_1 write that takes the chip down. */
 	fm_wr_pcie(d, ESCHED_CFG_1(ESCHED_CPU_PORT), ESCHED_CPU_CFG_1);
+	if (fm_esched_mark)
+		fm_esched_mark(d, "esched-cfg1-cpu");
+	for (i = 0; i < 2; i++)
+		for (p = ESCHED_FRONT[i].lo; p <= ESCHED_FRONT[i].hi; p++) {
+			fm_wr_pcie(d, ESCHED_CFG_1(p), ESCHED_ALL_TC);
+			if (fm_esched_mark) {
+				char t[32];
+				snprintf(t, sizeof t, "esched-cfg1-p%u", p);
+				fm_esched_mark(d, t);
+			}
+		}
 
 	/*
 	 * install155: CFG_1 writes can trigger a chip FATAL (link bounce).
@@ -279,10 +329,24 @@ int fm_esched_set_cfg2(struct fm6000 *d, unsigned flags)
 	} else {
 		esched_dbg("nosd-fm6000: ESCHED post-ring: writing CFG_2 (front-panel + CPU)");
 		for (i = 0; i < 2; i++)
-			for (p = ESCHED_FRONT[i].lo; p <= ESCHED_FRONT[i].hi; p++)
+			for (p = ESCHED_FRONT[i].lo; p <= ESCHED_FRONT[i].hi; p++) {
 				fm_wr_pcie(d, ESCHED_CFG_2(p), ESCHED_ALL_TC);
+			}
 	}
 	fm_wr_pcie(d, ESCHED_CFG_2(ESCHED_CPU_PORT), ESCHED_CPU_CFG_2);
+	if (fm_esched_mark) {
+		static const int at[] = { 1, 5, 10, 15, 20 };
+		int prev = 0;
+		fm_esched_mark(d, "esched-all-written");
+		for (unsigned k = 0; k < sizeof at / sizeof at[0]; k++) {
+			char t[32];
+			struct timespec ts = { at[k] - prev, 0 };
+			nanosleep(&ts, NULL);
+			prev = at[k];
+			snprintf(t, sizeof t, "esched-t+%ds", at[k]);
+			fm_esched_mark(d, t);
+		}
+	}
 
 	/*
 	 * CFG_3 (0x002100) and DRR_CFG (0x003800) are NOT written here.

@@ -144,6 +144,10 @@ struct fm6000;
  * [install283, 2026-11-21]
  */
 #define FM_SSCHED_NEXT_SKIP_PLL	(1u << 7)
+/* Skip the CRM fill of 0x111000: the caller's cold boot already initialised it. */
+#define FM_SSCHED_NO_RXMP_FILL	(1u << 8)
+/* install339: CFG_4 = 0x8 (EOS cold boot) instead of 0x2000 in the NEXT_CHAIN burst. */
+#define FM_SSCHED_EOS_SWEEPER	(1u << 9)
 
 
 /*

@@ -417,6 +417,29 @@ int fm_lane_enable(struct fm6000 *d, const struct fm_port *p,
 	if (rv != FM_OK)
 		return rv;
 
+	/*
+	 * ⚠ MAC_CFG MUST BE PROGRAMMED OR THE MAC PASSES NO FRAMES. Left at its
+	 * reset value (40000000 0 0 5381) the lane links, the PCS locks and the
+	 * FIFO pointers cycle, but not one frame crosses the MAC in either
+	 * direction. These four words are what a forwarding 10G port holds
+	 * (identical on et1 and et2 of a working chip); with them front-panel
+	 * RX reaches the CPU and TX reaches the link partner. [install367,
+	 * hardware-confirmed 2026-11-29; field meanings not yet decoded]
+	 */
+	{
+		static const uint32_t mac_cfg[4] = {
+			0x2000033cu, 0x400003e0u, 0x00002414u, 0x00001841u
+		};
+		uint32_t lb = FM6000_EPL_LANE(p->epl, p->lane);
+		unsigned w;
+
+		for (w = 0; w < 4 && rv == FM_OK; w++)
+			rv = fm_wr(d, lb + FM6000_EPL_MAC_CFG + w, mac_cfg[w]);
+	}
+	set(rep, FM_LANE_SERDES, rv, "MAC_CFG (frame path)", NULL);
+	if (rv != FM_OK)
+		return rv;
+
 	/* The transmit equaliser, from the board's own per-port routing data. */
 	{
 		uint32_t r61 = 0, r62 = 0, r65 = 0;

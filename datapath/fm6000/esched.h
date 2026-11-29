@@ -34,5 +34,7 @@ int fm_esched_init(struct fm6000 *d, unsigned *written, uint32_t *culprit);
 #define FM_ESCHED_CFG2_SKIP_FP_PORTS 0x1u
 
 int fm_esched_set_cfg2(struct fm6000 *d, unsigned flags);
+extern void (*fm_esched_mark)(struct fm6000 *d, const char *tag);
+extern int fm_esched_post_pulse;
 
 #endif /* NOSAIC_FM6000_ESCHED_H */

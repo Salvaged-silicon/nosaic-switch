@@ -183,6 +183,131 @@ func (m *Master) ReadReg(accel, bus, addr, reg int) (byte, error) {
 	return byte(resp & 0xff), nil
 }
 
+// Msg is one i2c message of a raw transfer: a write of Data, or, when Read is
+// set, a read of Len bytes.
+type Msg struct {
+	Read bool
+	Data []byte
+	Len  int
+}
+
+// LastResp is the raw response words of the most recent Xfer, for bring-up
+// debugging of devices whose framing is not yet established.
+var LastResp []uint32
+
+// Xfer runs a raw i2c transfer -- the messages back to back with a repeated
+// start between them -- and returns the bytes read, in order.
+//
+// The same request stream ReadReg and WriteReg build, generalised: one word
+// per byte, the address word of each message starts it, the first word of the
+// whole transfer carries the word count, and the last one stops the bus.
+// Devices that are not SMBus-shaped need it, such as a switch chip's
+// management slave that takes a 24-bit register address and 32-bit data.
+func (m *Master) Xfer(accel, bus, addr int, msgs []Msg) ([]byte, error) {
+	base := m.base(accel)
+	if base+smbRespOff+4 > m.r.Len() {
+		return nil, fmt.Errorf("SMBus accelerator %d is past the mapped BAR", accel)
+	}
+	total := 0
+	for _, g := range msgs {
+		total++
+		if g.Read {
+			total += g.Len
+		} else {
+			total += len(g.Data)
+		}
+	}
+	if total < 2 || total > 0x3f {
+		return nil, fmt.Errorf("i2c transfer of %d words is outside 2..63", total)
+	}
+	if err := m.smbEnter(base); err != nil {
+		return nil, err
+	}
+
+	b, ti, n := uint32(bus), uint32(0), 0
+	// A read byte is acknowledged by the master unless it is the last word of
+	// the transfer (da); without that the slave stops driving after the first
+	// byte and the rest read back as all-ones.
+	put := func(d, st, dod uint32, rd bool) {
+		ss := uint32(0)
+		if n == 0 {
+			ss = uint32(total)
+		}
+		sp, da := uint32(0), uint32(0)
+		if n == total-1 {
+			sp = 1
+		}
+		if rd && sp == 0 {
+			da = 1
+		}
+		m.r.Write32(base+smbReqOff, smbReq(d, ss, smbParamED, 0, smbParamT, sp, da, dod, st, b, ti&0xf))
+		ti++
+		n++
+	}
+	nread := 0
+	for _, g := range msgs {
+		if g.Read {
+			put(uint32(addr)<<1|1, 1, 1, false)
+			for i := 0; i < g.Len; i++ {
+				put(0, 0, 0, true)
+			}
+			nread += g.Len
+		} else {
+			put(uint32(addr)<<1, 1, 1, false)
+			for _, c := range g.Data {
+				put(uint32(c), 0, 1, false)
+			}
+		}
+	}
+
+	var cs uint32
+	for i := 0; i < 200; i++ {
+		cs = m.r.Read32(base + smbCSOff)
+		if csNRS(cs) >= uint32(total) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cs = m.r.Read32(base + smbCSOff)
+	if csNRS(cs) == 0 {
+		return nil, fmt.Errorf("SMBus a%d b%d %#02x: no response to %d-word transfer, cs=%#08x",
+			accel, bus, addr, total, cs)
+	}
+	resp := make([]uint32, 0, csNRS(cs))
+	for i := uint32(0); i < csNRS(cs); i++ {
+		resp = append(resp, m.r.Read32(base+smbRespOff))
+	}
+	LastResp = resp
+	for i, r := range resp {
+		switch {
+		case r>>10&1 != 0:
+			return nil, fmt.Errorf("SMBus %#02x word %d: no acknowledgement", addr, i)
+		case r>>9&1 != 0:
+			return nil, fmt.Errorf("SMBus %#02x word %d: timeout", addr, i)
+		case r>>8&1 != 0:
+			return nil, fmt.Errorf("SMBus %#02x word %d: bus error", addr, i)
+		}
+	}
+	if len(resp) < total {
+		return nil, fmt.Errorf("SMBus %#02x: %d responses to %d words", addr, len(resp), total)
+	}
+	// Read bytes come back in the responses to the read words, in order.
+	out := make([]byte, 0, nread)
+	k := 0
+	for _, g := range msgs {
+		k++
+		if g.Read {
+			for i := 0; i < g.Len; i++ {
+				out = append(out, byte(resp[k]&0xff))
+				k++
+			}
+		} else {
+			k += len(g.Data)
+		}
+	}
+	return out, nil
+}
+
 // Three request words rather than four: address and write bit, register
 // index, data. There is no read phase and no repeated start.
 // WriteReg writes one register on one device.

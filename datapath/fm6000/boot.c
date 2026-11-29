@@ -160,18 +160,37 @@ static int release_modules(struct fm6000 *d, uint32_t held)
  * the read that follows the write is not a formality -- it is the only
  * confirmation that the boot controller saw anything at all.
  */
+int fm_boot_cmd_idle_first;
+
 static int boot_command(struct fm6000 *d, uint32_t cmd)
 {
 	uint32_t v = 0;
 	int rv;
 
-	rv = fm_rd(d, FM6000_BOOT_CTRL, &v);
-	if (rv != FM_OK)
-		return rv;
-	v = (v & ~FM6000_BOOT_CTRL_CMD_MASK) | (cmd & FM6000_BOOT_CTRL_CMD_MASK);
-	rv = fm_wr(d, FM6000_BOOT_CTRL, v);
-	if (rv != FM_OK)
-		return rv;
+	/* install344: idle first, then the command -- as the vendor does. A
+	 * read-modify-write kept CommandDone set from the previous command, so
+	 * the poll below returned at once and every command "succeeded" whether
+	 * it ran or not. */
+	if (fm_boot_cmd_idle_first) {
+		rv = fm_wr(d, FM6000_BOOT_CTRL, 0u);
+		if (rv != FM_OK)
+			return rv;
+		{ struct timespec ts = { 0, 2000000L }; nanosleep(&ts, NULL); }
+		rv = fm_wr(d, FM6000_BOOT_CTRL, cmd & FM6000_BOOT_CTRL_CMD_MASK);
+		if (rv != FM_OK)
+			return rv;
+	} else {
+		/* install345: the old read-modify-write, kept for the pre-pulse cold
+		 * path only until its memory fill is fixed (a real cmd 3 there makes
+		 * step 10 take the chip off the bus). */
+		rv = fm_rd(d, FM6000_BOOT_CTRL, &v);
+		if (rv != FM_OK)
+			return rv;
+		v = (v & ~FM6000_BOOT_CTRL_CMD_MASK) | (cmd & FM6000_BOOT_CTRL_CMD_MASK);
+		rv = fm_wr(d, FM6000_BOOT_CTRL, v);
+		if (rv != FM_OK)
+			return rv;
+	}
 	return poll_bits(d, FM6000_BOOT_CTRL, FM6000_BOOT_STATUS_CMD_DONE,
 			 FM6000_BOOT_STATUS_CMD_DONE, FM6000_BOOT_CMD_MAX_MS);
 }
@@ -200,6 +219,8 @@ int fm_boot_already_done(struct fm6000 *d)
 		return 0;
 	return 1;
 }
+
+int fm_boot_skip_pcie_serdes;
 
 int fm_boot_cold(struct fm6000 *d, struct fm_boot_report *rep)
 {
@@ -735,6 +756,9 @@ static int boot_steps(struct fm6000 *d, struct fm_boot_report *rep, int mem_init
 	 * events recovered by fm6000_kdrv's handlers (error_detected →
 	 * CAN_RECOVER, slot_reset → re-enable, resume), ~1 ms each.
 	 */
+	if (fm_boot_skip_pcie_serdes) {
+		dbg("nosd-fm6000: post-SSCHED: PCIe SerDes init SKIPPED (caller owns PCIe)");
+	} else {
 	(void)system("modprobe fm6000_kdrv 2>/dev/null");
 	{
 		char saved_slot2[FM_SLOT_LEN];
@@ -872,6 +896,7 @@ static int boot_steps(struct fm6000 *d, struct fm_boot_report *rep, int mem_init
 				    " -- DMA will not work");
 			}
 		}
+	}
 	}
 
 	/*
@@ -1033,6 +1058,11 @@ int fm_boot_cold_opt(struct fm6000 *d, struct fm_boot_report *rep, int mem_init)
  * data is invalid march residue. Calling this after fm_bist_memory_init()
  * restores the freelist to a valid state.
  */
+int fm_boot_command(struct fm6000 *d, uint32_t cmd)
+{
+	return boot_command(d, cmd);
+}
+
 int fm_boot_freelists(struct fm6000 *d)
 {
 	return boot_command(d, FM6000_BOOT_CMD_FREELISTS_ALL);

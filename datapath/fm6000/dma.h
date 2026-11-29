@@ -65,6 +65,9 @@ void fm_dma_shutdown(struct fm_dma *dma);
  *
  * Returns 0 on success, -1 if TX ring full or frame too long.
  */
+extern uint16_t fm_dma_tx_ftype, fm_dma_tx_vlan;
+extern int fm_dma_tx_tagmode;
+extern int fm_dma_tx_fcs;
 int fm_dma_tx(struct fm_dma *dma, const uint8_t *frame, uint16_t len,
 	      uint16_t sglort, uint16_t dglort);
 

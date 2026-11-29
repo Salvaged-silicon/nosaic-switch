@@ -521,11 +521,13 @@ int fm_ssched_ring_init(struct fm6000 *d, unsigned flags, int *circulating,
 			fc239_last, stable239, iter239);
 		ssched_dbg(b239);
 	}
-	if ((rv = fm_crm_memset(d, 0, 0x111000u, 2432u, FM_CRM_SIZE_32, 0u)) != FM_OK) {
+	if (flags & FM_SSCHED_NO_RXMP_FILL)
+		ssched_dbg("nosd-fm6000: SSCHED crm_memset 0x111000 skipped (NO_RXMP_FILL)");
+	else if ((rv = fm_crm_memset(d, 0, 0x111000u, 2432u, FM_CRM_SIZE_32, 0u)) != FM_OK) {
 		ssched_dbg("nosd-fm6000: SSCHED crm_memset 0x111000 fail");
 		return rv;
-	}
-	ssched_dbg("nosd-fm6000: SSCHED crm_memset 0x111000 done");
+	} else
+		ssched_dbg("nosd-fm6000: SSCHED crm_memset 0x111000 done");
 
 	/*
 	 * install75: PLL_STATUS readback after freelists.
@@ -841,69 +843,73 @@ no_sweeper:
 		 * pipeline_init failed with TICK_CFG=0; moving fills here succeeds.
 		 */
 		ssched_dbg("nosd-fm6000: SSCHED CM SRAM refill (post-settle)");
-		/* CM live-counter banks */
-		if ((rv = fm_mem_fill(d, 0x111000u, 2432u, 0u)) != FM_OK)
-			return rv;
-		if ((rv = fm_mem_fill(d, 0x118800u, 960u, 0u)) != FM_OK)
-			return rv;
-		/*
-		 * CM watermark banks -- 0xffffffff = admit-all until fm_cmwm_init.
-		 *
-		 * cmwm_port uses CMWM_PORT_STRIDE=16 between ports even when only
-		 * CMWM_TC=12 classes are written per port.  The SRAM therefore spans
-		 * 76×16=1216 words for the RX banks (not 76×12=912).  Filling only
-		 * 912 leaves ports 57-75 with uninitialised ECC; the first fm_wr by
-		 * fm_cmwm_init to offset 912 (port 57, class 0) triggers an internal
-		 * ECC RMW fault and kills the chip.
-		 */
-		if ((rv = fm_mem_fill(d, 0x112800u, 1216u, 0xffffffffu)) != FM_OK)
-			return rv;
-		if ((rv = fm_mem_fill(d, 0x113000u, 1216u, 0xffffffffu)) != FM_OK)
-			return rv;
-		/* TXMP_PRIVATE (0x113800): 80 ports x 16 classes = 1280 words.
-		 * Not in memfill.c (write-only via external bus), but the SRAM
-		 * still does an internal ECC RMW on every fm_wr. */
-		if ((rv = fm_mem_fill(d, 0x113800u, 1280u, 0x00003fffu)) != FM_OK)
-			return rv;
-		if ((rv = fm_mem_fill(d, 0x115000u, 1216u, 0xffffffffu)) != FM_OK)
-			return rv;
-		if ((rv = fm_mem_fill(d, 0x115800u, 1216u, 0xffffffffu)) != FM_OK)
-			return rv;
-		if ((rv = fm_mem_fill(d, 0x117000u, 912u, 0x20001000u)) != FM_OK)
-			return rv;
-		/* CM map and threshold banks */
-		/*
-		 * CM_SHARED_RXMP_PAUSE_ON_WM (0x116000, 12 words) and
-		 * CM_SHARED_RXMP_PAUSE_OFF_WM (0x116010, 12 words) must be
-		 * ECC-initialised before the per-port PAUSE thresholds are
-		 * written by cmwm.c.  Writing 0x4000c000 to any active port's
-		 * RXMP_PAUSE_ON entry (0x115000) activates the CM's PAUSE
-		 * evaluation circuit, which immediately reads the shared
-		 * thresholds.  Without prior ECC init the read triggers an ECC
-		 * fault that kills the chip (observed as alive=0 3ms after
-		 * CMWM chk5 -- all 6512 per-port writes completed but the chip
-		 * died in the fm_alive() check that follows).
-		 * 0xffffffff = "no shared limit" until cmrest.c overwrites.
-		 *
-		 * CM_PAUSE_CFG (0x116400, 76 ports x 4 words = 304 words) has
-		 * the same problem: the CM reads it when processing the PAUSE
-		 * frame schedule.  Zero is safe here; cmrest.c overwrites with
-		 * the parked and running values immediately after pipeline_init.
-		 */
-		if ((rv = fm_mem_fill(d, 0x116000u, 24u, 0xffffffffu)) != FM_OK)
-			return rv;
-		if ((rv = fm_mem_fill(d, 0x116400u, 304u, 0u)) != FM_OK)
-			return rv;
-		if ((rv = fm_mem_fill(d, 0x116600u, 304u, 0u)) != FM_OK)
-			return rv;
-		if ((rv = fm_mem_fill(d, 0x117800u, 76u, 0u)) != FM_OK)
-			return rv;
-		if ((rv = fm_mem_fill(d, 0x116100u, 152u, 0u)) != FM_OK)
-			return rv;
-		if ((rv = fm_mem_fill(d, 0x116200u, 76u, 0u)) != FM_OK)
-			return rv;
-		if ((rv = fm_mem_fill(d, 0x114000u, 1280u, 0x00003fffu)) != FM_OK)
-			return rv;
+		if (flags & FM_SSCHED_NO_RXMP_FILL) {
+			ssched_dbg("nosd-fm6000: SSCHED CM SRAM fills skipped (NO_RXMP_FILL)");
+		} else {
+			/* CM live-counter banks */
+			if ((rv = fm_mem_fill(d, 0x111000u, 2432u, 0u)) != FM_OK)
+				return rv;
+			if ((rv = fm_mem_fill(d, 0x118800u, 960u, 0u)) != FM_OK)
+				return rv;
+			/*
+			 * CM watermark banks -- 0xffffffff = admit-all until fm_cmwm_init.
+			 *
+			 * cmwm_port uses CMWM_PORT_STRIDE=16 between ports even when only
+			 * CMWM_TC=12 classes are written per port.  The SRAM therefore spans
+			 * 76×16=1216 words for the RX banks (not 76×12=912).  Filling only
+			 * 912 leaves ports 57-75 with uninitialised ECC; the first fm_wr by
+			 * fm_cmwm_init to offset 912 (port 57, class 0) triggers an internal
+			 * ECC RMW fault and kills the chip.
+			 */
+			if ((rv = fm_mem_fill(d, 0x112800u, 1216u, 0xffffffffu)) != FM_OK)
+				return rv;
+			if ((rv = fm_mem_fill(d, 0x113000u, 1216u, 0xffffffffu)) != FM_OK)
+				return rv;
+			/* TXMP_PRIVATE (0x113800): 80 ports x 16 classes = 1280 words.
+			 * Not in memfill.c (write-only via external bus), but the SRAM
+			 * still does an internal ECC RMW on every fm_wr. */
+			if ((rv = fm_mem_fill(d, 0x113800u, 1280u, 0x00003fffu)) != FM_OK)
+				return rv;
+			if ((rv = fm_mem_fill(d, 0x115000u, 1216u, 0xffffffffu)) != FM_OK)
+				return rv;
+			if ((rv = fm_mem_fill(d, 0x115800u, 1216u, 0xffffffffu)) != FM_OK)
+				return rv;
+			if ((rv = fm_mem_fill(d, 0x117000u, 912u, 0x20001000u)) != FM_OK)
+				return rv;
+			/* CM map and threshold banks */
+			/*
+			 * CM_SHARED_RXMP_PAUSE_ON_WM (0x116000, 12 words) and
+			 * CM_SHARED_RXMP_PAUSE_OFF_WM (0x116010, 12 words) must be
+			 * ECC-initialised before the per-port PAUSE thresholds are
+			 * written by cmwm.c.  Writing 0x4000c000 to any active port's
+			 * RXMP_PAUSE_ON entry (0x115000) activates the CM's PAUSE
+			 * evaluation circuit, which immediately reads the shared
+			 * thresholds.  Without prior ECC init the read triggers an ECC
+			 * fault that kills the chip (observed as alive=0 3ms after
+			 * CMWM chk5 -- all 6512 per-port writes completed but the chip
+			 * died in the fm_alive() check that follows).
+			 * 0xffffffff = "no shared limit" until cmrest.c overwrites.
+			 *
+			 * CM_PAUSE_CFG (0x116400, 76 ports x 4 words = 304 words) has
+			 * the same problem: the CM reads it when processing the PAUSE
+			 * frame schedule.  Zero is safe here; cmrest.c overwrites with
+			 * the parked and running values immediately after pipeline_init.
+			 */
+			if ((rv = fm_mem_fill(d, 0x116000u, 24u, 0xffffffffu)) != FM_OK)
+				return rv;
+			if ((rv = fm_mem_fill(d, 0x116400u, 304u, 0u)) != FM_OK)
+				return rv;
+			if ((rv = fm_mem_fill(d, 0x116600u, 304u, 0u)) != FM_OK)
+				return rv;
+			if ((rv = fm_mem_fill(d, 0x117800u, 76u, 0u)) != FM_OK)
+				return rv;
+			if ((rv = fm_mem_fill(d, 0x116100u, 152u, 0u)) != FM_OK)
+				return rv;
+			if ((rv = fm_mem_fill(d, 0x116200u, 76u, 0u)) != FM_OK)
+				return rv;
+			if ((rv = fm_mem_fill(d, 0x114000u, 1280u, 0x00003fffu)) != FM_OK)
+				return rv;
+		}
 		/*
 		 * Watermarks: written here with TICK_CFG=2 and IC=0 (ring not
 		 * started, CM monitor not armed).  Individual fm_wr writes to CM
@@ -1221,8 +1227,9 @@ no_sweeper:
 		unsigned first_port = (unsigned)ssched_ring[0];
 
 		ssched_dbg("nosd-fm6000: SSCHED INIT_COMPLETE");
-		/* 1 */ if ((rv = fm_wr(d, FM6000_SWEEPER_CFG_4, 0x00002000u)) != FM_OK)
-			return rv;
+		/* 1 */ if ((rv = fm_wr(d, FM6000_SWEEPER_CFG_4,
+				(flags & FM_SSCHED_EOS_SWEEPER) ? 0x8u : 0x00002000u)) != FM_OK)
+			return rv;	/* install339: EOS boots with 0x8 here; 0x2000 starts the CM monitor storm */
 		/* 2 */ if ((rv = fm_wr(d, FM6000_SSCHED_RX_REPLACE_TOKEN, first_port)) != FM_OK)
 			return rv;
 		/* 3 */ if ((rv = fm_wr(d, FM6000_SSCHED_TX_REPLACE_TOKEN, first_port)) != FM_OK)

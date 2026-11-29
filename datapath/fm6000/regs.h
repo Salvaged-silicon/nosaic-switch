@@ -801,6 +801,7 @@ static inline unsigned fm6000_epl_channel(unsigned epl, unsigned lane)
  * link validity. Check (ls & 0x940) == 0x940, not exact equality. */
 #define FM6000_EPL_LANE_STATUS_OFF	0x38u
 
+#define FM6000_EPL_MAC_CFG		0x10u	/* MAC_CFG, 4 words: frame path */
 #define FM6000_EPL_SERDES_CFG_LO	0x34u	/* reference clock + power */
 #define FM6000_EPL_SERDES_LANE_CFG	0x37u	/* TX/RX datapath reset control */
 #define FM6000_EPL_SERDES_RX_CFG	0x39u	/* RX path enable + rate */

@@ -73,6 +73,13 @@ struct fm_boot_report {
  */
 int fm_boot_cold(struct fm6000 *d, struct fm_boot_report *rep);
 
+/* Nonzero: skip the post-ring PCIe SerDes re-init (it zeroes PLL_CTRL_0). */
+extern int fm_boot_skip_pcie_serdes;
+
+/* Run one Table 4-1 boot-controller command and wait for it to complete. */
+int fm_boot_command(struct fm6000 *d, uint32_t cmd);
+extern int fm_boot_cmd_idle_first;	/* install345 */
+
 /*
  * The same sequence, with step 12 optional.
  *

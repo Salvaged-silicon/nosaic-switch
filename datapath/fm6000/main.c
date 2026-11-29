@@ -371,6 +371,7 @@ struct fwd_port {
 	int       tap_fd;
 	uint16_t  glort;       /* ingress SGLORT (RX port identification) */
 	uint16_t  tx_dglort;   /* inject DGLORT (TX destination) */
+	uint16_t  tx_vlan;     /* install358: F64 tag VLAN field */
 	const char *name;
 };
 
@@ -403,7 +404,7 @@ static void rx_deliver(void *ctx, const uint8_t *frame, uint16_t len)
 	sglort = fm_f64_sglort(frame, len);
 
 	/* Log first 8 frames with hex dump; every 100th unknown for diagnosis. */
-	if (rx_total <= 8 || (rx_unknown > 0 && rx_unknown % 100 == 0)) {
+	if (rx_total <= 32 || (rx_unknown > 0 && rx_unknown % 100 == 0)) {
 		uint16_t dump = len < 24 ? len : 24;
 		uint16_t k;
 		fprintf(stderr, "nosd-fm6000: DMA RX #%lu: sglort=%u len=%u bytes[0..%u]:",
@@ -425,8 +426,11 @@ static void rx_deliver(void *ctx, const uint8_t *frame, uint16_t len)
 
 			if (stripped_len > sizeof(stripped))
 				return;
+			/* install366: the ASIC appends the 4-byte FCS to punted frames. */
+			if (stripped_len >= 64)
+				stripped_len -= 4;
 			memcpy(stripped, frame, 12);                    /* DMAC+SMAC */
-			memcpy(stripped + 12, frame + 20, len - 20);   /* EType+payload */
+			memcpy(stripped + 12, frame + 20, stripped_len - 12);   /* EType+payload */
 			fm_tap_write(g_fwd.ports[i].tap_fd, stripped, stripped_len);
 		}
 		return;
@@ -448,6 +452,415 @@ static inline uint32_t fc_read_safe(struct fm6000 *d)
 	if (fm_rd_hazardous(d, FM6000_FATAL_COUNT, &v) != FM_OK)
 		return 0xFFFFFFFFu;
 	return v;
+}
+
+static void fc_mark(struct fm6000 *d, const char *tag)
+{
+	char b[224];
+	uint32_t lfc = 0xFFFFFFFFu, ps = 0xFFFFFFFFu, ip[4] = {0}, fat[4] = {0};
+	uint32_t fc = fc_read_safe(d);
+	(void)fm_rd_hazardous(d, FM6000_LAST_FATAL_CODE, &lfc);
+	(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+	for (int k = 0; k < 4; k++) {
+		(void)fm_rd_hazardous(d, FM6000_SRAM_UNCORRECTABLE_IP + k, &ip[k]);
+		(void)fm_rd_hazardous(d, FM6000_SRAM_UNCORRECTABLE_FATAL + k, &fat[k]);
+	}
+	snprintf(b, sizeof b, "nosd-fm6000: install287: fc=0x%08x lfc=0x%02x ps=0x%x"
+		 " uip=%08x.%08x.%08x.%08x ufat=%08x.%08x.%08x.%08x @%s",
+		 fc, lfc, ps, ip[3], ip[2], ip[1], ip[0], fat[3], fat[2], fat[1], fat[0], tag);
+	kmsg(b);
+}
+
+#include "crm.h"
+#include "crm_regions.h"
+#include "crm_eos.h"
+#include "bist_eos.h"
+#include "ring_eos.h"
+#include "player_eos.h"
+#include "player2_eos.h"
+#include "player3_eos.h"
+#include "epl_eos.h"
+
+#define INSTALL_BOOTCOLD 0
+
+/* Vendor memory init: every region at its own register width, in hardware.
+ * Returns 0, or -1 if the chip left the bus (the region named last did it). */
+static int crm_init_regions_prefix(struct fm6000 *d, const char *prefix);
+static int crm_fill_one(struct fm6000 *d, const struct fm_crm_region *g);
+
+/* install338: EOS's own fill commands, verbatim, in order. Our generic
+ * descriptor encoding got the size/shift geometry wrong for MCAST (SIZE_96
+ * vs EOS SIZE_128, different block shifts), which hung the engine. */
+static int crm_init_eos(struct fm6000 *d)
+{
+	char b[160];
+	for (size_t k = 0; k < sizeof fm_crm_eos / sizeof fm_crm_eos[0]; k++) {
+		const uint32_t *e = fm_crm_eos[k];
+		uint32_t st = 1, ps = 0;
+		int ms;
+		(void)fm_wr(d, 0x01f080u, e[0]);
+		(void)fm_wr(d, 0x01f081u, e[1]);
+		(void)fm_wr(d, 0x01f100u, e[2]);
+		(void)fm_wr(d, 0x01f101u, e[3]);
+		(void)fm_wr(d, 0x01f200u, e[4]);
+		(void)fm_wr(d, 0x01f180u, e[5]);
+		(void)fm_wr(d, 0x01f181u, e[6]);
+		(void)fm_wr(d, FM6000_CRM_CTRL, FM6000_CRM_CTRL_RUN);
+		for (ms = 0; ms < 2000; ms++) {
+			if (fm_rd_hazardous(d, FM6000_CRM_STATUS, &st) == FM_OK &&
+			    !(st & FM6000_CRM_STATUS_RUNNING))
+				break;
+			nap_ms(1);
+		}
+		(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+		if (ps != 0x208u || ms >= 2000) {
+			snprintf(b, sizeof b, "nosd-fm6000: install338: EOS fill #%zu base 0x%06x %s (status 0x%x ps 0x%x)",
+				 k, e[2] & 0x3fffffu, ps != 0x208u ? "TOOK CHIP OFF BUS" : "TIMED OUT", st, ps);
+			kmsg(b);
+			if (ps != 0x208u)
+				return -1;
+		}
+	}
+	(void)fm_wr(d, FM6000_CRM_CTRL, 0u);
+	snprintf(b, sizeof b, "nosd-fm6000: install338: all %zu EOS fills done", sizeof fm_crm_eos / sizeof fm_crm_eos[0]);
+	kmsg(b);
+	return 0;
+}
+
+/* install336: every region, in EOS's order, nothing skipped. */
+static int crm_init_regions(struct fm6000 *d)
+{
+	if (1)
+		return crm_init_eos(d);	/* install338 */
+	char b[160];
+	unsigned ok = 0, miss = 0;
+	for (size_t k = 0; k < sizeof fm_crm_eos_order / sizeof fm_crm_eos_order[0]; k++) {
+		const struct fm_crm_region *g = NULL;
+		for (size_t r = 0; r < sizeof fm_crm_regions / sizeof fm_crm_regions[0]; r++)
+			if (fm_crm_regions[r].base == fm_crm_eos_order[k]) { g = &fm_crm_regions[r]; break; }
+		if (!g) { miss++; continue; }
+		int rv = crm_fill_one(d, g);
+		if (rv < 0) {
+			snprintf(b, sizeof b, "nosd-fm6000: install336: EOS-order fill #%zu %s 0x%06x TOOK CHIP OFF BUS",
+				 k, g->name, g->base);
+			kmsg(b);
+			return -1;
+		}
+		ok++;
+	}
+	snprintf(b, sizeof b, "nosd-fm6000: install336: EOS-order fills ok=%u not-in-table=%u", ok, miss);
+	kmsg(b);
+	return 0;
+}
+
+static int crm_fill_one(struct fm6000 *d, const struct fm_crm_region *g)
+{
+	static const unsigned size_of_width[5] = { 0, FM_CRM_SIZE_32, FM_CRM_SIZE_64,
+						   FM_CRM_SIZE_96, FM_CRM_SIZE_128 };
+	static const unsigned stride_of_width[5] = { 0, 1, 2, 4, 4 };
+	uint32_t n0 = g->n0, n1 = g->n1, n2 = g->n2, s1 = g->s1, s2 = g->s2;
+	char b[160];
+	int rv = FM_OK;
+
+	if (g->width < 1 || g->width > 4 || stride_of_width[g->width] != g->es)
+		return 0;
+	if (n1 > 1 && s1 == n0 * g->es) { n0 *= n1; n1 = 1; s1 = 0; }
+	if (n1 == 1 && n2 > 1 && s2 == n0 * g->es) { n0 *= n2; n2 = 1; s2 = 0; }
+	for (uint32_t i2 = 0; i2 < n2 && rv == FM_OK; i2++)
+		for (uint32_t i1 = 0; i1 < n1 && rv == FM_OK; i1++)
+			rv = fm_crm_memset(d, 0, g->base + i2 * s2 + i1 * s1, n0,
+					   size_of_width[g->width], g->value);
+	if (rv != FM_OK) {
+		snprintf(b, sizeof b, "nosd-fm6000: install336: fill %s 0x%06x rv=%d fc=0x%x",
+			 g->name, g->base, rv, fc_read_safe(d));
+		kmsg(b);
+	}
+	{
+		uint32_t ps = 0;
+		(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+		return ps == 0x208u ? 0 : -1;	/* a dead chip reads 0 here */
+	}
+}
+
+/* install317: only the regions whose name starts with prefix. */
+static int crm_init_regions_prefix(struct fm6000 *d, const char *prefix)
+{
+	static const unsigned size_of_width[5] = { 0, FM_CRM_SIZE_32, FM_CRM_SIZE_64,
+						   FM_CRM_SIZE_96, FM_CRM_SIZE_128 };
+	static const unsigned stride_of_width[5] = { 0, 1, 2, 4, 4 };
+	unsigned ok = 0, moved = 0, failed = 0;
+	char b[192];
+
+	for (size_t r = 0; r < sizeof fm_crm_regions / sizeof fm_crm_regions[0]; r++) {
+		const struct fm_crm_region *g = &fm_crm_regions[r];
+		if (strncmp(g->name, prefix, strlen(prefix)) != 0)
+			continue;
+		if (!*prefix && (strncmp(g->name, "ESCHED", 6) == 0 || strncmp(g->name, "MOD_", 4) == 0 || strncmp(g->name, "MCAST_", 6) == 0))
+			continue;	/* install320/321: ESCHED and MOD fills time out and kill the chip */
+		uint32_t n0 = g->n0, n1 = g->n1, n2 = g->n2, s1 = g->s1, s2 = g->s2;
+		uint32_t fc0, fc1;
+		int rv = FM_OK;
+
+		if (g->width < 1 || g->width > 4 || stride_of_width[g->width] != g->es) {
+			snprintf(b, sizeof b, "nosd-fm6000: install289: CRM %s SKIP width=%u es=%u",
+				 g->name, g->width, g->es);
+			kmsg(b);
+			continue;
+		}
+		if (n1 > 1 && s1 == n0 * g->es) { n0 *= n1; n1 = 1; s1 = 0; }
+		if (n1 == 1 && n2 > 1 && s2 == n0 * g->es) { n0 *= n2; n2 = 1; s2 = 0; }
+
+		snprintf(b, sizeof b, "nosd-fm6000: install289: CRM %s 0x%06x begin", g->name, g->base);
+		kmsg(b);
+		fc0 = fc_read_safe(d);
+		for (uint32_t i2 = 0; i2 < n2 && rv == FM_OK; i2++)
+			for (uint32_t i1 = 0; i1 < n1 && rv == FM_OK; i1++)
+				rv = fm_crm_memset(d, 0, g->base + i2 * s2 + i1 * s1, n0,
+						   size_of_width[g->width], g->value);
+		fc1 = fc_read_safe(d);
+		if (fc1 == 0xFFFFFFFFu) {
+			snprintf(b, sizeof b, "nosd-fm6000: install289: CRM %s TOOK CHIP OFF BUS rv=%d",
+				 g->name, rv);
+			kmsg(b);
+			return -1;
+		}
+		if (rv != FM_OK || fc1 != fc0) {
+			snprintf(b, sizeof b, "nosd-fm6000: install289: CRM %s rv=%d fc 0x%x->0x%x",
+				 g->name, rv, fc0, fc1);
+			kmsg(b);
+			if (rv != FM_OK) failed++; else moved++;
+		} else {
+			ok++;
+		}
+	}
+	snprintf(b, sizeof b, "nosd-fm6000: install289: CRM batch ok=%u fc_moved=%u failed=%u",
+		 ok, moved, failed);
+	kmsg(b);
+	return 0;
+}
+
+
+static int g_install286_ran;
+static int g_eos_ring342;
+static int g_player343;
+static int g_player348;
+static int g_wd_fwd_hb;
+static int g_late2000;
+static int g_p3;
+static int g_epl354;	/* install354: also play EOS EPL writes */	/* install353: also play EOS trace 661176-end */	/* install352: EOS final SWEEPER_CFG_4=0x2000 after DMA init */	/* install351: heartbeats left before the watchdog is disarmed */
+
+static void restore_bar_cmd(void);
+
+static void bar0_probe(struct fm6000 *d, const char *tag)
+{
+	char b311[160];
+	uint16_t c311 = 0;
+	uint32_t bar311 = 0;
+	int wla = fm_wait_link_active(2000);
+	if (wla == FM_OK)
+		restore_bar_cmd();
+	int f311 = open("/sys/bus/pci/devices/0000:02:00.0/config", O_RDONLY);
+	if (f311 >= 0) {
+		(void)pread(f311, &c311, 2, 0x04);
+		(void)pread(f311, &bar311, 4, 0x10);
+		close(f311);
+	}
+	snprintf(b311, sizeof b311, "nosd-fm6000: install311: %s probe: link rv=%d cmd=0x%04x bar0=0x%08x regs=%p",
+		 tag, wla, c311, bar311, (void *)d->pcie_regs);
+	kmsg(b311);
+	if (wla == FM_OK && d->pcie_regs && (c311 & 0x2)) {
+		snprintf(b311, sizeof b311, "nosd-fm6000: install311: %s BAR0 READ next", tag);
+		kmsg(b311);
+		uint32_t v311 = d->pcie_regs[FM6000_DMA_STATUS / 4];
+		snprintf(b311, sizeof b311, "nosd-fm6000: install311: %s BAR0 DMA_STATUS=0x%08x", tag, v311);
+		kmsg(b311);
+	}
+}
+
+/* The PCIe soft reset in the SerDes init zeroes the endpoint's own BAR0 and
+ * Command. A rescan does not rewrite them for a device that never left the
+ * bus, and memory requests to an undecoded BAR hang the RS780. */
+static void restore_bar_cmd(void)
+{
+	const char *cfgp = "/sys/bus/pci/devices/0000:02:00.0/config";
+	uint32_t bar0 = 0, bar1 = 0;
+	uint16_t cmd = 0;
+	char b[160];
+	int fd = open(cfgp, O_RDWR);
+
+	if (fd < 0) {
+		kmsg("nosd-fm6000: install307: cannot open endpoint config");
+		return;
+	}
+	(void)pread(fd, &cmd, 2, 0x04);
+	(void)pread(fd, &bar0, 4, 0x10);
+	(void)pread(fd, &bar1, 4, 0x14);
+	snprintf(b, sizeof b, "nosd-fm6000: install307: endpoint before cmd=0x%04x bar0=0x%08x bar1=0x%08x",
+		 cmd, bar0, bar1);
+	kmsg(b);
+	bar0 = 0xe2000000u; bar1 = 0; cmd = 0x0406;
+	(void)pwrite(fd, &bar0, 4, 0x10);
+	(void)pwrite(fd, &bar1, 4, 0x14);
+	(void)pwrite(fd, &cmd, 2, 0x04);
+	(void)pread(fd, &cmd, 2, 0x04);
+	(void)pread(fd, &bar0, 4, 0x10);
+	snprintf(b, sizeof b, "nosd-fm6000: install307: endpoint after cmd=0x%04x bar0=0x%08x", cmd, bar0);
+	kmsg(b);
+	close(fd);
+}
+
+/* install315: SCD watchdog (BAR0 0x120) around BAR0 probes, so a probe that
+ * hangs the host power-cycles it in 60 s instead of needing the PDU. */
+static volatile uint32_t *g_scd_wd;
+
+static void wd_arm(void)
+{
+	if (!g_scd_wd) {
+		int fd = open("/sys/bus/pci/devices/0000:04:00.0/resource0", O_RDWR | O_SYNC);
+		if (fd >= 0) {
+			void *m = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+			close(fd);
+			if (m != MAP_FAILED)
+				g_scd_wd = m;
+		}
+	}
+	if (g_scd_wd)
+		g_scd_wd[0x120 / 4] = 0xc0000000u | (g_scd_wd[0x120 / 4] & 0x1fff0000u) | 6000u;
+}
+
+static void wd_disarm(void)
+{
+	if (g_scd_wd)
+		g_scd_wd[0x120 / 4] &= ~0x80000000u;
+}
+
+/* Read PIN_STRAP over BAR0 if the link is up and the endpoint decodes. */
+static void bar0_mark(struct fm6000 *d, const char *tag)
+{
+	uint32_t vid = 0xffffffffu, v = 0xdeadbeefu;
+	uint16_t cmd = 0;
+	char b[192];
+	int lk, fd;
+
+	wd_arm();
+	lk = fm_wait_link_active(500);
+	fd = open("/sys/bus/pci/devices/0000:02:00.0/config", O_RDONLY);
+	if (fd >= 0) {
+		(void)pread(fd, &vid, 4, 0x00);
+		(void)pread(fd, &cmd, 2, 0x04);
+		close(fd);
+	}
+	if (lk == FM_OK && vid == 0x155b8086u && !(cmd & 0x2)) {
+		restore_bar_cmd();
+		fd = open("/sys/bus/pci/devices/0000:02:00.0/config", O_RDONLY);
+		if (fd >= 0) {
+			(void)pread(fd, &cmd, 2, 0x04);
+			close(fd);
+		}
+	}
+	if (lk == FM_OK && vid == 0x155b8086u && (cmd & 0x2) && d->pcie_regs) {
+		snprintf(b, sizeof b, "nosd-fm6000: install315: %s BAR0 read next", tag);
+		kmsg(b);
+		nap_ms(400);	/* install316: let the 9600-baud console drain first */
+		v = d->pcie_regs[FM6000_PIN_STRAP];
+		snprintf(b, sizeof b, "nosd-fm6000: install315: %s BAR0 PIN_STRAP=0x%08x fc=0x%x",
+			 tag, v, fc_read_safe(d));
+	} else {
+		snprintf(b, sizeof b, "nosd-fm6000: install315: %s BAR0 SKIPPED link=%d vid=0x%08x cmd=0x%04x regs=%p",
+			 tag, lk, vid, cmd, (void *)d->pcie_regs);
+	}
+	kmsg(b);
+	wd_disarm();
+}
+
+static void ring_mark(struct fm6000 *d, const char *tag)
+{
+	uint32_t trt = 0, jss = 0, pll = 0, ps = 0;
+	char b[160];
+	(void)fm_rd_hazardous(d, FM6000_SSCHED_TX_REPLACE_TOKEN, &trt);
+	(void)fm_rd_hazardous(d, FM6000_JSS_CFG_8, &jss);
+	(void)fm_rd_hazardous(d, FM6000_PLL_STATUS, &pll);
+	(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+	snprintf(b, sizeof b, "nosd-fm6000: install301: TX_RT=0x%08x JSS_CFG_8=0x%x pll=0x%x ps=0x%x fc=0x%x @%s",
+		 trt, jss, pll, ps, fc_read_safe(d), tag);
+	kmsg(b);
+}
+
+/* PCIe SerDes re-init with the LBUS release/reopen install246 needs. */
+static int pcie_lbus_cycle(struct fm6000 *d, int relink_only)
+{
+	char slot[FM_SLOT_LEN];
+	volatile uint32_t *saved_regs = d->pcie_regs;
+	size_t saved_bytes = d->pcie_bar_bytes;
+	unsigned long saved_phys = d->pcie_bar_phys;
+	int saved_fd = d->pcie_bar_fd;
+	int br = d->banks_ready, bd = d->boot_done, sr = d->sched_ready;
+	char b[128];
+	int rv;
+
+	snprintf(slot, sizeof slot, "%s", d->slot);
+	if (relink_only == 1) {
+		/* Link-down resets the chip's PCIe core; re-enable the endpoint
+		 * with PCI_DMA_CFG set before the link comes back.
+		 * install315: was `if (relink_only)`, which also caught mode 2, so
+		 * the EdgeNOS-order branch below never ran. */
+		(void)fm_upstream_link_disable(1);
+		nap_ms(100);
+		(void)fm_wr(d, FM6000_PCI_DMA_CFG, 0x35u);
+		rv = fm_wr(d, FM6000_PCI_CORE_CTRL_1, 0x1c01fu);
+	} else if (relink_only == 2) {
+		/* install309: PCIe first, right after the reset, with the core
+		 * fabric, mailbox and EPLs held -- the order the vendor's platform
+		 * setup uses (ported from our EdgeNOS bring-up). */
+		(void)fm_wr(d, FM6000_SCAN_CONFIG_DATA_IN, 0x88800000u); nap_ms(1);
+		(void)fm_wr(d, FM6000_SCAN_CONFIG_DATA_IN, 0x88008000u); nap_ms(1);
+		(void)fm_wr(d, FM6000_SCAN_CONFIG_DATA_IN, 0x80000040u);
+		(void)fm_wr(d, FM6000_SCAN_CHAIN_DATA_IN, 0xffffffffu);
+		(void)fm_wr(d, FM6000_DLL_CTRL, FM6000_DLL_CTRL_ENABLE); nap_ms(1);
+		(void)fm_wr(d, FM6000_SOFT_RESET, 0x17u);
+		(void)fm_wr(d, FM6000_SBUS_CFG, 0u); nap_ms(1);
+		(void)fm_wr(d, FM6000_LCI_IM, 1u);
+		(void)fm_wr(d, FM6000_SOFT_RESET, 0x16u);
+		(void)fm_sbus_write(d, FM_SBUS_DEV_CONTROLLER, 0x0au, 0x4u);
+		(void)fm_wr(d, FM6000_PCI_ENDIANISM, 0u);
+		(void)fm_wr(d, FM6000_PCI_CFG_1, 0x02000000u);
+		(void)fm_wr(d, FM6000_PCI_DMA_CFG, 0x35u);
+		(void)fm_wr(d, FM6000_PCI_MASK_A, 0xffffffffu);
+		(void)fm_wr(d, FM6000_PCI_MASK_B, 0xffffffffu);
+		(void)fm_wr(d, FM6000_PCI_SERDES_CTRL_1, 0x0f121f34u);
+		(void)fm_wr(d, FM6000_MGMT_PCIE_CLK, 0x3fffu);
+		rv = fm_wr(d, FM6000_PCI_CORE_CTRL_1, 0x1c01fu);
+	} else {
+		rv = fm_pcie_serdes_init(d);
+	}
+	munmap((void *)d->regs, d->bar_bytes);
+	close(d->bar_fd);
+	d->regs = NULL;
+	d->bar_fd = -1;
+	nap_ms(5000);
+	/* install315: mode 2 never disabled the link, so it does not touch the
+	 * link-disable bit at all. */
+	if (relink_only != 2)
+		(void)fm_upstream_link_disable(0);
+	{
+		int lk = fm_wait_link_active(15000);
+		for (int extra = 0; lk != FM_OK && relink_only == 2 && extra < 2; extra++)
+			lk = fm_wait_link_active(15000);
+		snprintf(b, sizeof b, "nosd-fm6000: install301: serdes rv=%d DLLLA rv=%d", rv, lk);
+	}
+	kmsg(b);
+	if (fm_reopen_lbus_devmem(d, slot) != FM_OK) {
+		kmsg("nosd-fm6000: install301: FATAL cannot reopen LBUS");
+		return FM_ERR;
+	}
+	d->pcie_regs = saved_regs;
+	d->pcie_bar_bytes = saved_bytes;
+	d->pcie_bar_phys = saved_phys;
+	d->pcie_bar_fd = saved_fd;
+	d->banks_ready = br;
+	d->boot_done = bd;
+	d->sched_ready = sr;
+	return rv;
 }
 
 static void *fwd_thread(void *arg)
@@ -478,6 +891,28 @@ static void *fwd_thread(void *arg)
 		if (poll_since_fc_check >= 100) {
 			uint32_t fc = fc_read_safe(fwd->dma.d);
 			poll_since_fc_check = 0;
+			/* install357: a single all-ones read is a local-bus glitch (another
+			 * LBUS user such as fm6000-probe), not a reset: re-read 5 times
+			 * over 50 ms and only act if the change persists. */
+			if (fc != last_fc) {
+				int k, same = 0;
+				for (k = 0; k < 5; k++) {
+					usleep(10000);
+					if (fc_read_safe(fwd->dma.d) == last_fc)
+						same++;
+				}
+				if (same > 0) {
+					static unsigned long glitches;
+					if (++glitches <= 20) {
+						char gm[128];
+						snprintf(gm, sizeof(gm),
+							"nosd-fm6000: install357: FATAL_COUNT glitch %u->%u ignored (%d/5 reads normal)",
+							last_fc, fc, same);
+						kmsg(gm);
+					}
+					fc = last_fc;
+				}
+			}
 			if (fc != last_fc) {
 				char hb[128];
 				snprintf(hb, sizeof(hb),
@@ -981,6 +1416,68 @@ static void *fwd_thread(void *arg)
 						fprintf(stderr, "\n");
 					}
 
+					/* install351: keep the watchdog petted for the first 90 s of
+					 * forwarding, then disarm -- a hang in that window self-recovers. */
+					if (g_wd_fwd_hb > 0) {
+						if (--g_wd_fwd_hb == 0) {
+							wd_disarm();
+							kmsg("nosd-fm6000: install351: 90 s forwarding healthy -- watchdog disarmed");
+						} else {
+							wd_arm();
+						}
+					}
+					/* install356: runtime GLORT override for bring-up:
+					 * /tmp/fm-glorts = "rx_et1 tx_et1 rx_et2 tx_et2" (decimal or 0x). */
+					{
+						FILE *gf = fopen("/tmp/fm-glorts", "r");
+						if (gf != NULL) {
+							unsigned v[4];
+							int vl[4] = { -1, -1, -1, -1 };
+							if (fscanf(gf, "%i %i %i %i", (int *)&v[0], (int *)&v[1], (int *)&v[2], (int *)&v[3]) == 4) {
+								if (fscanf(gf, "%i %i %i %i", &vl[0], &vl[1], &vl[2], &vl[3]) >= 2) {
+									int fcs = -1;
+									if (vl[3] >= 0 && fscanf(gf, "%i", &fcs) == 1 && fcs >= 0 && fcs != fm_dma_tx_fcs) {
+										char fm[80];
+										fm_dma_tx_fcs = fcs;
+										snprintf(fm, sizeof(fm), "nosd-fm6000: install366: tx fcs placeholder %d", fcs);
+										kmsg(fm);
+									}
+									if (vl[3] >= 0 && vl[3] != fm_dma_tx_tagmode) {
+										char tm[80];
+										fm_dma_tx_tagmode = vl[3];
+										snprintf(tm, sizeof(tm), "nosd-fm6000: install365: tag mode %d", vl[3]);
+										kmsg(tm);
+									}
+									if (fwd->ports[0].tx_vlan != (uint16_t)vl[0] || fwd->ports[1].tx_vlan != (uint16_t)vl[1] ||
+									    (vl[2] >= 0 && fm_dma_tx_ftype != (uint16_t)vl[2])) {
+										char vm[128];
+										fwd->ports[0].tx_vlan = (uint16_t)vl[0];
+										fwd->ports[1].tx_vlan = (uint16_t)vl[1];
+										if (vl[2] >= 0)
+											fm_dma_tx_ftype = (uint16_t)vl[2];
+										snprintf(vm, sizeof(vm), "nosd-fm6000: install358: tag vlan et1=0x%x et2=0x%x ftype=0x%x",
+											vl[0], vl[1], fm_dma_tx_ftype);
+										kmsg(vm);
+									}
+								}
+								int k, chg = 0;
+								for (k = 0; k < 2; k++) {
+									if (fwd->ports[k].glort != (uint16_t)v[2*k] ||
+									    fwd->ports[k].tx_dglort != (uint16_t)v[2*k+1])
+										chg = 1;
+									fwd->ports[k].glort = (uint16_t)v[2*k];
+									fwd->ports[k].tx_dglort = (uint16_t)v[2*k+1];
+								}
+								if (chg) {
+									char gm[160];
+									snprintf(gm, sizeof(gm), "nosd-fm6000: install356: glorts et1 rx=0x%x tx=0x%x et2 rx=0x%x tx=0x%x",
+										v[0], v[1], v[2], v[3]);
+									kmsg(gm);
+								}
+							}
+							fclose(gf);
+						}
+					}
 					/* kmsg heartbeat: proves the kernel is alive from the console */
 					{
 						char hb[160];
@@ -1030,6 +1527,7 @@ static void *fwd_thread(void *arg)
 			len = fm_tap_read(fd, txbuf, sizeof(txbuf));
 			if (len < 14)
 				continue;
+			fm_dma_tx_vlan = fwd->ports[i].tx_vlan;
 			if (fm_dma_tx(&fwd->dma, txbuf, (uint16_t)len,
 				      FM6000_CPU_GLORT, fwd->ports[i].tx_dglort) == 0)
 				tx_sent++;
@@ -1962,6 +2460,7 @@ static int start_forwarding(struct fm6000 *d)
 		kmsg(buf184);
 	}
 	kmsg("nosd-fm6000: install184: MemSp+BM restored via sysfs [install184]");
+	bar0_probe(d, "NORMAL-boot");
 
 	/*
 	 * install207: disable SERR# and Root AER Command before DMA init.
@@ -2251,8 +2750,32 @@ static int start_forwarding(struct fm6000 *d)
 	{
 		char spll284[128];
 
+		ring_mark(d, "301-284-before-jss");
 		(void)fm_wr(d, FM6000_SOFT_RESET, FM6000_SOFT_RESET_JSS);
 		kmsg("nosd-fm6000: install284: JSS held in SOFT_RESET [install284]");
+
+		/* install300: the SerDes init's fatals reset the management block,
+		 * undoing boot step 5 (scan chain to normal mode). Redo it before
+		 * the PLL, in boot.c's order. */
+		{
+			uint32_t p0 = 0, p1 = 0, ss0 = 0, ss1 = 0;
+			char b300[160];
+			(void)fm_rd_hazardous(d, FM6000_PLL_STATUS, &p0);
+			(void)fm_rd_hazardous(d, FM6000_SCAN_STATUS, &ss0);
+			(void)fm_wr(d, FM6000_SCAN_CONFIG_DATA_IN, 0x88800000u);
+			(void)fm_wr(d, FM6000_SCAN_CONFIG_DATA_IN, 0x88008000u);
+			(void)fm_wr(d, FM6000_SCAN_CONFIG_DATA_IN, 0x80000040u);
+			(void)fm_wr(d, FM6000_SCAN_CONTROL, FM6000_SCAN_CHAIN_CORE);
+			(void)fm_wr(d, FM6000_SCAN_CHAIN_DATA_IN, 0xffffffffu);
+			nap_ms(10);
+			(void)fm_rd_hazardous(d, FM6000_PLL_STATUS, &p1);
+			(void)fm_rd_hazardous(d, FM6000_SCAN_STATUS, &ss1);
+			snprintf(b300, sizeof b300,
+				 "nosd-fm6000: install300: scan step5 pll 0x%x->0x%x scan 0x%x->0x%x",
+				 p0, p1, ss0, ss1);
+			kmsg(b300);
+			fc_mark(d, "300-scan");
+		}
 
 		(void)fm_wr(d, FM6000_PLL_CTRL_0, FM6000_PLL_CTRL_0_GOLDEN);
 		(void)fm_wr(d, FM6000_PLL_CTRL_1, FM6000_PLL_CTRL_1_GOLDEN);
@@ -2303,6 +2826,11 @@ static int start_forwarding(struct fm6000 *d)
 				if (rv_ri284 < 0)
 					nap_ms(2000);
 			}
+			if (rv_ri284 >= 0) {
+				(void)fm_wr(d, FM6000_SWEEPER_CFG_4, 0u);
+				nap_ms(300);
+				fc_mark(d, "300-284ring-cfg4-off");
+			}
 
 			{
 				int rv_cfg2_284 = fm_esched_set_cfg2(d, FM_ESCHED_CFG2_SKIP_FP_PORTS);
@@ -2332,49 +2860,493 @@ static int start_forwarding(struct fm6000 *d)
 			if (rv_ri284 < 0) {
 				kmsg("nosd-fm6000: install286: ring stuck on cold boot — SCD reset pulse [install286]");
 
-				/* Detach BAR0 before SCD pulse (FM6000 endpoint resets during RESET_N). */
-				fm_detach_pcie(d);
-				kmsg("nosd-fm6000: install286: BAR0 detached [install286]");
-
-				/* Drive RESET_N via SCD → SPICO ROM re-runs. */
+				/* install292: same reset + documented cold init as ring-reinit:
+				 * remove the endpoint, pulse, then fm_boot_cold (memfill, BIST,
+				 * freelists). Only the ring start below differs. */
 				{
-					int rv_pulse286 = fm_scd_reset_pulse(d);
-					char b286p[128];
-					snprintf(b286p, sizeof b286p,
-						"nosd-fm6000: install286: SCD reset pulse rv=%d [install286]",
-						rv_pulse286);
-					kmsg(b286p);
-				}
-
-				nap_ms(500);
-				fm_clear_offbus(d);
-
-				/* alive_wait: up to 10 × 1s (mirrors install273). */
-				{
-					int aw286, alive286 = 0;
-					char b286a[128];
-					for (aw286 = 0; aw286 < 10; aw286++) {
+					struct fm_boot_report brep292;
+					char b292[128];
+					fm_detach_pcie(d);
+					snprintf(b292, sizeof b292, "nosd-fm6000: install292: reset_pulse rv=%d",
+						 fm_scd_reset_pulse(d));
+					kmsg(b292);
+					nap_ms(100);
+					fm_clear_offbus(d);
+#if INSTALL_BOOTCOLD
+					fm_boot_skip_pcie_serdes = 1;
+					int rv292 = fm_boot_cold(d, &brep292);
+					fm_boot_skip_pcie_serdes = 0;
+					snprintf(b292, sizeof b292, "nosd-fm6000: install292: fm_boot_cold rv=%d", rv292);
+					kmsg(b292);
+					fm_boot_report_print(&brep292);
+#else
+					(void)brep292;
+					nap_ms(400);
+					for (int aw298 = 0; aw298 < 10; aw298++) {
 						fm_clear_offbus(d);
-						alive286 = fm_alive(d);
-						if (alive286)
+						if (fm_alive(d) == 1)
 							break;
 						nap_ms(1000);
 					}
-					snprintf(b286a, sizeof b286a,
-						"nosd-fm6000: install286: alive_wait aw=%d alive=%d [install286]",
-						aw286, alive286);
-					kmsg(b286a);
+#endif
+					{
+						uint32_t sr304 = 0xFFFFFFFFu;
+						char bsr[96];
+						(void)fm_rd_hazardous(d, FM6000_SOFT_RESET, &sr304);
+						snprintf(bsr, sizeof bsr, "nosd-fm6000: install304: SOFT_RESET after pulse=0x%x", sr304);
+						kmsg(bsr);
+					}
+					fc_mark(d, "292-reset");
+					{
+						char b309[128];
+						int rfd309;
+						{
+							/* install310: let the SPI ROM boot finish first. */
+							uint32_t bc310 = 0;
+							int w310;
+							for (w310 = 0; w310 < 20; w310++) {
+								(void)fm_rd_hazardous(d, FM6000_BOOT_CTRL, &bc310);
+								if (bc310 & 0x20u)
+									break;
+								nap_ms(1000);
+							}
+							snprintf(b309, sizeof b309,
+								 "nosd-fm6000: install310: EepromLoadDone after %ds BOOT_CTRL=0x%08x", w310, bc310);
+							kmsg(b309);
+						}
+						(void)pcie_lbus_cycle(d, 2);
+						rfd309 = open("/sys/class/pci_bus/0000:02/rescan", O_WRONLY);
+						if (rfd309 >= 0) {
+							(void)write(rfd309, "1\n", 2);
+							close(rfd309);
+						}
+						nap_ms(300);
+						fm_detach_pcie(d);
+						snprintf(b309, sizeof b309, "nosd-fm6000: install309: attach rv=%d", fm_attach_pcie(d));
+						kmsg(b309);
+						restore_bar_cmd();
+						fc_mark(d, "309-pcie-early");
+						bar0_mark(d, "early");
+					}
 				}
-
 				{
 					int rv286_lnk1 = fm_wait_link_active(10000);
 					char b286b[128];
 					snprintf(b286b, sizeof b286b,
-						"nosd-fm6000: install286: post-pulse DLLLA rv=%d [install286]",
-						rv286_lnk1);
+						"nosd-fm6000: install292: post-boot DLLLA rv=%d", rv286_lnk1);
 					kmsg(b286b);
+					fm_clear_offbus(d);
 				}
 
+				fm_clear_offbus(d);
+
+				/* install308: Table 4-1 step 5 -- core logic and EPLs to normal
+				 * operating mode -- after the pulse and before the PLL. Without
+				 * it the PCIe endpoint enumerates and answers config cycles but
+				 * never completes a memory request (EdgeNOS found the same). */
+				if (0) {	/* install315: pcie() above already did step 5 */
+					uint32_t ss308 = 0;
+					char b308[96];
+					(void)fm_wr(d, FM6000_SCAN_CONFIG_DATA_IN, 0x88800000u);
+					(void)fm_wr(d, FM6000_SCAN_CONFIG_DATA_IN, 0x88008000u);
+					(void)fm_wr(d, FM6000_SCAN_CONFIG_DATA_IN, 0x80000040u);
+					(void)fm_wr(d, FM6000_SCAN_CONTROL, FM6000_SCAN_CHAIN_CORE);
+					(void)fm_wr(d, FM6000_SCAN_CHAIN_DATA_IN, 0xffffffffu);
+					(void)fm_rd_hazardous(d, FM6000_SCAN_STATUS, &ss308);
+					snprintf(b308, sizeof b308, "nosd-fm6000: install308: scan step5 SCAN_STATUS=0x%x", ss308);
+					kmsg(b308);
+					fc_mark(d, "308-scan");
+				}
+
+				fm_boot_cmd_idle_first = 1;	/* install345 */
+				/* install343 DIAGNOSTIC: play EOS's own cold-boot sequence from
+				 * just after pcie() through its memory fills, to learn whether
+				 * the fills can pass on a pulsed chip at all. */
+				{
+					char b343[200];
+					unsigned to = 0;
+					int in_bist347 = 0;
+					size_t k, kb0 = 0, kb1 = 0;
+					int bistlate = access("/mnt/flash/bistlate", F_OK) == 0;	/* install359 */
+						int bistinplace = access("/mnt/flash/bistinplace", F_OK) == 0;	/* install364 */
+						int bm_polls = 0;
+					for (k = 0; k < sizeof fm_eos_player / sizeof fm_eos_player[0]; k++) {
+						const uint32_t *e = fm_eos_player[k];
+						/* install363: on a marched chip, skip EOS's CM_QUEUE_STATE_INIT
+						 * (0x118800) CRM fills -- that fill kills a marched chip. */
+						if (bistlate && kb1 > kb0 && e[0] == 0 && e[1] == 0x01f080u) {
+							size_t q;
+							int skipq = 0;
+							for (q = k + 1; q < k + 4 && q < sizeof fm_eos_player / sizeof fm_eos_player[0]; q++)
+								if (fm_eos_player[q][0] == 0 && fm_eos_player[q][1] == 0x01f100u &&
+								    (fm_eos_player[q][2] & 0x3fffffu) == 0x118800u)
+									skipq = 1;
+							if (skipq) {
+								while (k < sizeof fm_eos_player / sizeof fm_eos_player[0] &&
+								       !(fm_eos_player[k][0] != 0 && fm_eos_player[k][1] == 0x01f001u))
+									k++;
+								kmsg("nosd-fm6000: install363: skipped CM_QUEUE_STATE_INIT fill");
+								continue;
+							}
+						}
+						if (e[0] == 0) {
+							/* install346: freelist init (cmd 3) completes in our cold
+							 * path, where FIBM and EPL are out of reset, and never at
+							 * 0x16 after a pulse. */
+							/* install347: skip the BIST march (scan setup 0x63 .. the
+							 * normal-mode 0x1c03b write), SOFT_RESET left as EOS has it. */
+							if (!bistinplace && e[1] == 0x01c03au && e[2] == 0x63u && kb0 == 0) {
+								in_bist347 = 1;
+								kb0 = k;
+							}
+							if (in_bist347) {
+								if (e[1] == 0x01c03bu) {
+									in_bist347 = 0;
+									kb1 = k;
+								}
+								continue;
+							}
+							(void)fm_wr(d, e[1], e[2]);
+							if (e[1] >= 0x01d200u && e[1] < 0x01d700u)
+								usleep(50);	/* BM config: unpaced hangs the host */
+						} else if (in_bist347) {
+							continue;
+						} else if (bistinplace && e[1] == 0x01d08eu && ++bm_polls == 2) {
+							/* install364: EOS order, march in place; wait for it properly
+							 * (busy 0x3fe..., then 0) before cmd1/cmd3. */
+							uint32_t bv = 0, first = 0, busy = 0;
+							int bms;
+							for (bms = 0; bms < 20000; bms++) {
+								(void)fm_rd_hazardous(d, 0x01d08eu, &bv);
+								if (bms == 0)
+									first = bv;
+								if (bv != 0)
+									busy++;
+								if (bv == 0 && (busy > 0 || bms > 200))
+									break;
+								usleep(500);
+							}
+							snprintf(b343, sizeof b343, "nosd-fm6000: install364: in-place march first=0x%x busy=%u polls=%d end=0x%x", first, busy, bms, bv);
+							kmsg(b343);
+							sleep(1);
+						} else {
+							uint32_t v = ~e[2];
+							int ms, lim = (e[1] == 0x01c022u && e[2] == 0x313u) ? 10000 : 2000;
+							for (ms = 0; ms < lim; ms++) {
+								if (fm_rd_hazardous(d, e[1], &v) == FM_OK && v == e[2])
+									break;
+								usleep(500);
+							}
+							if (e[1] == 0x01c022u && e[2] == 0x313u) {
+								uint32_t pst = 0, pc0 = 0, pc1 = 0, sr = 0;
+								(void)fm_rd_hazardous(d, 0x01c046u, &pst);
+								(void)fm_rd_hazardous(d, 0x01c042u, &pc0);
+								(void)fm_rd_hazardous(d, 0x01c043u, &pc1);
+								(void)fm_rd_hazardous(d, FM6000_SOFT_RESET, &sr);
+								snprintf(b343, sizeof b343, "nosd-fm6000: install344: cmd3 BOOT_CTRL=0x%x after %d polls; PLL_STAT=0x%x PLL_CTRL=0x%08x.%08x SOFT_RESET=0x%x",
+									 v, ms, pst, pc0, pc1, sr);
+								kmsg(b343);
+								/* install359: run EOS's BIST march AFTER freelists
+								 * (cmd3), so the ECC of the memories it covers (CM usage
+								 * counters, stats) is valid without breaking cmd3. */
+								if (bistlate && kb1 > kb0) {
+									size_t j;
+									unsigned bto = 0;
+									snprintf(b343, sizeof b343, "nosd-fm6000: install359: late BIST march entries %zu..%zu", kb0, kb1);
+									kmsg(b343);
+									for (j = kb0; j <= kb1; j++) {
+										const uint32_t *b = fm_eos_player[j];
+										if (b[0] == 0) {
+											(void)fm_wr(d, b[1], b[2]);
+											if (b[1] >= 0x01d200u && b[1] < 0x01d700u)
+												usleep(50);
+										} else if (b[1] == 0x01d08eu && j > kb0 + 8) {
+											/* install360: the completion poll. Wait for the engine to
+											 * go busy (EOS sees 0x3fe first) and then idle. */
+											uint32_t bv = 0, first = 0, busy = 0;
+											int bms;
+											for (bms = 0; bms < 20000; bms++) {
+												(void)fm_rd_hazardous(d, 0x01d08eu, &bv);
+												if (bms == 0)
+													first = bv;
+												if (bv != 0)
+													busy++;
+												if (bv == 0 && (busy > 0 || bms > 200))
+													break;
+												usleep(500);
+											}
+											{
+												uint32_t r1 = 0, r2 = 0, r3 = 0, r4 = 0;
+												(void)fm_rd_hazardous(d, 0x01d21bu, &r1);
+												(void)fm_rd_hazardous(d, 0x01d407u, &r2);
+												(void)fm_rd_hazardous(d, 0x01d487u, &r3);
+												(void)fm_rd_hazardous(d, 0x01d08cu, &r4);
+												snprintf(b343, sizeof b343, "nosd-fm6000: install360: march BM_ENGINE first=0x%x busy=%u polls=%d end=0x%x cdp0=0x%x spdp0=0x%x spdp1=0x%x 08c=0x%x",
+													 first, busy, bms, bv, r1, r2, r3, r4);
+												kmsg(b343);
+											}
+											sleep(3);
+										} else {
+											uint32_t bv = ~b[2];
+											int bms;
+											for (bms = 0; bms < 4000; bms++) {
+												if (fm_rd_hazardous(d, b[1], &bv) == FM_OK && bv == b[2])
+													break;
+												usleep(500);
+											}
+											if (bv != b[2] && ++bto <= 6) {
+												snprintf(b343, sizeof b343, "nosd-fm6000: install359: march poll 0x%06x want 0x%x got 0x%x",
+													 b[1], b[2], bv);
+												kmsg(b343);
+											}
+										}
+									}
+									{
+										uint32_t ps = 0;
+										(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+										snprintf(b343, sizeof b343, "nosd-fm6000: install359: late march done, %u poll timeouts, ps=0x%x fc=0x%x",
+											 bto, ps, fc_read_safe(d));
+										kmsg(b343);
+										/* install361: the march wiped the freelists cmd3 built;
+										 * redo PLL/SOFT_RESET/cmd1/cmd3 (the entries between the
+										 * march end and our position). */
+										for (j = kb1 + 1; j <= k; j++) {
+											const uint32_t *b = fm_eos_player[j];
+											if (b[0] == 0) {
+												(void)fm_wr(d, b[1], b[2]);
+											} else {
+												uint32_t bv = ~b[2];
+												int bms;
+												for (bms = 0; bms < 20000; bms++) {
+													if (fm_rd_hazardous(d, b[1], &bv) == FM_OK && bv == b[2])
+														break;
+													usleep(500);
+												}
+												snprintf(b343, sizeof b343, "nosd-fm6000: install361: redo poll 0x%06x want 0x%x got 0x%x after %d",
+													 b[1], b[2], bv, bms);
+												kmsg(b343);
+											}
+										}
+									}
+								}
+							}
+							if (v != e[2]) {
+								to++;
+								if (to <= 8) {
+									snprintf(b343, sizeof b343, "nosd-fm6000: install343: poll #%zu 0x%06x want 0x%08x got 0x%08x",
+										 k, e[1], e[2], v);
+									kmsg(b343);
+								}
+							}
+						}
+						if ((k & 255) == 255 || (bistlate && k >= 3020 && k <= 3900 && fm_eos_player[k][0] != 0)) {
+							uint32_t ps = 0;
+							(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+							if (ps != 0x208u) {
+								snprintf(b343, sizeof b343, "nosd-fm6000: install343: CHIP DEAD by entry %zu (0x%06x)", k, e[1]);
+								kmsg(b343);
+								break;
+							}
+						}
+					}
+					{
+						uint32_t ps = 0, trt = 0;
+						(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+						(void)fm_rd_hazardous(d, FM6000_SSCHED_TX_REPLACE_TOKEN, &trt);
+						snprintf(b343, sizeof b343, "nosd-fm6000: install343: EOS player done %zu entries, %u poll timeouts, ps=0x%x TX_RT=0x%08x fc=0x%x",
+							 k, to, ps, trt, fc_read_safe(d));
+						kmsg(b343);
+					}
+					g_player343 = 1;
+					g_eos_ring342 = 1;
+				}
+				bar0_mark(d, "343-player");
+				if (!g_player343) {
+				/* JSS-hold + PLL wait + ring_init (mirrors install283).
+				 * install297: only when the PLL is not already locked; the
+				 * cold boot locks it, and rewriting a locked PLL is not free. */
+				uint32_t pll297 = 0;
+				(void)fm_rd_hazardous(d, FM6000_PLL_STATUS, &pll297);
+				if ((pll297 & FM6000_PLL_STATUS_LOCKED_ALL) == FM6000_PLL_STATUS_LOCKED_ALL) {
+					char b297[96];
+					snprintf(b297, sizeof b297, "nosd-fm6000: install297: PLL already locked (0x%x), no rewrite", pll297);
+					kmsg(b297);
+					/* install337: stay at 0x16 (as pcie() left it) for the boot
+					 * commands, as EOS does. */
+				} else {
+					char spll286[128];
+					(void)fm_wr(d, FM6000_SOFT_RESET, FM6000_SOFT_RESET_JSS | FM6000_SOFT_RESET_MSB);
+					kmsg("nosd-fm6000: install304: JSS+MSB held in SOFT_RESET");
+
+					(void)fm_wr(d, FM6000_PLL_CTRL_0, FM6000_PLL_CTRL_0_GOLDEN);
+					(void)fm_wr(d, FM6000_PLL_CTRL_1, FM6000_PLL_CTRL_1_GOLDEN);
+					(void)fm_wr(d, FM6000_DLL_CTRL,   FM6000_DLL_CTRL_ENABLE);
+
+					{
+						uint32_t pll286 = 0;
+						unsigned w286;
+						for (w286 = 0;
+						     w286 < FM6000_PLL_LOCK_MAX_MS;
+						     w286++) {
+							if (fm_rd_hazardous(d,
+							    FM6000_PLL_STATUS,
+							    &pll286) == FM_OK &&
+							    (pll286 & FM6000_PLL_STATUS_LOCKED_ALL) ==
+							    FM6000_PLL_STATUS_LOCKED_ALL)
+								break;
+							usleep(1000);
+						}
+						snprintf(spll286, sizeof spll286,
+							"nosd-fm6000: install286: pre-ring PLL waited=%u pll=0x%08x [install286]",
+							w286, pll286);
+						kmsg(spll286);
+					}
+
+					(void)fm_wr(d, FM6000_SOFT_RESET, FM6000_SOFT_RESET_MSB);
+					kmsg("nosd-fm6000: install286: JSS released [install286]");
+				}
+				bar0_mark(d, "pll");
+				/* install304: the boot commands before the core fabric, as
+				 * Table 4-1 orders them; releasing MSB first leaves an
+				 * unconfigured fabric that hangs every BAR0 write. */
+				{
+					char b304[128];
+					/* install324: cmd 1 + 2 back, under the PCIe-first order. */
+					/* install340: fusebox repair descriptors. Log what the pulse
+					 * left, then load the values captured from this unit under
+					 * EOS (EdgeNOS fm6000_i2c_bringup.c), before bank repair. */
+					{
+						static const struct { uint32_t a; uint8_t v; } fb[] = {
+							{0x1D000,0x76},{0x1D001,0xeb},{0x1D002,0x02},{0x1D003,0xb8},{0x1D004,0x0d},
+							{0x1D005,0x54},{0x1D006,0x49},{0x1D007,0xba},{0x1D008,0x75},{0x1D009,0xc5},
+							{0x1D00a,0x24},{0x1D00b,0xb5},{0x1D00c,0xf7},{0x1D00d,0xbf},{0x1D00f,0x88},
+							{0x1D010,0xf7},{0x1D011,0x3f},{0x1D012,0xff},{0x1D013,0x61},{0x1D014,0xf7},
+							{0x1D015,0xbf},{0x1D016,0x02},{0x1D017,0x80},{0x1D018,0xf7},{0x1D019,0xbf},
+							{0x1D01a,0x2a},{0x1D01b,0x80},{0x1D01c,0x99},{0x1D01d,0x97},{0x1D01f,0x98},
+						};
+						char b340[200];
+						uint32_t v[32], sum = 0;
+						for (int k = 0; k < 32; k++)
+							(void)fm_rd_hazardous(d, 0x1D000u + k, &v[k]);
+						(void)fm_rd_hazardous(d, 0x1D08Bu, &sum);
+						snprintf(b340, sizeof b340, "nosd-fm6000: install340: fusebox after pulse: %02x %02x %02x %02x %02x %02x %02x %02x .. [12]=%02x [1f]=%02x summary=0x%x",
+							 v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[0x12], v[0x1f], sum);
+						kmsg(b340);
+						for (size_t k = 0; k < sizeof fb / sizeof fb[0]; k++)
+							(void)fm_wr(d, fb[k].a, fb[k].v);
+						(void)fm_rd_hazardous(d, 0x1D000u, &v[0]);
+						(void)fm_rd_hazardous(d, 0x1D01Fu, &v[1]);
+						snprintf(b340, sizeof b340, "nosd-fm6000: install340: fusebox loaded: [0]=0x%x [1f]=0x%x", v[0], v[1]);
+						kmsg(b340);
+					}
+					/* install337: EOS order 2, 1, 3, all under SOFT_RESET 0x16. */
+					(void)fm_wr(d, FM6000_SOFT_RESET, 0x16u);
+					int c2 = fm_boot_command(d, 2u);
+					/* install341: the BIST march EOS runs between cmd 2 and cmd 1
+					 * (scan setup, march table, memory-controller config, poll
+					 * BM_ENGINE_STATUS, normal-mode scan), then its PLL_CTRL tweak. */
+					{
+						struct timespec pace = { 0, 50000L };
+						uint32_t bm = 0xffffffffu, ps = 0, dummy;
+						int poll = 0;
+						char b341[160];
+						for (size_t k = 0; k < sizeof fm_eos_bist / sizeof fm_eos_bist[0]; k++) {
+							(void)fm_wr(d, fm_eos_bist[k][0], fm_eos_bist[k][1]);
+							nanosleep(&pace, NULL);
+							if (k == 0)
+								(void)fm_rd_hazardous(d, 0x01c03cu, &dummy);
+							if (fm_eos_bist[k][0] == 0x01d60bu) {
+								for (poll = 0; poll < 2000; poll++) {
+									(void)fm_rd_hazardous(d, 0x01d08eu, &bm);
+									if (bm == 0)
+										break;
+									nap_ms(1);
+								}
+							}
+						}
+						(void)fm_wr(d, 0x01c042u, 0x20841438u);
+						(void)fm_wr(d, 0x01c043u, 0x00005560u);
+						(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+						snprintf(b341, sizeof b341, "nosd-fm6000: install341: EOS BIST march BM_ENGINE_STATUS=0x%x after %d ms, ps=0x%x",
+							 bm, poll, ps);
+						kmsg(b341);
+					}
+					int c1 = fm_boot_command(d, 1u);
+					int c3 = fm_boot_command(d, FM6000_BOOT_CMD_FREELISTS_ALL);
+					/* install342: EOS's own sequence after cmd 3 -- SSCHED ring at
+					 * SOFT_RESET 0x16, sweeper 0..0x8, tokens, MRL, then the
+					 * release -- in place of our ring_init (whose freelist step
+					 * master-resets the chip and wipes the BIST march). */
+					for (size_t k = 0; k < sizeof fm_eos_ring / sizeof fm_eos_ring[0]; k++)
+						(void)fm_wr(d, fm_eos_ring[k][0], fm_eos_ring[k][1]);
+					g_eos_ring342 = 1;
+					snprintf(b304, sizeof b304,
+						 "nosd-fm6000: install304: boot cmds rv=%d,%d,%d; MSB released", c1, c2, c3);
+					kmsg(b304);
+					fc_mark(d, "304-bootcmds");
+				bar0_mark(d, "bootcmds");
+				}
+				}	/* install343 */
+
+
+				{
+					struct fm_ssched_report srep286 = {0};
+					int circ286 = 0;
+					char sri286[128];
+					int rv_ri286 = g_eos_ring342 ? 0 : FM_EOFFBUS;	/* install342: ring done by EOS sequence */
+
+					for (int ring_try286 = 0;
+					     ring_try286 < 5 &&
+					     rv_ri286 < 0 && rv_ri286 != FM_ERR;
+					     ring_try286++) {
+						fm_clear_offbus(d);
+						memset(&srep286, 0, sizeof srep286);
+						circ286 = 0;
+						rv_ri286 = fm_ssched_ring_init(d,
+							FM_SSCHED_NEXT_CHAIN |
+							FM_SSCHED_NO_SWEEPER |
+							FM_SSCHED_NEXT_SKIP_PLL |
+							FM_SSCHED_NO_RXMP_FILL |
+							FM_SSCHED_EOS_SWEEPER,
+							&circ286, &srep286);
+						snprintf(sri286, sizeof sri286,
+							"nosd-fm6000: install286: ring_init try=%d rv=%d circ=%d lf=0x%08x [install286]",
+							ring_try286, rv_ri286, circ286,
+							srep286.last_fatal);
+						kmsg(sri286);
+						if (rv_ri286 < 0)
+							nap_ms(2000);
+					}
+				}
+				g_install286_ran = 1;
+				fc_mark(d, "286-ring_init");
+				bar0_mark(d, "ring_init");
+
+				/* install299: disarm the CM monitor at once. Armed over
+				 * uninitialised monitor state it fatals continuously, and each
+				 * fatal resets the PCIe core, so nothing PCIe can be repaired
+				 * until it is off. */
+				/* install335: EOS's cold-boot sweeper state, not "off": all
+				 * five words 0 except CFG_4 bit 3 (0x8), then the MRL rate
+				 * limiter, exactly where its boot puts them (after the ring,
+				 * before SOFT_RESET release and the memory fills). */
+				(void)fm_wr(d, FM6000_SWEEPER_CFG_4 - 4, 0u);
+				(void)fm_wr(d, FM6000_SWEEPER_CFG_4 - 3, 0u);
+				(void)fm_wr(d, FM6000_SWEEPER_CFG_4 - 2, 0u);
+				(void)fm_wr(d, FM6000_SWEEPER_CFG_4 - 1, 0u);
+				(void)fm_wr(d, FM6000_SWEEPER_CFG_4, 0x8u);
+				(void)fm_wr(d, 0x028022u, 0x500u);
+				(void)fm_wr(d, 0x028020u, 0x40000100u);
+				nap_ms(300);
+				fc_mark(d, "299-cfg4-off");
+				bar0_mark(d, "cfg4-off");
+				ring_mark(d, "301-before-serdes");
+				kmsg("nosd-fm6000: install309: late SerDes re-init skipped");
+				ring_mark(d, "301-after-serdes");
+				nap_ms(1000);
+				ring_mark(d, "301-after-serdes+1s");
+
+				/* install297: PCIe repair after ring_init, as the replay does. */
 				/* Rescan1 + BAR0 remap (endpoint reset cleared BAR0). */
 				{
 					int rfd286 = open("/sys/class/pci_bus/0000:02/rescan", O_WRONLY);
@@ -2392,12 +3364,11 @@ static int start_forwarding(struct fm6000 *d)
 						kmsg("nosd-fm6000: install286: WARNING BAR0 remap failed [install286]");
 				}
 
-				/* Link-disable pulse to restore PD credits (install270c pattern). */
-				(void)fm_upstream_link_disable(1);
-				usleep(150000);
-				(void)fm_upstream_link_disable(0);
+				/* install302: no link-disable toggle here. The SerDes re-init
+				 * above trained the link with PCI_DMA_CFG=0x35 already set, and
+				 * toggling it afterwards leaves it down. */
 				{
-					int rv286_lnk2 = fm_wait_link_active(10000);
+					int rv286_lnk2 = fm_wait_link_active(2000);
 					char b286c[128];
 					snprintf(b286c, sizeof b286c,
 						"nosd-fm6000: install286: post-linktoggle DLLLA rv=%d [install286]",
@@ -2426,98 +3397,270 @@ static int start_forwarding(struct fm6000 *d)
 				}
 
 				fm_clear_offbus(d);
+				fc_mark(d, "297-pcie");
 
-				/* JSS-hold + PLL wait + ring_init (mirrors install283). */
+				/* install305: fresh link init now that the rescan has set
+				 * BusMaster, so the endpoint advertises posted credits. */
 				{
-					char spll286[128];
-					(void)fm_wr(d, FM6000_SOFT_RESET, FM6000_SOFT_RESET_JSS);
-					kmsg("nosd-fm6000: install286: JSS held in SOFT_RESET [install286]");
+					char b305[96];
+					int rfd305;
+					kmsg("nosd-fm6000: install306: relink skipped");
+					rfd305 = open("/sys/class/pci_bus/0000:02/rescan", O_WRONLY);
+					if (rfd305 >= 0) {
+						(void)write(rfd305, "1\n", 2);
+						close(rfd305);
+					}
+					nap_ms(300);
+					fm_detach_pcie(d);
+					snprintf(b305, sizeof b305, "nosd-fm6000: install305: attach rv=%d", fm_attach_pcie(d));
+					kmsg(b305);
+					ring_mark(d, "305-relink");
+					restore_bar_cmd();
+				}
 
-					(void)fm_wr(d, FM6000_PLL_CTRL_0, FM6000_PLL_CTRL_0_GOLDEN);
-					(void)fm_wr(d, FM6000_PLL_CTRL_1, FM6000_PLL_CTRL_1_GOLDEN);
-					(void)fm_wr(d, FM6000_DLL_CTRL,   FM6000_DLL_CTRL_ENABLE);
+				/* install290: stop uncorrectable-SRAM errors resetting the chip.
+				 * Each fatal re-arms the mask, so retry until fc holds still. */
+				{
+					int t290, held = 0;
+					for (t290 = 0; t290 < 40 && held < 3; t290++) {
+						uint32_t f0, f1;
+						for (int k = 0; k < 4; k++)
+							(void)fm_wr(d, FM6000_SRAM_UNCORRECTABLE_FATAL + k, 0u);
+						f0 = fc_read_safe(d);
+						nap_ms(100);
+						f1 = fc_read_safe(d);
+						held = (f0 == f1 && f0 != 0xFFFFFFFFu) ? held + 1 : 0;
+					}
+					fc_mark(d, held >= 3 ? "290-mask-held" : "290-mask-FAILED");
+				}
+				for (int i290 = 0; i290 < 4; i290++) {
+					nap_ms(250);
+					fc_mark(d, "290-idle");
+				}
 
-					{
-						uint32_t pll286 = 0;
-						unsigned w286;
-						for (w286 = 0;
-						     w286 < FM6000_PLL_LOCK_MAX_MS;
-						     w286++) {
-							if (fm_rd_hazardous(d,
-							    FM6000_PLL_STATUS,
-							    &pll286) == FM_OK &&
-							    (pll286 & FM6000_PLL_STATUS_LOCKED_ALL) ==
-							    FM6000_PLL_STATUS_LOCKED_ALL)
-								break;
-							usleep(1000);
+				{
+					uint32_t s0 = fc_read_safe(d), s1, ps291 = 0;
+					nap_ms(1000);
+					s1 = fc_read_safe(d);
+					(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps291);
+					if (s0 != s1 || ps291 != FM6000_PIN_STRAP_VALUE) {
+						/* Diagnostic: does disarming the CM monitor stop it? */
+						fc_mark(d, "298-before-cfg4-off");
+						(void)fm_wr(d, FM6000_SWEEPER_CFG_4, 0u);
+						for (int i291 = 0; i291 < 8; i291++) {
+							nap_ms(250);
+							fc_mark(d, "298-cfg4-off");
 						}
-						snprintf(spll286, sizeof spll286,
-							"nosd-fm6000: install286: pre-ring PLL waited=%u pll=0x%08x [install286]",
-							w286, pll286);
-						kmsg(spll286);
+						kmsg("nosd-fm6000: install292: storm present");
+					} else {
+						kmsg("nosd-fm6000: install292: CHIP QUIET with ring circulating");
 					}
-
-					(void)fm_wr(d, FM6000_SOFT_RESET, 0);
-					kmsg("nosd-fm6000: install286: JSS released [install286]");
 				}
 
+				bar0_mark(d, "pre-esched");
+				/* install317: hardware-init the ESCHED memories first. */
+				/* install319: graded test of the CFG_4 / ESCHED-clock hypothesis. */
+				int esched319 = 0;
 				{
-					struct fm_ssched_report srep286 = {0};
-					int circ286 = 0;
-					char sri286[128];
-					int rv_ri286 = FM_EOFFBUS;
-
-					for (int ring_try286 = 0;
-					     ring_try286 < 5 &&
-					     rv_ri286 < 0 && rv_ri286 != FM_ERR;
-					     ring_try286++) {
-						fm_clear_offbus(d);
-						memset(&srep286, 0, sizeof srep286);
-						circ286 = 0;
-						rv_ri286 = fm_ssched_ring_init(d,
-							FM_SSCHED_NEXT_CHAIN |
-							FM_SSCHED_NO_SWEEPER |
-							FM_SSCHED_NEXT_SKIP_PLL,
-							&circ286, &srep286);
-						snprintf(sri286, sizeof sri286,
-							"nosd-fm6000: install286: ring_init try=%d rv=%d circ=%d lf=0x%08x [install286]",
-							ring_try286, rv_ri286, circ286,
-							srep286.last_fatal);
-						kmsg(sri286);
-						if (rv_ri286 < 0)
-							nap_ms(2000);
+					char b319[128];
+					uint32_t f0, f1;
+					int r;
+					r = g_player343 ? 0 : crm_init_regions(d);	/* install343: fills done by player */
+					snprintf(b319, sizeof b319, "nosd-fm6000: install320: CRM all-but-ESCHED rv=%d", r);
+					kmsg(b319);
+					bar0_mark(d, "crm-all");
+					/* install323: clock on (storm starts), then hardware-init the
+					 * ESCHED memories under that clock, then see if it stays quiet. */
+					r = 0;	/* install325: ESCHED fill times out in every state tried (install317/323/324) */
+					snprintf(b319, sizeof b319, "nosd-fm6000: install323: CRM ESCHED under CFG_4 rv=%d", r);
+					kmsg(b319);
+					bar0_mark(d, "crm-esched-clk");
+					/* install352: with the EOS player, EOS's own sweeper and ESCHED
+					 * writes (in player2) are the only ones -- ours conflicted. */
+					if (!g_player343) {
+					/* install335: EOS order -- SWEEPER 0,0,0,0x000c0000,0x2008,
+					 * then the whole ESCHED set, then watch. */
+					f0 = fc_read_safe(d);
+					(void)fm_wr(d, FM6000_SWEEPER_CFG_4 - 4, 0u);
+					(void)fm_wr(d, FM6000_SWEEPER_CFG_4 - 3, 0u);
+					(void)fm_wr(d, FM6000_SWEEPER_CFG_4 - 2, 0u);
+					(void)fm_wr(d, FM6000_SWEEPER_CFG_4 - 1, 0x000c0000u);
+					(void)fm_wr(d, FM6000_SWEEPER_CFG_4, 0x2008u);
+					nap_ms(1000);
+					f1 = fc_read_safe(d);
+					snprintf(b319, sizeof b319, "nosd-fm6000: install335: SWEEPER=..,0xc0000,0x2008 1s fc 0x%x->0x%x", f0, f1);
+					kmsg(b319);
+					fc_mark(d, "335-sweeper-2008");
+					bar0_mark(d, "335-sweeper-2008");
+					if (f1 != 0xFFFFFFFFu && ((f1 - f0) & 0xff) < 3) {
+						fm_esched_post_pulse = 1;
+						fm_esched_mark = NULL;
+						r = fm_esched_set_cfg2(d, 0);
+						f0 = fc_read_safe(d);
+						snprintf(b319, sizeof b319, "nosd-fm6000: install335: ESCHED written rv=%d fc=0x%x", r, f0);
+						kmsg(b319);
+						bar0_mark(d, "335-esched");
+						nap_ms(2000);
+						f1 = fc_read_safe(d);
+						snprintf(b319, sizeof b319, "nosd-fm6000: install335: 2s later fc 0x%x->0x%x", f0, f1);
+						kmsg(b319);
+						fc_mark(d, "335-after-2s");
+						bar0_mark(d, "335-after-2s");
+						if (f1 != 0xFFFFFFFFu && f1 == f0)
+							kmsg("nosd-fm6000: install335: *** QUIET with ESCHED written ***");
+					} else {
+						(void)fm_wr(d, FM6000_SWEEPER_CFG_4 - 1, 0u);
+						(void)fm_wr(d, FM6000_SWEEPER_CFG_4, 0x8u);
+						nap_ms(300);
+						kmsg("nosd-fm6000: install335: storm with 0x2008 -- back to 0x8, ESCHED skipped");
 					}
+					}	/* install352 */
+					esched319 = 0;	/* already written above */
+					bar0_mark(d, "cfg4-test");
 				}
-
+				fm_esched_mark = bar0_mark;
 				/* esched_set_cfg2 all ports: ring circulating, no EPL lanes active. */
 				{
-					int rv_cfg2_286 = fm_esched_set_cfg2(d, 0);
+					/* install318: ESCHED writes take the chip off the bus
+					 * (install316); skipped to test DMA on a live chip. */
+					int rv_cfg2_286 = 0;
+					if (esched319)
+						rv_cfg2_286 = fm_esched_set_cfg2(d, 0);
+					else
+						kmsg("nosd-fm6000: install318: ESCHED post-ring SKIPPED");
 					char b286e[128];
 					snprintf(b286e, sizeof b286e,
 						"nosd-fm6000: install286: esched_set_cfg2(all) rv=%d [install286]",
 						rv_cfg2_286);
 					kmsg(b286e);
 				}
+				fc_mark(d, "286-esched_all");
+	bar0_mark(d, "esched");
 
+				/* install348 DIAGNOSTIC: EOS's pipeline configuration after its
+				 * fills (trace lines 6146-661175, PCIe/DMA and SBus omitted), in
+				 * place of our l2f/pipeline/FFU init, to learn whether frames flow. */
+				if (g_player343) {
+					char b348[160];
+					size_t k = 0, nall = sizeof fm_eos_player2 / sizeof fm_eos_player2[0];
+					size_t rlo[8] = { 0 }, rhi[8] = { nall };
+					int nr = 1, ours350 = 0;
+					/* install351: ranges "lo hi lo hi ... [ours]" from flash. */
+					{
+						FILE *rf = fopen("/mnt/flash/player2-range", "r");
+						if (rf) {
+							char tok[32];
+							unsigned long v[16];
+							int nv = 0;
+							while (fscanf(rf, "%31s", tok) == 1) {
+								if (strcmp(tok, "ours") == 0)
+									ours350 = 1;
+								else if (strcmp(tok, "late2000") == 0)
+									g_late2000 = 1;
+								else if (strcmp(tok, "p3") == 0)
+									g_p3 = 1;
+								else if (strcmp(tok, "epl") == 0)
+									g_epl354 = 1;
+								else if (strcmp(tok, "epl1416") == 0)
+									g_epl354 = 2;	/* install355: only et1/et2's EPLs */
+								else if (nv < 16)
+									v[nv++] = strtoul(tok, NULL, 0);
+							}
+							fclose(rf);
+							if (nv >= 2) {
+								nr = 0;
+								for (int i = 0; i + 1 < nv && nr < 8; i += 2)
+									if (v[i] < v[i + 1] && v[i + 1] <= nall) {
+										rlo[nr] = v[i];
+										rhi[nr] = v[i + 1];
+										nr++;
+									}
+							}
+						}
+					}
+					for (int r = 0; r < nr; r++) {
+						snprintf(b348, sizeof b348, "nosd-fm6000: install351: player2 range [%zu,%zu)", rlo[r], rhi[r]);
+						kmsg(b348);
+						for (k = rlo[r]; k < rhi[r]; k++) {
+							const uint32_t *e = fm_eos_player2[k];
+							if (e[0] == 0)
+								(void)fm_wr(d, e[1], e[2]);
+							if ((k & 1023) == 1023) {
+								uint32_t ps = 0;
+								(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+								if (ps != 0x208u) {
+									snprintf(b348, sizeof b348, "nosd-fm6000: install348: CHIP DEAD by entry %zu (0x%06x)", k, e[1]);
+									kmsg(b348);
+									break;
+								}
+							}
+						}
+					}
+					if (g_p3) {
+						size_t n3 = sizeof fm_eos_player3 / sizeof fm_eos_player3[0], j;
+						for (j = 0; j < n3; j++) {
+							const uint32_t *e = fm_eos_player3[j];
+							if (e[0] == 0)
+								(void)fm_wr(d, e[1], e[2]);
+							if ((j & 4095) == 4095) {
+								uint32_t ps = 0;
+								(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+								if (ps != 0x208u) {
+									snprintf(b348, sizeof b348, "nosd-fm6000: install353: CHIP DEAD in player3 by entry %zu (0x%06x)", j, e[1]);
+									kmsg(b348);
+									break;
+								}
+							}
+						}
+						snprintf(b348, sizeof b348, "nosd-fm6000: install353: player3 done %zu/%zu entries fc=0x%x", j, n3, fc_read_safe(d));
+						kmsg(b348);
+					}
+					if (g_epl354) {
+						size_t ne = sizeof fm_eos_epl / sizeof fm_eos_epl[0], j;
+						uint32_t ps = 0;
+						size_t done = 0;
+						for (j = 0; j < ne; j++) {
+							uint32_t a = fm_eos_epl[j][0];
+							unsigned epl = (a - 0xe0000u) / 0x400u;
+							if (g_epl354 == 2 && epl != 14 && epl != 16)
+								continue;
+							(void)fm_wr(d, a, fm_eos_epl[j][1]);
+							done++;
+						}
+						ne = done;
+						(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+						snprintf(b348, sizeof b348, "nosd-fm6000: install354: EOS EPL writes %zu done ps=0x%x", ne, ps);
+						kmsg(b348);
+					}
+					snprintf(b348, sizeof b348, "nosd-fm6000: install348: EOS pipeline player done %zu entries fc=0x%x", k, fc_read_safe(d));
+					kmsg(b348);
+					g_player348 = !ours350;
+					snprintf(b348, sizeof b348, "nosd-fm6000: install350: our l2f/pipeline/FFU %s", ours350 ? "RUN" : "skipped");
+					kmsg(b348);
+				}
+				bar0_mark(d, "348-player2");
 				/* Chip SRAM wiped by SCD-pulse watchdog resets: re-init pipeline + L2F. */
-				{
-					int rv_fill4k_286 = fm_mem_fill(d, 0x180000u, 16384u, 0u);
-					int rv_fill256_286 = fm_mem_fill(d, 0x1a0000u, 4096u, 0u);
+				if (!g_player348) {
 					int rv_l2f286;
 					char b286f[128];
-					snprintf(b286f, sizeof b286f,
-						"nosd-fm6000: install286: L2F pre-fill rv4k=%d rv256=%d [install286]",
-						rv_fill4k_286, rv_fill256_286);
-					kmsg(b286f);
 					rv_l2f286 = fm_l2f_init(d);
 					snprintf(b286f, sizeof b286f,
 						"nosd-fm6000: install286: l2f_init rv=%d [install286]",
 						rv_l2f286);
 					kmsg(b286f);
 				}
+				fc_mark(d, "286-l2f");
+	bar0_mark(d, "l2f");
 
-				pipeline_init(d);
+				if (!g_player348)
+					pipeline_init(d);
 				kmsg("nosd-fm6000: install286: pipeline_init done [install286]");
+				fc_mark(d, "286-pipeline");
+	bar0_mark(d, "pipeline");
+				for (int i287 = 0; i287 < 4; i287++) {
+					nap_ms(500);
+					fc_mark(d, "286-idle");
+				}
 			}
 		}
 	}
@@ -2547,7 +3690,9 @@ static int start_forwarding(struct fm6000 *d)
 	 *   4. fm_attach_pcie: remap d->pcie_regs to restored BAR0.
 	 * [install259, 2026-11-20]
 	 */
-	{
+	if (g_install286_ran) {
+		kmsg("nosd-fm6000: install302: install259 skipped (link trained by SerDes re-init)");
+	} else {
 		int rv259_link;
 		char b259[128];
 		int rfd259;
@@ -2598,6 +3743,8 @@ static int start_forwarding(struct fm6000 *d)
 			kmsg("nosd-fm6000: install259: WARNING BAR0 remap failed [install259]");
 		}
 	}
+	fc_mark(d, "259");
+	bar0_mark(d, "259");
 
 	/*
 	 * install221: d->pcie_regs validity check before DMA init.
@@ -2639,7 +3786,7 @@ static int start_forwarding(struct fm6000 *d)
 	 * subject to those self-resets.  Running FFU here, after the chip has
 	 * been declared stable, ensures the forwarding rules survive into the
 	 * DMA-active window without being wiped by a subsequent self-reset. */
-	{
+	if (!g_player348) {
 		int rv_ffu = fm_ffu_init(d);
 		if (rv_ffu != FM_OK) {
 			char buf_ffu[128];
@@ -2648,10 +3795,38 @@ static int start_forwarding(struct fm6000 *d)
 			kmsg(buf_ffu);
 		}
 	}
+	fc_mark(d, "pre-DMA");
+	bar0_mark(d, "pre-DMA");
+	if (d->pcie_regs) {
+		char b306[128];
+		wd_arm();
+		kmsg("nosd-fm6000: install306: BAR0 READ probe of DMA_STATUS next");
+		uint32_t v306 = d->pcie_regs[FM6000_DMA_STATUS / 4];
+		snprintf(b306, sizeof b306, "nosd-fm6000: install306: BAR0 DMA_STATUS=0x%08x DMA_CFG=0x%08x",
+			 v306, d->pcie_regs[FM6000_DMA_CFG / 4]);
+		kmsg(b306);
+	}
 	kmsg("nosd-fm6000: DMA init start");
-	if (fm_dma_init(&g_fwd.dma, d) < 0)
+	if (fm_dma_init(&g_fwd.dma, d) < 0) {
+		wd_disarm();
 		return -1;
+	}
+	wd_disarm();
+	bar0_mark(d, "post-DMA-init");
 	kmsg("nosd-fm6000: DMA init done");
+	if (g_late2000) {
+		/* install352: EOS's final sweeper state, after DMA is up (before
+		 * it, the first TX drops the PCIe link). */
+		wd_arm();
+		(void)fm_wr(d, FM6000_SWEEPER_CFG_4, 0x2000u);
+		nap_ms(500);
+		fc_mark(d, "352-late2000");
+		bar0_mark(d, "352-late2000");
+	}
+	for (int i287 = 0; i287 < 4; i287++) {
+		fc_mark(d, "post-DMA");
+		nap_ms(100);
+	}
 	fm_pcie_smi_global_restore();
 	/* install166: restore Root Error Command now that DMA is up and the
 	 * FM6000 link is stable (no more training bounces expected). */
@@ -2686,6 +3861,9 @@ static int start_forwarding(struct fm6000 *d)
 	g_fwd.ports[0].name     = "et1";
 	g_fwd.ports[0].glort    = 1;
 	g_fwd.ports[0].tx_dglort = 1;
+	/* install367: et1's routed VLAN in the EOS tables is 1006 (VLAN 1006 =
+	 * {CPU, port 40}); frames from the CPU must carry it in the F64 tag. */
+	g_fwd.ports[0].tx_vlan  = 0x3ee;
 	g_fwd.ports[0].tap_fd   = fm_tap_create("et1");
 
 	/*
@@ -2697,7 +3875,8 @@ static int start_forwarding(struct fm6000 *d)
 	 */
 	g_fwd.ports[1].name     = "et2";
 	g_fwd.ports[1].glort    = 2;
-	g_fwd.ports[1].tx_dglort = 3;
+	g_fwd.ports[1].tx_dglort = 2;	/* install367: GLORT_RAM[0] base 1 -> dmask[glort+1]; dmask[3] = port 20 */
+	g_fwd.ports[1].tx_vlan  = 0x3ef;	/* install367: et2 routed VLAN (programmed live; not in the EOS tables) */
 	g_fwd.ports[1].tap_fd   = fm_tap_create("et2");
 
 	for (i = 0; i < FWD_NPORTS; i++) {
@@ -2714,6 +3893,8 @@ static int start_forwarding(struct fm6000 *d)
 	pthread_detach(tid);
 	fprintf(stderr, "nosd-fm6000: packet forwarding active (et1/et2)\n");
 	kmsg("nosd-fm6000: forwarding thread started (et1/et2)");
+	g_wd_fwd_hb = 90;
+	wd_arm();
 	return 0;
 }
 

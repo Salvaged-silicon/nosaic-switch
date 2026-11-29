@@ -2456,9 +2456,11 @@ int fm_wait_link_active(int max_ms)
 
 		if (pread(fd, &ls, 2, cap + 0x12) != 2)
 			break;
-		/* DL_Active = bit 12.  RS780 reports Current Link Speed=0 even
-		 * when the link is established, so check DLLLA alone. [install235] */
-		if (ls & 0x1000) {
+		/* DL_Active is bit 13; bit 12 is Slot Clock Configuration and is
+		 * always set here. LnkCap bit 20 says this root port reports it.
+		 * RS780 reports Current Link Speed=0 even when the link is up,
+		 * so check DLLLA alone. [install235, bit fixed install299] */
+		if (ls & 0x2000) {
 			close(fd);
 			snprintf(msg, sizeof msg,
 				 "nosd-fm6000: pre-DMA: link active lnksta=0x%04x speed=%u width=%u [install235]",
