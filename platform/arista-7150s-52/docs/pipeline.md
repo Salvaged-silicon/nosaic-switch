@@ -1,0 +1,84 @@
+# The FM6000 forwarding pipeline: NOSaic's design
+
+The capture's pipeline configuration is one coupled system, not a list of
+blocks (todo.md, "Retiring the replay"). This file is the plan for replacing
+it whole: what NOSaic needs from the pipeline, how the capture's pipeline is
+wired (decoded 2026-11-29 with `tools/`), and the conventions NOSaic chooses.
+
+## The acceptance test
+
+`tools/lab/pipeline_suite.py` and `tools/lab/baseline.json`: 22 traffic cases
+and where each must go. A pipeline of ours is done when it matches the
+baseline -- encodings and register contents are free.
+
+## How the pipeline is wired
+
+Frame data flows parser -> mapper -> FFU -> next hop -> L3AR -> L2 lookup /
+L2 filtering / GLORT -> L2AR -> (CM, scheduler) -> MOD. What ties the stages
+together are the **action flags** (76 bits, rewritten along the way) and a
+handful of **class IDs**:
+
+| Stage | Inputs it keys on | What it decides | State, in the capture's design |
+|---|---|---|---|
+| parser (ours, `ucode.c`) | frame bytes | FIELDS, flags 0..39 | done |
+| mapper | FIELDS | class IDs: DMAC_ID1 (router MACs: system MAC, VRRP ranges), DMAC_ID3 (15 reserved-multicast classes: BPDU, pause, slow, LLDP, GARP/GVRP, PVST, IS-IS, 01:00:5e), protocol, L4 port ranges, DIP classes (224/4, 224.0.0.x ...), VID tables, source-port IDs, QoS | to design |
+| FFU | mapper keys + scenario | slices 0-2: a control-plane classifier (39 rules, a traffic-class code in W8C, a few direct switches to GLORT 0xfffe/0x83000); BST 2-3 and CAM 12-15: the FIB (**ours**, `routed.c`); 16-19: IPv6 default/receive routes; 21-23: interface-subnet rules | FIB done; the rest to design |
+| next hop | FFU route | DMAC, VLAN, ECMP | ours (`routed.c`) |
+| L3AR | flags, FFU data/tags, NEXTHOP_TAG, mapper classes, VIDs, source port | **rewrites the flags wholesale** (every rule masks most of bits 0..51 and sets its own); MAC table lookup profiles, VID, GLORTs, QoS, hash | to design |
+| L2 lookup, L2 filter, GLORT map | VLAN, MACs, DGLORT | MA1/MA2 hit and tags, ingress/egress VLAN filtering, destination masks; GLORT plan: front ports 0x00-0x7f, CPU/receive 0xe000, 0xff00-0xffff, multicast ranges from 0x3000 | to design |
+| L2AR | L3AR's flags, MA results, DMAC/SMAC classes, ALU zero bits, L2F state, SMASK | final disposition: DMASK transforms, CPU codes, trap headers, mirrors, learning write-back, QoS, MOD data | to design (set 7 done: inert) |
+| MOD | L2AR's MOD data and flags | egress rewrite microcode: tagging, routed rewrite, CPU F64 | to decode |
+
+Two consequences shape the plan:
+
+1. **The flags are the interface between stages, and L3AR redefines them.**
+   L2AR's conditions refer to L3AR's flag vocabulary, not the parser's. NOSaic
+   defines that vocabulary once (below) and generates L3AR and L2AR against it.
+2. **The FFU's key-mux numbering is not documented** (the datasheet defers it
+   to a register chapter it does not have, the header does not enumerate it).
+   NOSaic does not need the FFU for classification -- parser flags and mapper
+   classes reach L3AR and L2AR directly -- so the plan keeps the FFU to the
+   FIB, whose scenario configuration already works, and measures the mux
+   numbering on hardware only if an FFU rule is ever needed.
+
+## What NOSaic needs
+
+From the board's features (README, "What each switch can do": routing v4/v6 +
+ECMP, VLANs/SVIs, learning) and the suite's cases:
+
+- **Routed ports**: unicast v4/v6 routed by the FIB with TTL/hop-limit
+  decrement and MAC rewrite; frames for the switch (its addresses, connected
+  subnets' unresolved hosts) to the CPU; TTL <= 1 to the CPU; bad checksum
+  and incomplete headers dropped; frames to a foreign DMAC dropped; IPv4
+  multicast outside 224.0.0.0/24 dropped.
+- **Control plane to the CPU**: ARP, ND/RA (ICMPv6 to ff02::/16 and to the
+  switch), OSPF (224.0.0.5/6, ff02::5/6), IS-IS, LLDP, broadcast on a routed
+  port. BPDUs dropped until STP is offered.
+- **Switched ports (VLANs)**: learning, known unicast to its port,
+  broadcast/unknown unicast/multicast flooded to the VLAN less the source;
+  ingress VLAN filtering; SVIs as the CPU behind a VLAN.
+- **CPU transmit**: F64-tagged frames from the host port, directed (DGLORT)
+  or through the pipeline.
+
+## Plan
+
+1. ~~Acceptance suite and baseline~~ (`tools/lab/`, 2026-11-29).
+2. Decode the remaining blocks the way L2AR, L3AR and the mapper are: L2F,
+   GLORT, MOD. (`tools/l2ar/`: `l2arpol.py`, `l3arpol.py`, `modprog.py`,
+   `dumpregs.py`.) MOD's structure is the datasheet's (5.21: 16 command
+   slices + one four-command slice, 14 value slices of 4 bytes, a serial
+   modifier with nine commands), but the 8-bit command encoding is not
+   documented; the capture's program suggests opcode in bits 7:5 and a count
+   in 4:0 (0x0b = SKIP 12, over the two MACs) -- to be settled with a MOD
+   simulator against cases whose output is known (routed rewrite, tag
+   insert, F64 to the CPU). MOD is microcode, like the parser, and gets the same
+   treatment: a simulator, then a generator of our own checked against the
+   capture's program on the cases NOSaic uses.
+3. Write down NOSaic's conventions -- flag vocabulary after L3AR, class IDs,
+   CPU codes, MAC-table tags, GLORT plan -- in this file.
+4. Generate mapper, L3AR, L2AR, flags CAM, L2F and GLORT tables from them,
+   behind `/mnt/flash/pipeline-nosaic` so the default boot is untouched, and
+   iterate on hardware with the suite (configuration can be rewritten live
+   with `fm6000-probe` between boots).
+5. When the suite matches the baseline, make it the default and take the
+   capture's writes out of the replay.
