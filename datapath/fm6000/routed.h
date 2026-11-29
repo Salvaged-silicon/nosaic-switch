@@ -53,7 +53,13 @@ struct fm_fib_route {
 	uint32_t net;
 	uint8_t plen;
 	int nh;			/* fm_fib_nh.index, or -1 = CPU */
+	uint8_t paths;		/* 0 or 1: nh is one entry; N > 1: nh is the first
+				 * of N consecutive entries, chosen by L3 hash */
 };
+
+/* NextHopRange for an ECMP group of n entries: n as odd x 2^s, odd <= 15.
+ * Returns -1 for a count that has no exact encoding. */
+int fm_nh_range(unsigned n);
 
 int fm_fib_program(struct fm6000 *d, const struct fm_fib_nh *nh, unsigned nnh,
 		   const struct fm_fib_route *rt, unsigned nrt, unsigned *nent);
@@ -67,6 +73,7 @@ struct fm_fib6_route {
 	uint8_t addr[16];
 	uint8_t plen;
 	int nh;
+	uint8_t paths;		/* as for IPv4 */
 };
 
 int fm_fib6_program(struct fm6000 *d, struct fm_fib6_route *rt, unsigned nrt);

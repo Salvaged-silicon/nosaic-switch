@@ -245,6 +245,36 @@ int fm_router_mac(struct fm6000 *d, uint8_t mac[6])
  * once this code owns the table it is the only place that says so. */
 static int g_recv_nh = -1;
 
+/*
+ * ECMP: the next hop is base + (L3_HASH x range_size) / 65536, with
+ * range_size = (2 x NextHopRange[2:0] + 1) << NextHopRange[6:3] (datasheet
+ * 5.9.3). So a group of n paths is n consecutive entries and n written as
+ * an odd number times a power of two.
+ */
+int fm_nh_range(unsigned n)
+{
+	unsigned s = 0;
+
+	if (n < 1)
+		return -1;
+	while (!(n & 1u)) {
+		n >>= 1;
+		s++;
+	}
+	if (n > 15u || s > 12u)
+		return -1;
+	return (int)((s << 3) | ((n - 1u) / 2u));
+}
+
+/* The W24 routing command for a route: base, range, narrow. */
+static uint32_t nh_cmd(int nh, unsigned paths)
+{
+	uint32_t base = nh < 0 ? (uint32_t)g_recv_nh : (uint32_t)nh;
+	int r = paths > 1 ? fm_nh_range(paths) : 0;
+
+	return (base & 0xffffu) | ((uint32_t)(r < 0 ? 0 : r) << 16);
+}
+
 static int find_recv_nh(struct fm6000 *d, unsigned part)
 {
 	unsigned i;
@@ -344,9 +374,7 @@ int fm_fib_program(struct fm6000 *d, const struct fm_fib_nh *nh, unsigned nnh,
 			ent[ne][2] = 0;
 		} else {
 			const struct fm_fib_route *r = &rt[best];
-			uint32_t nhi = r->nh < 0 ? (uint32_t)g_recv_nh : (uint32_t)r->nh;
-
-			ent[ne][1] = ((uint32_t)(32 - r->plen) << 24) | (nhi & 0xffffu);
+			ent[ne][1] = ((uint32_t)(32 - r->plen) << 24) | nh_cmd(r->nh, r->paths);
 			ent[ne][2] = r->nh < 0 ? NH_RECV_W1 : NH_ROUTE_W1;
 		}
 		ne++;
@@ -429,7 +457,7 @@ static int v6_rule(struct fm6000 *d, unsigned r, const struct fm_fib6_route *rt,
 		if ((rv = wr_n(d, FFU_CAM(s, r), w, 4)) != FM_OK)
 			return rv;
 	}
-	a[0] = nhi & 0xffffu;
+	a[0] = nhi & 0xffffffu;
 	a[1] = V6_ACT_W1;
 	if ((rv = wr_n(d, FFU_ACTION(V6_SLICE_TOP, r), a, 2)) != FM_OK)
 		return rv;
@@ -455,7 +483,7 @@ int fm_fib6_program(struct fm6000 *d, struct fm_fib6_route *rt, unsigned nrt)
 		return FM_ERR;
 	qsort(rt, nrt, sizeof(*rt), cmp_plen);
 	for (r = 0; r < nrt; r++) {
-		uint32_t nhi = rt[r].nh < 0 ? (uint32_t)g_recv_nh : (uint32_t)rt[r].nh;
+		uint32_t nhi = nh_cmd(rt[r].nh, rt[r].paths);
 
 		if ((rv = v6_rule(d, r, &rt[r], nhi)) != FM_OK)
 			return rv;

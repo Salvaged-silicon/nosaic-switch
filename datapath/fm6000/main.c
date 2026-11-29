@@ -920,6 +920,10 @@ static int pcie_lbus_cycle(struct fm6000 *d, int relink_only)
 #define FIB_MAX_NH	64
 #define FIB_MAX_RT	480
 #define FIB_NH_BASE	64u	/* clear of the indices the boot tables use */
+#define FIB_MAX_GRP	32
+#define FIB_GRP_BASE	1024u	/* ECMP groups' blocks */
+#define FIB_GRP_SPAN	4096u
+#define FIB_MAX_NHE	(FIB_MAX_NH + FIB_MAX_GRP * 4)	/* next hops plus group copies */
 
 static int fwd_port_of(const struct fwd_state *fwd, const char *name)
 {
@@ -1009,6 +1013,133 @@ static unsigned neigh_dump(const struct fwd_state *fwd, struct fib_neigh *out, u
 	return n;
 }
 
+/* A kernel route out of the front panel: its paths as (gateway, port). */
+#define FIB_MAX_PATHS 16
+struct fib_kroute {
+	int family;
+	uint8_t dst[16];
+	uint8_t plen;
+	unsigned npath;
+	struct { uint8_t gw[16]; int has_gw; int port; } path[FIB_MAX_PATHS];
+};
+
+/*
+ * The main table's unicast routes, both families, by netlink: /proc/net/route
+ * shows only the first next hop of a multipath route, which is exactly the
+ * information ECMP needs. Routes with any path off the front panel are not
+ * the switch's and are left out.
+ */
+static unsigned route_dump(const struct fwd_state *fwd, struct fib_kroute *out, unsigned max)
+{
+	struct {
+		struct nlmsghdr nh;
+		struct rtmsg rt;
+	} req;
+	static char buf[65536];
+	unsigned n = 0;
+	int fd, done = 0;
+
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+	if (fd < 0)
+		return 0;
+	memset(&req, 0, sizeof req);
+	req.nh.nlmsg_len = NLMSG_LENGTH(sizeof(struct rtmsg));
+	req.nh.nlmsg_type = RTM_GETROUTE;
+	req.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+	req.rt.rtm_family = AF_UNSPEC;
+	if (send(fd, &req, req.nh.nlmsg_len, 0) < 0) {
+		close(fd);
+		return 0;
+	}
+	while (!done) {
+		ssize_t len = recv(fd, buf, sizeof buf, 0);
+		struct nlmsghdr *h;
+
+		if (len <= 0)
+			break;
+		for (h = (struct nlmsghdr *)(void *)buf; NLMSG_OK(h, (unsigned)len);
+		     h = NLMSG_NEXT(h, len)) {
+			struct rtmsg *rm = NLMSG_DATA(h);
+			struct rtattr *rta;
+			struct fib_kroute r;
+			int rl, alen, oif = 0, bad = 0, has_gw = 0;
+			uint8_t gw[16];
+			uint32_t table;
+
+			if (h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR) {
+				done = 1;
+				break;
+			}
+			if (h->nlmsg_type != RTM_NEWROUTE || rm->rtm_type != RTN_UNICAST ||
+			    (rm->rtm_family != AF_INET && rm->rtm_family != AF_INET6))
+				continue;
+			alen = rm->rtm_family == AF_INET ? 4 : 16;
+			memset(&r, 0, sizeof r);
+			memset(gw, 0, sizeof gw);
+			r.family = rm->rtm_family;
+			r.plen = rm->rtm_dst_len;
+			table = rm->rtm_table;
+			rl = (int)RTM_PAYLOAD(h);
+			for (rta = RTM_RTA(rm); RTA_OK(rta, rl); rta = RTA_NEXT(rta, rl)) {
+				if (rta->rta_type == RTA_TABLE && RTA_PAYLOAD(rta) == 4)
+					memcpy(&table, RTA_DATA(rta), 4);
+				else if (rta->rta_type == RTA_DST && (int)RTA_PAYLOAD(rta) == alen)
+					memcpy(r.dst, RTA_DATA(rta), (size_t)alen);
+				else if (rta->rta_type == RTA_GATEWAY && (int)RTA_PAYLOAD(rta) == alen) {
+					memcpy(gw, RTA_DATA(rta), (size_t)alen);
+					has_gw = 1;
+				} else if (rta->rta_type == RTA_OIF && RTA_PAYLOAD(rta) == 4)
+					memcpy(&oif, RTA_DATA(rta), 4);
+				else if (rta->rta_type == RTA_MULTIPATH) {
+					struct rtnexthop *nhp = RTA_DATA(rta);
+					int ml = (int)RTA_PAYLOAD(rta);
+
+					while (ml >= (int)sizeof(*nhp) && nhp->rtnh_len >= sizeof(*nhp) &&
+					       (int)nhp->rtnh_len <= ml) {
+						char ifn[IF_NAMESIZE];
+						struct rtattr *a2 = RTNH_DATA(nhp);
+						int al = nhp->rtnh_len - (int)sizeof(*nhp);
+
+						if (r.npath < FIB_MAX_PATHS) {
+							r.path[r.npath].port =
+								if_indextoname((unsigned)nhp->rtnh_ifindex, ifn) != NULL
+								? fwd_port_of(fwd, ifn) : -1;
+							if (r.path[r.npath].port < 0)
+								bad = 1;
+							for (; RTA_OK(a2, al); a2 = RTA_NEXT(a2, al))
+								if (a2->rta_type == RTA_GATEWAY &&
+								    (int)RTA_PAYLOAD(a2) == alen) {
+									memcpy(r.path[r.npath].gw, RTA_DATA(a2), (size_t)alen);
+									r.path[r.npath].has_gw = 1;
+								}
+							r.npath++;
+						}
+						ml -= NLMSG_ALIGN(nhp->rtnh_len);
+						nhp = RTNH_NEXT(nhp);
+					}
+				}
+			}
+			if (table != RT_TABLE_MAIN)
+				continue;
+			if (r.npath == 0) {
+				char ifn[IF_NAMESIZE];
+
+				r.path[0].port = oif && if_indextoname((unsigned)oif, ifn) != NULL
+						 ? fwd_port_of(fwd, ifn) : -1;
+				memcpy(r.path[0].gw, gw, sizeof gw);
+				r.path[0].has_gw = has_gw;
+				r.npath = 1;
+				if (r.path[0].port < 0)
+					bad = 1;
+			}
+			if (!bad && n < max)
+				out[n++] = r;
+		}
+	}
+	close(fd);
+	return n;
+}
+
 static void fib_sync(struct fm6000 *d, const struct fwd_state *fwd)
 {
 	/* Next hops are (MAC, port), with an index that stays put: IPv4 .25 and
@@ -1019,19 +1150,17 @@ static void fib_sync(struct fm6000 *d, const struct fwd_state *fwd)
 	static int have_last;
 	static struct fib_neigh ne[2 * FIB_MAX_NH];
 	static struct fm_fib6_route rt6[FIB_MAX_RT];
-	struct fm_fib_nh nh[FIB_MAX_NH];
-	struct fm_fib_route rt[FIB_MAX_RT];
+	static struct fm_fib_nh nh[FIB_MAX_NHE];
+	static struct fm_fib_route rt[FIB_MAX_RT];
 	unsigned nnh = 0, nrt = 0, nrt6 = 0, nne, nent = 0, k, j;
 	uint64_t sig = 1469598103934665603ull;
 	struct ifaddrs *ifa, *p;
-	char line[256];
-	FILE *f;
 	int rv, rv6 = FM_OK;
 
 #define RT_ADD(n_, l_, h_) do { if (nrt < FIB_MAX_RT) { \
-	rt[nrt].net = (n_); rt[nrt].plen = (uint8_t)(l_); rt[nrt].nh = (h_); nrt++; } } while (0)
+	rt[nrt].net = (n_); rt[nrt].plen = (uint8_t)(l_); rt[nrt].nh = (h_); rt[nrt].paths = 1; nrt++; } } while (0)
 #define RT6_ADD(a_, l_, h_) do { if (nrt6 < FIB_MAX_RT) { \
-	memcpy(rt6[nrt6].addr, (a_), 16); rt6[nrt6].plen = (uint8_t)(l_); rt6[nrt6].nh = (h_); nrt6++; } } while (0)
+	memcpy(rt6[nrt6].addr, (a_), 16); rt6[nrt6].plen = (uint8_t)(l_); rt6[nrt6].nh = (h_); rt6[nrt6].paths = 1; nrt6++; } } while (0)
 
 	if (getifaddrs(&ifa) != 0)
 		return;
@@ -1102,50 +1231,100 @@ static void fib_sync(struct fm6000 *d, const struct fwd_state *fwd)
 					h_ = (int)(FIB_NH_BASE + r_); \
 	h_; })
 
-	/* IPv4 routes: "Iface Destination Gateway Flags RefCnt Use Metric Mask",
-	 * host-order hex. */
-	if ((f = fopen("/proc/net/route", "r")) != NULL) {
-		while (fgets(line, sizeof line, f) != NULL) {
-			char dev[32];
-			unsigned dst, gw, fl, mask;
-			uint8_t g[4];
-			int port;
+	/*
+	 * Routes, both families, from netlink so every path of a multipath
+	 * route is seen. A route via gateways points at the gateway's next
+	 * hop; several gateways make an ECMP group -- a block of consecutive
+	 * next-hop entries the chip picks among by L3 hash, kept at a stable
+	 * base for the same member set. Any unresolved gateway sends the route
+	 * to the CPU until it resolves. A route with no gateway is connected
+	 * and goes to the CPU, which ARPs.
+	 */
+	{
+		static struct fib_kroute kr[FIB_MAX_RT];
+		static struct { unsigned n; int member[FIB_MAX_PATHS]; unsigned base; } grp[FIB_MAX_GRP];
+		static unsigned ngrp, grp_next = FIB_GRP_BASE;
+		unsigned nk = route_dump(fwd, kr, FIB_MAX_RT), r2;
 
-			if (sscanf(line, "%31s %x %x %x %*s %*s %*s %x", dev, &dst, &gw, &fl, &mask) != 5 ||
-			    (port = fwd_port_of(fwd, dev)) < 0 || gw == 0 || !(fl & 0x1u))
-				continue;
-			memcpy(g, &gw, 4);	/* network order in memory */
-			RT_ADD(ntohl(dst) & ntohl(mask), __builtin_popcount(mask), NH_OF(AF_INET, g, port));
-		}
-		fclose(f);
-	}
+		for (r2 = 0; r2 < nk; r2++) {
+			struct fib_kroute *k = &kr[r2];
+			int h[FIB_MAX_PATHS], nh_route = -1, paths = 1, connected = 1, ok = 1;
+			unsigned p2, g;
 
-	/* IPv6 routes: "dst plen src splen nexthop metric ref use flags dev". */
-	if ((f = fopen("/proc/net/ipv6_route", "r")) != NULL) {
-		while (fgets(line, sizeof line, f) != NULL) {
-			char dsts[40], nhs[40], dev[32];
-			unsigned plen, fl;
-			uint8_t dst[16], gw[16];
-			int port, zero = 1;
-
-			if (sscanf(line, "%32s %x %*s %*s %32s %*s %*s %*s %x %31s", dsts, &plen, nhs, &fl, dev) != 5 ||
-			    (port = fwd_port_of(fwd, dev)) < 0 || (fl & 0x80000000u) || plen > 128)
-				continue;
-			for (j = 0; j < 16; j++) {
-				unsigned x, y;
-
-				sscanf(dsts + 2 * j, "%2x", &x);
-				sscanf(nhs + 2 * j, "%2x", &y);
-				dst[j] = (uint8_t)x;
-				gw[j] = (uint8_t)y;
-				if (y)
-					zero = 0;
+			for (p2 = 0; p2 < k->npath; p2++) {
+				if (!k->path[p2].has_gw) {
+					h[p2] = -1;
+					continue;
+				}
+				connected = 0;
+				h[p2] = NH_OF(k->family, k->path[p2].gw, k->path[p2].port);
+				if (h[p2] < 0)
+					ok = 0;
 			}
-			if (dst[0] == 0xff || (dst[0] == 0xfe && (dst[1] & 0xc0) == 0x80))
-				continue;	/* multicast, link-local: handled above */
-			RT6_ADD(dst, plen, zero ? -1 : NH_OF(AF_INET6, gw, port));
+			if (connected) {
+				if (k->family == AF_INET6 &&
+				    (k->dst[0] == 0xff || (k->dst[0] == 0xfe && (k->dst[1] & 0xc0) == 0x80)))
+					continue;	/* multicast, link-local: handled above */
+			} else if (!ok) {
+				nh_route = -1;		/* to the CPU until it resolves */
+			} else if (k->npath == 1 || fm_nh_range(k->npath) < 0) {
+				nh_route = h[0];	/* one path, or a count with no encoding */
+			} else {
+				/* Sorted, so the same set is the same group. */
+				for (p2 = 1; p2 < k->npath; p2++)
+					for (g = p2; g > 0 && h[g - 1] > h[g]; g--) {
+						int t = h[g]; h[g] = h[g - 1]; h[g - 1] = t;
+					}
+				for (g = 0; g < ngrp; g++)
+					if (grp[g].n == k->npath &&
+					    memcmp(grp[g].member, h, k->npath * sizeof(int)) == 0)
+						break;
+				if (g == ngrp && ngrp < FIB_MAX_GRP &&
+				    grp_next + k->npath < FIB_GRP_BASE + FIB_GRP_SPAN) {
+					grp[g].n = k->npath;
+					memcpy(grp[g].member, h, k->npath * sizeof(int));
+					grp[g].base = grp_next;
+					grp_next += k->npath;
+					ngrp++;
+				}
+				if (g < ngrp) {
+					/* The group's entries are copies of its members'. */
+					for (p2 = 0; p2 < k->npath && nnh < FIB_MAX_NHE; p2++) {
+						unsigned m;
+
+						for (m = 0; m < nnh && nh[m].index != (unsigned)h[p2]; m++)
+							;
+						if (m == nnh)
+							continue;
+						nh[nnh] = nh[m];
+						nh[nnh].index = grp[g].base + p2;
+						nnh++;
+					}
+					nh_route = (int)grp[g].base;
+					paths = (int)k->npath;
+				} else {
+					nh_route = h[0];
+				}
+			}
+			if (k->family == AF_INET) {
+				uint32_t a4 = ((uint32_t)k->dst[0] << 24) | ((uint32_t)k->dst[1] << 16) |
+					      ((uint32_t)k->dst[2] << 8) | k->dst[3];
+
+				if (nrt < FIB_MAX_RT) {
+					rt[nrt].net = a4;
+					rt[nrt].plen = k->plen;
+					rt[nrt].nh = nh_route;
+					rt[nrt].paths = (uint8_t)paths;
+					nrt++;
+				}
+			} else if (nrt6 < FIB_MAX_RT) {
+				memcpy(rt6[nrt6].addr, k->dst, 16);
+				rt6[nrt6].plen = k->plen;
+				rt6[nrt6].nh = nh_route;
+				rt6[nrt6].paths = (uint8_t)paths;
+				nrt6++;
+			}
 		}
-		fclose(f);
 	}
 #undef NH_OF
 #undef RT_ADD
@@ -1154,11 +1333,13 @@ static void fib_sync(struct fm6000 *d, const struct fwd_state *fwd)
 	/* Fingerprint the inputs; reprogram only on change. */
 	for (k = 0; k < nrt; k++)
 		sig = (sig ^ (((uint64_t)rt[k].net << 16) ^ ((uint64_t)rt[k].plen << 8) ^
+			      ((uint64_t)rt[k].paths << 48) ^
 			      (uint64_t)(uint32_t)rt[k].nh)) * 1099511628211ull;
 	for (k = 0; k < nrt6; k++) {
 		for (j = 0; j < 16; j++)
 			sig = (sig ^ rt6[k].addr[j]) * 1099511628211ull;
-		sig = (sig ^ ((uint64_t)rt6[k].plen << 8) ^ (uint64_t)(uint32_t)rt6[k].nh) * 1099511628211ull;
+		sig = (sig ^ ((uint64_t)rt6[k].plen << 8) ^ ((uint64_t)rt6[k].paths << 48) ^
+		       (uint64_t)(uint32_t)rt6[k].nh) * 1099511628211ull;
 	}
 	for (k = 0; k < nnh; k++)
 		for (j = 0; j < 6; j++)

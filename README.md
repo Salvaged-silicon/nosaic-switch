@@ -75,8 +75,8 @@ Tridents 2 and 2+, and never to the AS5610's Trident+, which predates it.
 
 | Feature | Trident2+<br>7050SX2 | Trident2<br>7050TX, Nexus 3172 | Trident+<br>AS5610 | virtual board | FM6000<br>7150S-52 |
 |---|---|---|---|---|---|
-| Routing, OSPF, ECMP in silicon | ✅ | ✅ | ✅ | ✅ kernel | ✅ IPv4/IPv6, no ECMP |
-| VLANs, trunks, SVIs | ✅ | ✅ | ✅ | ✅ bridge | ✅ access, SVIs; 🔧 trunks |
+| Routing, OSPF, ECMP in silicon | ✅ | ✅ | ✅ | ✅ kernel | ✅ IPv4/IPv6, ECMP |
+| VLANs, trunks, SVIs | ✅ | ✅ | ✅ | ✅ bridge | ✅ |
 | QinQ (802.1ad tunnels) | ✅ | ✅ | ✅ | not supported | not supported |
 | LAG, static and LACP | ✅ | ✅ | ✅ | ✅ bonds | not supported |
 | Rapid spanning tree | ✅ | ✅ | ✅ | ✅ bridge, 802.1D | not supported |

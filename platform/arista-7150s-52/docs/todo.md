@@ -1091,10 +1091,22 @@ invented: it is the order the vendor sequence's own splice points imply.
       the VLAN in the receive tag. Measured: ping through `vlan100`, and
       frames routed by the ASIC into the SVI's VLAN (TTL 63). Host-tested in
       `vlan_test.c`.
-- [ ] tagged trunks on hardware (host-tested only), and whether the chip
-      drops a tagged frame for a VLAN its port is not in (ingress filtering)
-- [ ] L2 learning: VLANs flood unknown unicast today; nothing programs or
-      reads the MAC table
+- [x] **tagged trunks on hardware, both directions, and ingress filtering.**
+      et1 trunk 100 / et2 access 100: tagged-100 frames into et1 leave et2
+      untagged 5/5; tagged-200 and untagged (no native) are dropped 0/5; with
+      `native 200` untagged frames land in 200, not 100. Egress tagging shown
+      by the AS5610's swp6 ingress discards rising 33 for 30 frames (it has no
+      VLAN 100). ⚠ The AS5610's tap bridge strips one tag on transmit, so a
+      tagged test frame has to be sent double-tagged.
+- [ ] **L2 learning is per port, and on for et2 only.** The chip learns in
+      hardware (L2L_MAC_TABLE 0x280000, 4 words: MAC, FID1 = VLAN, Prec at
+      w2[9:8] = 2 for learned, GLORT at w2[31:16]): frames from et2 are learned
+      in VLANs 100 and 1007, frames from et1 never are -- et1 was EOS's routed
+      port and et2 a switchport. Not PARSER_INIT_*, MAPPER_SRC_PORT, LBS or
+      any other per-port table compared so far; it is somewhere in EOS's L2AR
+      policy (8 slices x 64 rules), whose rules key on the source port. Until
+      found, VLANs flood unknown unicast on et1's side. Nothing reads or ages
+      the table either.
 - [x] **IPv4 L3 in hardware — install370.** `fib_sync()` mirrors the kernel:
       ARP neighbours on et1/et2 become next hops (MAC + the port's routed VLAN),
       gateway routes point at them, local addresses and connected subnets go
@@ -1109,7 +1121,14 @@ invented: it is the order the vendor sequence's own splice points imply.
       (MAC, port) so IPv4 .25 and its link-local share one. Measured: ICMPv6
       from swp7 to the AS5610's loopback leaves et1 with hop limit 63 and the
       neighbour's MAC; EOS's v6 rules are replaced
-- [ ] ECMP (NextHopRange), and more than ~500 routes (one BST partition)
+- [x] **ECMP — install376.** Routes come from a netlink dump now (/proc
+      showed only a multipath route's first hop); an ECMP group is N
+      consecutive next-hop entries at a stable base, NextHopRange encoding N as
+      odd x 2^s (datasheet 5.9.3), for IPv4 and IPv6 alike. Measured: a static
+      10.200.200.0/24 via .25 (et1) and .33 (et2), 200 flows injected on swp7 ->
+      108 out et1, 92 out et2. Host-tested in fib_test.c.
+- [ ] more than ~500 IPv4 routes (one BST partition; the root keys can split
+      the space over more)
 - [ ] `nosd-fm6000` answering the same switch-api socket as every other provider,
       so nothing above it knows the chip changed
 
