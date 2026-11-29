@@ -1175,6 +1175,14 @@ invented: it is the order the vendor sequence's own splice points imply.
 
 ## M7 — the board, not the chip
 
+- [ ] **front-panel link lights** (asked for 2026-11-29). The port LEDs are dark
+      on every port, linked or not. Find who drives them on this board -- the
+      FM6000's own LED controller (`LED_CFG`, written once by the capture,
+      `0x0101e848`) or the SCD -- `internal/platformhal/scd/statusled.go`
+      already says the port LEDs are memory-mapped in the SCD on these Arista
+      boards, which makes the SCD the likely one -- and light each port from
+      its link state (and activity, if the driver allows), for all 52 ports
+
 - [ ] **arm the watchdog**, and check this board's bit assignments for it.
       `0x0120`, bit 31 enables, `[30:29]` = 2 is a power cycle. Aboot hands over
       with it disarmed. On a board that cannot hardware-reset this is the only
