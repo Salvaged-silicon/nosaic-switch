@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"text/tabwriter"
 
+	"github.com/salvaged-silicon/nosaic-switch/internal/frr"
 	nosdclient "github.com/salvaged-silicon/nosaic-switch/internal/nosd/client"
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
@@ -77,7 +78,19 @@ func vxlanCmd(c *nosdclient.Client, args []string) error {
 			if vid == 0 {
 				return usage
 			}
-			return c.AddVNI(vni, vid, vrf, l3)
+			if err := c.AddVNI(vni, vid, vrf, l3); err != nil {
+				return err
+			}
+			// Auto-sync L3 VNI binding into FRR so operators don't have to
+			// configure `vrf <vrf> / vni <vni>` a second time in vtysh.
+			if l3 && vrf != "" && frr.Available() {
+				_ = frr.Configure(
+					fmt.Sprintf("vrf %s", vrf),
+					fmt.Sprintf("vni %d", vni),
+					"exit-vrf",
+				)
+			}
+			return nil
 		default:
 			return usage
 		}

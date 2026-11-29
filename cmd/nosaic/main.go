@@ -90,12 +90,15 @@ on a running switch
   lldp [iface] on|off          global or per-interface LLDP (e.g. eth0, swp1)
   vxlan vtep <ip> | vni add <vni> [vrf <vrf>] vlan <vid> | vni del <vni>
                                L2/L3 VXLAN & EVPN mappings; see docs/evpn.md
+  bgp <asn|neighbor|evpn|vrf|clear> ...
+                               BGP & EVPN control plane (FRR)
+  bfd <profile|peer> ...       BFD fast-failover timers and peers (FRR)
   verify contract              run the switchapi conformance suite on this datapath
   verify ports                 what Linux believes against what the chip holds, per port
   verify routes                the kernel's routing table against the chip's forwarding table
   config show [pattern] | get <name> | set <name> <value> | unset <name> | files
   config running | diff | save
-                               inspect, diff, or save live config to network.conf
+                               inspect, diff, or save live config (network.conf + frr.conf)
   upgrade status | install <img> [--slot a|b] | commit | confirm
   platform <command>           the board itself; "nosaic platform" lists them
 
@@ -217,6 +220,18 @@ func main() {
 
 	case "show", "interface", "port", "route", "acl", "vlan", "svi", "switchport", "lag", "lacp", "stp", "mlag", "gateway", "mac", "lldp", "vxlan":
 		if err := switchCmd(args); err != nil {
+			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "bgp":
+		if err := bgpCmd(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "bfd":
+		if err := bfdCmd(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
 			os.Exit(1)
 		}
@@ -1126,6 +1141,15 @@ func showCmd(c *nosdclient.Client, what string, rest []string) error {
 
 	case "vxlan":
 		return showVXLANCmd(c, w)
+
+	case "bgp":
+		return showBGPCmd(w, rest)
+
+	case "evpn":
+		return showEVPNCmd(w)
+
+	case "bfd":
+		return showBFDCmd(w)
 
 	case "routes":
 		routes, err := c.Routes()
