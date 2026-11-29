@@ -31,6 +31,7 @@
 #include "regs.h"
 #include "serdes.h"
 #include "sock.h"
+#include "vlan.h"
 
 #ifndef NOSAIC_QUERY_DRIVER
 #define NOSAIC_QUERY_DRIVER "fm6000"
@@ -105,8 +106,64 @@ static void read_port_hw(const struct fm_port *p,
 	fm_rd(sock_dev, lb + FM6000_EPL_LANE_STATUS_OFF, lane_status);
 }
 
+/* The reply to a write: ok, an error with its reason, or unsupported. */
+static void reply(FILE *out, int rv, const char *err)
+{
+	const char *p;
+
+	if (rv == 0) {
+		fprintf(out, "{\"ok\":true}\n");
+		return;
+	}
+	fprintf(out, "{\"ok\":false,\"error\":\"");
+	for (p = err[0] != '\0' ? err : "failed"; *p != '\0'; p++)
+		if (*p != '"' && *p != '\\')
+			fputc(*p, out);
+	fprintf(out, "\"%s}\n", rv == -2 ? ",\"unsupported\":true" : "");
+}
+
+/*
+ * VLANs and SVIs. Matched on the op exactly, as the Broadcom datapaths do:
+ * "vlan.port" is a prefix of "vlan.port.del", and port names are arbitrary.
+ * Returns 1 if the request was one of these.
+ */
+static int handle_vlan(FILE *out, const char *req)
+{
+	char op[32], port[64], err[160];
+	int vid = (int)req_int(req, "vid", 0), rv;
+
+	op[0] = port[0] = err[0] = '\0';
+	if (req_str(req, "op", op, sizeof op) == NULL)
+		return 0;
+	(void)req_str(req, "port", port, sizeof port);
+	if (strcmp(op, "vlans") == 0) {
+		fm_vlan_query(out);
+		return 1;
+	} else if (strcmp(op, "vlan.add") == 0) {
+		rv = fm_vlan_add(vid, err, sizeof err);
+	} else if (strcmp(op, "vlan.del") == 0) {
+		rv = fm_vlan_del(vid, err, sizeof err);
+	} else if (strcmp(op, "vlan.port") == 0) {
+		rv = fm_vlan_port_set(port, vid, strstr(req, "\"tagged\":true") != NULL,
+				      err, sizeof err);
+	} else if (strcmp(op, "vlan.port.del") == 0) {
+		rv = fm_vlan_port_del(port, vid, err, sizeof err);
+	} else if (strcmp(op, "svi.add") == 0) {
+		rv = fm_svi_add(vid, err, sizeof err);
+	} else if (strcmp(op, "svi.del") == 0) {
+		rv = fm_svi_del(vid, err, sizeof err);
+	} else {
+		return 0;
+	}
+	reply(out, rv, err);
+	return 1;
+}
+
 static void answer(FILE *out, const char *req)
 {
+	if (handle_vlan(out, req))
+		return;
+
 	/*
 	 * capabilities. Every one of these is false or zero because none of it
 	 * has been demonstrated on this chip yet, and the honest answer to
@@ -129,16 +186,27 @@ static void answer(FILE *out, const char *req)
 		 * zeroes happen to be true, which is exactly when the habit of
 		 * omitting them takes hold.
 		 */
+		/*
+		 * VLANs and SVIs are implemented (vlan.c). L3 is false although
+		 * the chip routes IPv4 and IPv6 in hardware: the FIB mirrors the
+		 * kernel's (fib_sync), and the contract's l3.route.* operations
+		 * that "L3" promises are not implemented here.
+		 */
 		fprintf(out,
-			"{\"ok\":true,\"result\":{\"Contract\":\"1.1\","
+			"{\"ok\":true,\"result\":{\"Contract\":\"1.13\","
 			"\"Driver\":\"%s\",\"MaxPorts\":8,"
-			"\"VLANs\":false,\"MaxVLANs\":0,"
+			"\"VLANs\":true,\"MaxVLANs\":4091,\"SVIs\":true,"
+			"\"LAGs\":false,\"MaxLAGs\":0,\"MaxLAGMembers\":0,\"LACP\":false,"
+			"\"STP\":false,\"MLAG\":false,"
+			"\"VirtualGateway\":false,\"VirtualGateway6\":false,"
+			"\"MACAging\":false,\"QinQ\":false,"
 			"\"L2Learning\":false,\"MaxFDB\":0,"
 			"\"L3\":false,\"MaxV4\":0,\"MaxV6\":0,\"IPv6\":false,"
 			"\"ECMP\":false,\"MaxECMP\":0,"
-			"\"ACL\":false,\"ACLEntries\":0,\"ACLSlices\":0,"
+			"\"ACL\":false,\"ACLSlices\":0,\"ACLEntries\":0,"
 			"\"ACL6\":false,\"ACL6Entries\":0,"
-			"\"Counters\":false,\"SFP\":false,\"Breakout\":false}}\n",
+			"\"Counters\":false,\"SFP\":false,\"Breakout\":false,"
+			"\"VXLAN\":false}}\n",
 			NOSAIC_QUERY_DRIVER);
 		return;
 	}

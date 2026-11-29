@@ -1079,10 +1079,22 @@ invented: it is the order the vendor sequence's own splice points imply.
 
 - [ ] per-port config generated from `portmap.h` for all 52 ports — glort,
       VLAN, dmask, mapper and MOD entries — not two hand-written ones
-- [x] **L2 in hardware between two front-panel ports — measured by hand.** Both
-      ports in one VLAN: 6/6 ARP broadcasts swp6→swp7 and 6/6 swp7→swp6, the
-      CPU not involved. Not yet a feature: there is no switchport/VLAN config
-      path, only the routed-port one
+- [x] **L2 in hardware between two front-panel ports.** First by hand, then
+      through the contract (install375): `nosaic vlan add 100`, et1 and et2
+      `switchport … access 100` — 6/6 broadcasts each way, the routed taps
+      silent.
+- [x] **VLANs and SVIs through the contract (1.13) — install375.** `vlan.c`:
+      access and trunk membership, one native VLAN per port (a new one
+      replaces the old), a port in any VLAN is switched and its routed tap
+      silent, leaving the last VLAN routes it again; an SVI is the CPU as a
+      tagged member behind a `vlanN` tap with the router MAC, RX demuxed by
+      the VLAN in the receive tag. Measured: ping through `vlan100`, and
+      frames routed by the ASIC into the SVI's VLAN (TTL 63). Host-tested in
+      `vlan_test.c`.
+- [ ] tagged trunks on hardware (host-tested only), and whether the chip
+      drops a tagged frame for a VLAN its port is not in (ingress filtering)
+- [ ] L2 learning: VLANs flood unknown unicast today; nothing programs or
+      reads the MAC table
 - [x] **IPv4 L3 in hardware — install370.** `fib_sync()` mirrors the kernel:
       ARP neighbours on et1/et2 become next hops (MAC + the port's routed VLAN),
       gateway routes point at them, local addresses and connected subnets go

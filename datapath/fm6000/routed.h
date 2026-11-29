@@ -22,6 +22,14 @@ struct fm_routed_port {
 
 int fm_routed_port(struct fm6000 *d, const struct fm_routed_port *rp);
 
+/* Chip helpers for VLANs (vlan.c). */
+int fm_port_pvid(struct fm6000 *d, unsigned hwport, unsigned glort, unsigned vid);
+int fm_vlan_entries(struct fm6000 *d, unsigned vid, const uint32_t mask[3],
+		    const uint32_t tagged[3]);
+int fm_vlan_members(struct fm6000 *d, unsigned vid, const uint32_t mask[3],
+		    const uint32_t tagged[3]);
+int fm_dmask_add_port(struct fm6000 *d, unsigned hwport);
+
 /*
  * The router MAC the chip accepts as "for us": the key of MAPPER_DMAC_CAM1
  * entry 1. The CPU interfaces must use it or every unicast frame to them is

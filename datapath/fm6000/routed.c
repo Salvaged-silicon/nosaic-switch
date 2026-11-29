@@ -138,6 +138,83 @@ int fm_routed_port(struct fm6000 *d, const struct fm_routed_port *rp)
 	return FM_OK;
 }
 
+/* A port's default VLAN: untagged frames it receives land in vid. */
+int fm_port_pvid(struct fm6000 *d, unsigned hwport, unsigned glort, unsigned vid)
+{
+	uint32_t v[2];
+
+	if (hwport >= 76u || vid == 0 || vid >= 4096u || glort > 0xffu)
+		return FM_ERR;
+	v[0] = (vid << 16) | 0x100u | glort;
+	v[1] = (glort << 16) | 1u;
+	return wr_n(d, PARSER_INIT_FIELDS(hwport), v, 2);
+}
+
+/*
+ * A VLAN's own entries -- the shape a forwarding chip gives a routed VLAN,
+ * which on this chip both switches between its members and routes (both
+ * measured on hardware with ports 20 and 40 in one) -- and its membership:
+ * mask[] the members, tagged[] those that send it tagged. CPU included by
+ * the caller when the VLAN has an SVI. Empty masks retire a VLAN.
+ */
+int fm_vlan_entries(struct fm6000 *d, unsigned vid, const uint32_t mask[3],
+		    const uint32_t tagged[3])
+{
+	uint32_t v[3];
+	int rv;
+
+	if (vid == 0 || vid >= 4096u)
+		return FM_ERR;
+	v[0] = 0x02000000u | vid;
+	v[1] = 0;
+	if ((rv = wr_n(d, L2L_IVID1(vid), v, 2)) != FM_OK)
+		return rv;
+	v[0] = 0x02004000u | vid;
+	if ((rv = wr_n(d, L2L_EVID1(vid), v, 2)) != FM_OK)
+		return rv;
+	if ((rv = fm_wr(d, MAPPER_VID1(vid), 0x00010000u)) != FM_OK ||
+	    (rv = fm_wr(d, MAPPER_VID2(vid), 0x0000001bu)) != FM_OK)
+		return rv;
+	return fm_vlan_members(d, vid, mask, tagged);
+}
+
+/* Only a VLAN's membership and egress tagging; its definition untouched. */
+int fm_vlan_members(struct fm6000 *d, unsigned vid, const uint32_t mask[3],
+		    const uint32_t tagged[3])
+{
+	uint32_t v[3];
+	int rv;
+
+	if (vid == 0 || vid >= 4096u)
+		return FM_ERR;
+	if ((rv = wr_n(d, L2F_4K(3, vid), mask, 3)) != FM_OK ||
+	    (rv = wr_n(d, L2F_4K(4, vid), mask, 3)) != FM_OK)
+		return rv;
+	v[0] = v[1] = v[2] = 0xffffffffu;
+	if ((rv = wr_n(d, L2F_4K(5, vid), v, 3)) != FM_OK)
+		return rv;
+	return wr_n(d, MOD_VLAN1_TX_TAGGED(vid), tagged, 3);
+}
+
+/* Every front-panel GLORT resolves to the catch-all destination mask; a port
+ * not in it can never be sent to, whatever VLAN it is in. */
+int fm_dmask_add_port(struct fm6000 *d, unsigned hwport)
+{
+	uint32_t v[3];
+	unsigned t, w;
+	int rv;
+
+	for (t = 0; t < 3; t++) {
+		for (w = 0; w < 3; w++)
+			if ((rv = fm_rd(d, L2F_256(t, 1) + w, &v[w])) != FM_OK)
+				return rv;
+		portbit(v, hwport);
+		if ((rv = wr_n(d, L2F_256(t, 1), v, 3)) != FM_OK)
+			return rv;
+	}
+	return FM_OK;
+}
+
 int fm_router_mac(struct fm6000 *d, uint8_t mac[6])
 {
 	uint32_t w[3];

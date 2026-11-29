@@ -67,6 +67,7 @@ static void kmsg(const char *msg)
 #include "pci.h"
 #include "pcie_init.h"
 #include "routed.h"
+#include "vlan.h"
 #include "portmap.h"
 #include "regs.h"
 #include "saf.h"
@@ -374,24 +375,54 @@ static void nap_ms(long ms)
  * Only et1 and et2 are wired up -- they are the ports with cables in the lab.
  * Adding more ports is a matter of creating more TAPs and extending the table.
  */
-#define FWD_NPORTS 2
+#define FWD_NPORTS 2			/* the routed front-panel ports */
+#define FWD_MAXSVI 16
+#define FWD_MAXPORTS (FWD_NPORTS + FWD_MAXSVI)
 
 struct fwd_port {
 	int       tap_fd;
 	uint16_t  glort;       /* ingress SGLORT (RX port identification) */
 	uint16_t  tx_dglort;   /* inject DGLORT (TX destination) */
 	uint16_t  tx_vlan;     /* install358: F64 tag VLAN field */
-	const char *name;
+	char      name[16];
+	unsigned  fp;          /* front-panel port of a routed port; 0 for an SVI */
+	int       svi_vid;     /* the VLAN of an SVI; 0 for a routed port */
+	volatile int switched; /* a routed port in a user VLAN: its tap is silent */
 };
 
 struct fwd_state {
 	struct fm_dma    dma;
-	struct fwd_port  ports[FWD_NPORTS];
+	struct fwd_port  ports[FWD_MAXPORTS];
 };
 
 static struct fwd_state g_fwd;
+/*
+ * Guards the port table against SVIs coming and going. Taken by the
+ * forwarding thread around its uses of the table, and by the VLAN hooks --
+ * which run under fm_cfg_lock, so the forwarding thread must never take
+ * fm_cfg_lock while holding this (fib_sync runs outside it).
+ */
+static pthread_mutex_t g_fwd_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t g_router_mac[6];
+static int g_have_router_mac;
 
 static unsigned long g_rx_total = 0;
+
+/* A received frame, its F64 tag and FCS removed, to a tap. */
+static void rx_to_tap(int fd, const uint8_t *frame, uint16_t len)
+{
+	uint8_t stripped[4096];
+	uint16_t stripped_len = len - FM6000_F64_LEN;
+
+	if (stripped_len > sizeof(stripped))
+		return;
+	/* install366: the ASIC appends the 4-byte FCS to punted frames. */
+	if (stripped_len >= 64)
+		stripped_len -= 4;
+	memcpy(stripped, frame, 12);				/* DMAC+SMAC */
+	memcpy(stripped + 12, frame + 20, stripped_len - 12);	/* EType+payload */
+	fm_tap_write(fd, stripped, stripped_len);
+}
 
 /* Called from DMA RX poll for each received frame. */
 static void rx_deliver(void *ctx, const uint8_t *frame, uint16_t len)
@@ -423,28 +454,29 @@ static void rx_deliver(void *ctx, const uint8_t *frame, uint16_t len)
 		fprintf(stderr, "\n");
 	}
 
-	for (i = 0; i < FWD_NPORTS; i++) {
-		if (g_fwd.ports[i].glort != sglort)
-			continue;
-		if (g_fwd.ports[i].tap_fd < 0)
-			return;
-		/* Build frame without the F64 tag: DMAC(6) SMAC(6) EType... */
-		{
-			uint8_t stripped[4096];
-			uint16_t stripped_len = len - FM6000_F64_LEN;
+	{
+		/* The VLAN the frame was classified into, from the receive tag:
+		 * an SVI's frames are its VLAN's, whichever port they came in on. */
+		uint16_t vlan = (uint16_t)(((frame[14] << 8) | frame[15]) & 0x0fffu);
+		int hit = -1;
 
-			if (stripped_len > sizeof(stripped))
-				return;
-			/* install366: the ASIC appends the 4-byte FCS to punted frames. */
-			if (stripped_len >= 64)
-				stripped_len -= 4;
-			memcpy(stripped, frame, 12);                    /* DMAC+SMAC */
-			memcpy(stripped + 12, frame + 20, stripped_len - 12);   /* EType+payload */
-			fm_tap_write(g_fwd.ports[i].tap_fd, stripped, stripped_len);
-		}
-		return;
+		pthread_mutex_lock(&g_fwd_lock);
+		for (i = 0; i < FWD_MAXPORTS; i++)
+			if (g_fwd.ports[i].tap_fd >= 0 && g_fwd.ports[i].svi_vid == vlan) {
+				hit = i;
+				break;
+			}
+		for (i = 0; hit < 0 && i < FWD_NPORTS; i++)
+			if (g_fwd.ports[i].tap_fd >= 0 && g_fwd.ports[i].glort == sglort &&
+			    !g_fwd.ports[i].switched)
+				hit = i;
+		if (hit >= 0)
+			rx_to_tap(g_fwd.ports[hit].tap_fd, frame, len);
+		pthread_mutex_unlock(&g_fwd_lock);
+		if (hit >= 0)
+			return;
 	}
-	/* Frame from an unknown SGLORT -- not a TAP port, ignore. */
+	/* Not an SVI's VLAN and not a routed port's GLORT: nothing of ours. */
 	rx_unknown++;
 }
 
@@ -893,8 +925,9 @@ static int fwd_port_of(const struct fwd_state *fwd, const char *name)
 {
 	int k;
 
-	for (k = 0; k < FWD_NPORTS; k++)
-		if (strcmp(name, fwd->ports[k].name) == 0)
+	for (k = 0; k < FWD_MAXPORTS; k++)
+		if (fwd->ports[k].tap_fd >= 0 && !fwd->ports[k].switched &&
+		    strcmp(name, fwd->ports[k].name) == 0)
 			return k;
 	return -1;
 }
@@ -1793,13 +1826,15 @@ static void *fwd_thread(void *arg)
 		/* Wait up to 1ms for TAP readability */
 		FD_ZERO(&rfds);
 		maxfd = -1;
-		for (i = 0; i < FWD_NPORTS; i++) {
+		pthread_mutex_lock(&g_fwd_lock);
+		for (i = 0; i < FWD_MAXPORTS; i++) {
 			if (fwd->ports[i].tap_fd >= 0) {
 				FD_SET(fwd->ports[i].tap_fd, &rfds);
 				if (fwd->ports[i].tap_fd > maxfd)
 					maxfd = fwd->ports[i].tap_fd;
 			}
 		}
+		pthread_mutex_unlock(&g_fwd_lock);
 		if (maxfd < 0) {
 			usleep(1000);
 			continue;
@@ -1809,7 +1844,8 @@ static void *fwd_thread(void *arg)
 		if (n <= 0)
 			continue;
 
-		for (i = 0; i < FWD_NPORTS; i++) {
+		pthread_mutex_lock(&g_fwd_lock);
+		for (i = 0; i < FWD_MAXPORTS; i++) {
 			ssize_t len;
 			int fd = fwd->ports[i].tap_fd;
 
@@ -1818,6 +1854,10 @@ static void *fwd_thread(void *arg)
 			len = fm_tap_read(fd, txbuf, sizeof(txbuf));
 			if (len < 14)
 				continue;
+			/* A switched port's routed interface has nothing to send to:
+			 * the port belongs to its VLANs now. */
+			if (fwd->ports[i].switched)
+				continue;
 			fm_dma_tx_vlan = fwd->ports[i].tx_vlan;
 			if (fm_dma_tx(&fwd->dma, txbuf, (uint16_t)len,
 				      FM6000_CPU_GLORT, fwd->ports[i].tx_dglort) == 0)
@@ -1825,6 +1865,7 @@ static void *fwd_thread(void *arg)
 			else
 				tx_ringfull++;
 		}
+		pthread_mutex_unlock(&g_fwd_lock);
 	}
 	return NULL;
 }
@@ -2027,6 +2068,73 @@ static void bring_up_ports(struct fm6000 *d)
 
 	d->check_writes = saved_check;
 	kmsg("nosd-fm6000: bring_up_ports done");
+}
+
+/*
+ * An SVI's interface: a vlanN tap with the router MAC, whose frames are sent
+ * tagged with its VLAN -- the chip's destination mask, ANDed with the
+ * VLAN's membership, picks the ports -- and to which frames classified into
+ * that VLAN are delivered. Called from vlan.c under fm_cfg_lock.
+ */
+static int svi_hook(int vid, int add)
+{
+	char name[16];
+	int i, rv = -1;
+
+	snprintf(name, sizeof name, "vlan%d", vid);
+	pthread_mutex_lock(&g_fwd_lock);
+	if (add) {
+		for (i = FWD_NPORTS; i < FWD_MAXPORTS; i++)
+			if (g_fwd.ports[i].tap_fd < 0)
+				break;
+		if (i < FWD_MAXPORTS) {
+			int fd = fm_tap_create(name);
+
+			if (fd >= 0) {
+				if (g_have_router_mac)
+					(void)fm_tap_set_mac(name, g_router_mac);
+				snprintf(g_fwd.ports[i].name, sizeof g_fwd.ports[i].name, "%s", name);
+				g_fwd.ports[i].fp = 0;
+				g_fwd.ports[i].glort = 0xffffu;	/* never a source GLORT */
+				g_fwd.ports[i].tx_dglort = 1;
+				g_fwd.ports[i].tx_vlan = (uint16_t)vid;
+				g_fwd.ports[i].switched = 0;
+				g_fwd.ports[i].svi_vid = vid;
+				g_fwd.ports[i].tap_fd = fd;	/* last: now it is live */
+				rv = 0;
+			}
+		}
+	} else {
+		for (i = FWD_NPORTS; i < FWD_MAXPORTS; i++)
+			if (g_fwd.ports[i].tap_fd >= 0 && g_fwd.ports[i].svi_vid == vid) {
+				int fd = g_fwd.ports[i].tap_fd;
+
+				g_fwd.ports[i].tap_fd = -1;
+				g_fwd.ports[i].svi_vid = 0;
+				close(fd);
+				rv = 0;
+			}
+	}
+	pthread_mutex_unlock(&g_fwd_lock);
+	{
+		char b[96];
+
+		snprintf(b, sizeof b, "nosd-fm6000: svi %s %s (%s)", name,
+			 add ? "added" : "removed", rv == 0 ? "ok" : "FAILED");
+		kmsg(b);
+	}
+	return rv;
+}
+
+static void switched_hook(unsigned fp, int switched)
+{
+	int i;
+
+	pthread_mutex_lock(&g_fwd_lock);
+	for (i = 0; i < FWD_NPORTS; i++)
+		if (g_fwd.ports[i].fp == fp)
+			g_fwd.ports[i].switched = switched;
+	pthread_mutex_unlock(&g_fwd_lock);
 }
 
 static int start_forwarding(struct fm6000 *d)
@@ -4149,7 +4257,12 @@ static int start_forwarding(struct fm6000 *d)
 	 *                  GLORT_CAM, which maps via a content-addressed search that
 	 *                  produced no confirmed egress frames (install64).
 	 */
-	g_fwd.ports[0].name     = "et1";
+	/* The SVI slots start empty -- fd 0 is stdin, not "no tap". */
+	for (i = FWD_NPORTS; i < FWD_MAXPORTS; i++)
+		g_fwd.ports[i].tap_fd = -1;
+
+	snprintf(g_fwd.ports[0].name, sizeof g_fwd.ports[0].name, "et1");
+	g_fwd.ports[0].fp       = 1;
 	g_fwd.ports[0].glort    = 1;
 	g_fwd.ports[0].tx_dglort = 1;
 	/* install367: et1's routed VLAN in the EOS tables is 1006 (VLAN 1006 =
@@ -4164,7 +4277,8 @@ static int start_forwarding(struct fm6000 *d)
 	 *                  GLORT_TABLE index 3, not 2 (index 2 is absent from the
 	 *                  captured snapshot).
 	 */
-	g_fwd.ports[1].name     = "et2";
+	snprintf(g_fwd.ports[1].name, sizeof g_fwd.ports[1].name, "et2");
+	g_fwd.ports[1].fp       = 2;
 	g_fwd.ports[1].glort    = 2;
 	g_fwd.ports[1].tx_dglort = 2;	/* install367: GLORT_RAM[0] base 1 -> dmask[glort+1]; dmask[3] = port 20 */
 	g_fwd.ports[1].tx_vlan  = 0x3ef;	/* install367: et2 routed VLAN */
@@ -4212,6 +4326,18 @@ static int start_forwarding(struct fm6000 *d)
 			 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
 			 rvm == FM_OK ? "ok" : "FAILED");
 		kmsg(b);
+		if (rvm == FM_OK) {
+			memcpy(g_router_mac, mac, 6);
+			g_have_router_mac = 1;
+		}
+
+		/* User VLANs and SVIs: the routed ports are routed until they
+		 * join one. */
+		fm_vlan_routed(1, rps[0].vlan);
+		fm_vlan_routed(2, rps[1].vlan);
+		fm_vlan_svi_hook = svi_hook;
+		fm_vlan_switched_hook = switched_hook;
+		fm_vlan_start(d);
 	}
 
 	for (i = 0; i < FWD_NPORTS; i++) {
