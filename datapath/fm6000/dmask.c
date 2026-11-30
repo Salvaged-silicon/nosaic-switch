@@ -76,6 +76,9 @@
 #define L2F_4K(t, i)		(0x180000u + 0x4000u * (t) + 4u * (i))	/* 3 words */
 #define L2F_256(t, i)		(0x1a0000u + 0x400u * (t) + 4u * (i))	/* 3 words */
 #define L2F_PROFILE(st, p)	(0x1a1000u + 0x10u * (st) + (p))
+#define LAG_PROFILE(p)		(0x007080u + (p))
+#define LAG_FILTERING_CAM	0x007200u			/* 76 x 4 words */
+#define L2F_PROFILE_DEST_ONLY	5u	/* l3ar.h FM_DMASK_DEST_ONLY: no filter stage */
 
 #define CPU_PORT		0u
 #define INTERNAL_PORT3		3u
@@ -246,6 +249,23 @@ int fm_dmask_init(struct fm6000 *d, unsigned *written)
 		return rv;
 	for (fp = 1; fp <= FM6000_FRONT_PORTS; fp++)
 		if ((rv = put(d, L2F_256(3, fm6000_alta_of[fp]), src, &n)) != FM_OK)
+			return rv;
+
+	/*
+	 * LAG filtering (5.15.5): the LAG mask the GLORT stage computes is
+	 * applied after the EACLs, by the transformer LAG_PROFILE_TABLE gives
+	 * each DMASK profile -- A &= M, B = M (0x12) for every profile but the
+	 * destination-only one, which no filter touches. The mask comes from
+	 * LAG_FILTERING_CAM, one 4-word entry per port (rev B silicon, absent
+	 * from the register header; 0x7200): all ones matches every hash, so no
+	 * port is pruned. This board has no LAGs; when it does, a member's
+	 * entry is where its share of the hash goes.
+	 */
+	for (p = 0; p < 16; p++, n++)
+		if ((rv = fm_wr(d, LAG_PROFILE(p), p == L2F_PROFILE_DEST_ONLY ? 0u : 0x12u)) != FM_OK)
+			return rv;
+	for (p = 0; p < 4u * 76u; p++, n++)
+		if ((rv = fm_wr(d, LAG_FILTERING_CAM + p, 0xffffffffu)) != FM_OK)
 			return rv;
 
 	for (st = 0; st < 12; st++)

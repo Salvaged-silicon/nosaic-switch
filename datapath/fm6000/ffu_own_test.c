@@ -124,8 +124,13 @@ int main(void)
 		printf("FAIL slice enables\n");
 		bad++;
 	}
-	if (img.addr[img.n - 1] != 0x3f0000u || img.val[img.n - 1] != 1) {
-		printf("FAIL the apply strobe is not the last write\n");
+	if (at(0x33c09eu) != 0 || at(0x33c09fu) != 0xe1eu) {
+		printf("FAIL BST 3 root key 15 %08x %08x\n", at(0x33c09eu), at(0x33c09fu));
+		bad++;
+	}
+	if (img.addr[img.n - 2] != 0x3f0000u || img.val[img.n - 2] != 1 ||
+	    img.addr[img.n - 1] != 0x3f0000u || img.val[img.n - 1] != 2) {
+		printf("FAIL the last writes are not the CAM (1) and BST (2) apply strobes\n");
 		bad++;
 	}
 	if (bad)

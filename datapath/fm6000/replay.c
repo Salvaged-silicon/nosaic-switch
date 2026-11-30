@@ -85,6 +85,8 @@ static const struct {
 } owned[] = {
 	{ 0x006000u, 0x006100u, "inert" },	/* EACL_CAM1 */
 	{ 0x006100u, 0x006198u, "porttab" },	/* EACL_CAM2 */
+	{ 0x007080u, 0x007090u, "dmask" },	/* LAG_PROFILE_TABLE */
+	{ 0x007200u, 0x007330u, "dmask" },	/* LAG_FILTERING_CAM (rev B+) */
 	{ 0x00b000u, 0x00b07du, "tables" },	/* HASH_LAYER2_KEY_PROFILE */
 	{ 0x00b400u, 0x00bc00u, "tables" },	/* HASH_LAYER2_ROTA/ROTB_PTABLE */
 	{ 0x00e000u, 0x00e400u, "dmask" },	/* GLORT_CAM */
@@ -162,7 +164,7 @@ static const struct {
 
 #define NOWNED (sizeof owned / sizeof owned[0])
 
-/* Owned only with /mnt/flash/pipeline-nosaic: NOSaic's L3AR (every table),
+/* Owned unless /mnt/flash/pipeline-capture: NOSaic's L3AR (every table),
  * the L2 lookup command profiles, and L2AR's sets 0..6 with their action
  * tables, DMT and profiles -- not set 7, the mirror or statistics tables,
  * or the interrupt masks, which inert.c owns. */
@@ -185,6 +187,17 @@ static const struct {
 	{ 0x146200u, 0x146280u, "l2ar" },	/* L2AR_ACTION_CPU_CODE */
 	{ 0x146600u, 0x146a80u, "l2ar" },	/* L2AR_ACTION_QOS .. DMASK_IDX */
 	{ 0x146d80u, 0x147080u, "l2ar" },	/* L2AR_*_PROFILE_TABLE */
+	/* The FFU, around the FIB's BST partitions (owned above): ours is only
+	 * what ffu_own.c and routed.c write; memfill.c leaves the rest zero,
+	 * which never matches. */
+	{ 0x300000u, 0x327000u, "ffu" },	/* BST 0-1, BST 2 actions part 0-13 */
+	{ 0x328000u, 0x32b800u, "ffu" },	/* BST 2 keys part 0-13 */
+	{ 0x32c000u, 0x337000u, "ffu" },	/* BST 2 scenarios ..; BST 3 actions part 0-13 */
+	{ 0x338000u, 0x33b800u, "ffu" },	/* BST 3 keys part 0-13 */
+	{ 0x33c000u, 0x340000u, "ffu" },	/* BST 3 scenarios, root keys, enable */
+	{ 0x380000u, 0x3e0000u, "ffu" },	/* CAM slices 0-23 */
+	{ 0x3f0000u, 0x3f0001u, "ffu" },	/* FFU_ATOMIC_APPLY */
+	{ 0x3f8000u, 0x3f8060u, "ffu" },	/* FFU_REMAP_SCENARIO_CAM, _PROFILE */
 };
 #define NPIPELINE (sizeof pipeline_owned / sizeof pipeline_owned[0])
 
@@ -216,7 +229,7 @@ void fm_replay_pipeline_range(unsigned i, uint32_t *lo, uint32_t *hi)
 }
 
 /*
- * The FFU under NOSaic's own L3AR (pipeline-nosaic): only what NOSaic puts
+ * The FFU under NOSaic's own L3AR (the default): only what NOSaic puts
  * there runs. The IPv4 FIB is in the BST slices (fm_fib_program) and the
  * IPv6 FIB in CAM slices 12-15 (fm_fib6_program); every other CAM slice the
  * capture filled -- control-plane traps for EOS's L3AR, and routes EOS had

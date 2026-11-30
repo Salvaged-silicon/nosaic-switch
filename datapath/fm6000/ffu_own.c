@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * NOSaic's FFU, under its own L3AR (pipeline-nosaic): the scenario stage
+ * NOSaic's FFU, under its own L3AR (the default; not with pipeline-capture): the scenario stage
  * that decides which frames the FIB lookups see, and nothing else.
  *
  * The FFU runs two lookups for NOSaic (routed.c): the IPv4 FIB in BST slice 3
@@ -39,10 +39,14 @@
  *   key 15 valid, every nybble compared, one action, its own chain and set.
  *   BST slices 0-2 are off; routed.c keeps slice 2 empty and never used 0-1.
  *
+ *   The replay writes none of the FFU (replay.c), so the IPv4 slice's root
+ *   key is written here too.
+ *
  *   Slice enables: CAM 12-14 lookup only, 15 lookup and action; BST 3 valid.
  *
- * Every scenario register and the enables are shadowed: the writes take
- * effect on the FFU_ATOMIC_APPLY strobe, written last.
+ * Every scenario register, the root keys and the enables are shadowed: the
+ * writes take effect on the FFU_ATOMIC_APPLY strobes, 1 for the CAM slices
+ * and 2 for the BST, written last.
  */
 #include <string.h>
 
@@ -57,7 +61,10 @@
 #define BST_SCN_CFG1(b, sc)	(0x30c040u + 0x10000u * (b) + (sc))
 #define BST_SCN_CFG2(b, sc)	(0x30c060u + 0x10000u * (b) + (sc))
 #define BST_MASTER_VALID(b)	(0x30c0a0u + 0x10000u * (b))
+#define BST_ROOT_KEYS(b, r, w)	(0x30c080u + 0x10000u * (b) + 2u * (r) + (w))
 #define FFU_ATOMIC_APPLY	0x3f0000u
+#define FFU_APPLY_CAM		1u
+#define FFU_APPLY_BST		2u
 
 /* SCENARIO_FLAGS bits (the order of the table above) */
 enum { S_IP, S_IPV6, S_MCIP, S_FRONT, S_RMAC, S_VLAN };
@@ -142,8 +149,20 @@ int fm_ffu_own_build(struct fm_ffu_image *img)
 		}
 		emit(img, BST_MASTER_VALID(s), s == BST_V4 ? 1u : 0u);
 	}
+	/* Slice 3's root key 15: Key 0, the lowest address, so every key lies
+	 * above it; Top4Key 1 / Top4KeyInvert 0xe, the top nibble the scenario's
+	 * Top4Mux 23 gives; partition 14. fm_fib_program() keeps the rest and
+	 * flips the partition between 14 and 15 on every update. */
+	emit(img, BST_ROOT_KEYS(BST_V4, BST_V4_ROOT, 0), 0);
+	emit(img, BST_ROOT_KEYS(BST_V4, BST_V4_ROOT, 1), 0xeu | 1u << 4 | 14u << 8);
 
-	emit(img, FFU_ATOMIC_APPLY, 1);
+	/* The strobe is per engine: 1 commits the CAM slices' shadowed
+	 * registers, 2 the BST's (routed.c strobes 2 after every IPv4 update).
+	 * Measured: with only 1, the BST kept its old scenarios and root key --
+	 * and fm_fib_program(), reading the live root key back as 0, wrote its
+	 * partition over ours, so no IPv4 route ever matched. */
+	emit(img, FFU_ATOMIC_APPLY, FFU_APPLY_CAM);
+	emit(img, FFU_ATOMIC_APPLY, FFU_APPLY_BST);
 	return img->n <= sizeof img->addr / sizeof img->addr[0] ? 0 : -1;
 }
 
