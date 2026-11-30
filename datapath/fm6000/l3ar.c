@@ -266,8 +266,12 @@ static void profiles(struct fm_l3ar_image *img)
 	}
 	{
 		/* VID: Select_IVID1 [50:48] .. Select_EVID2 [59:57]; EVID1 = next
-		 * hop W12A (Src 2) for a routed frame */
-		const uint32_t pass[2] = { 0, 0 }, nh[2] = { 0, 2u << (54 - 32) };
+		 * hop W12A for a routed frame. That source is Select 3, measured
+		 * (every value 0-7 tried on routed transit: only 3 leaves on the
+		 * next hop's VLAN; with 2 EVID1 is 0, so the egress VLAN and STP
+		 * stages drop the frame). Our datasheet extraction's Table 5-37 rows
+		 * read as Src 2: its columns are misaligned there. */
+		const uint32_t pass[2] = { 0, 0 }, nh[2] = { 0, 3u << (54 - 32) };
 
 		profile(img, P_VID, VID_PASS, pass);
 		profile(img, P_VID, VID_NEXTHOP, nh);

@@ -91,7 +91,7 @@ def main():
             if f >> b & 1: errs.append(f'flag {b} set')
         if f >> 29 & 0x1f or f >> 36 & 0xff: errs.append(f'FORWARD/TAIL bits set: {f >> 24 & 0xfffff:#x}')
         if cls == ROUTE:
-            if prof(o, 'VID').get('Select_EVID1') != 2: errs.append(f"EVID1 not from the next hop: {prof(o, 'VID')}")
+            if prof(o, 'VID').get('Select_EVID1') != 3: errs.append(f"EVID1 not from the next hop: {prof(o, 'VID')}")  # Select 3 = NEXTHOP_DATA.W12A, measured (l3ar.c)
             w = prof(o, 'W16DEF')
             if (w.get('Select_ACTION_DATA_W16D'), w.get('Select_ACTION_DATA_W16E'), w.get('Select_ACTION_DATA_W16F')) != (1, 1, 1):
                 errs.append(f'MOD DMAC not from the next hop: {w}')
