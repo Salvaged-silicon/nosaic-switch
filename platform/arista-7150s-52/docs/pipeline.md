@@ -83,6 +83,39 @@ ECMP, VLANs/SVIs, learning) and the suite's cases:
 5. When the suite matches the baseline, make it the default and take the
    capture's writes out of the replay.
 
+## GLORT map and L2 filtering, decoded (2026-11-30)
+
+Destination GLORT to port mask is two lookups (datasheet 5.14, 5.15). The
+GLORT CAM picks a template -- base index plus a sub-index from the GLORT's
+low bits -- into the destination-mask tables, which are L2F stages 0-2.
+Then twelve L2F stages filter the mask, each configured per profile by
+L2F_PROFILE_TABLE. The profile number is L3AR's SetDestMaskCmdProfile.
+
+| Stage | Table | Indexed by | Command | Contents |
+|---|---|---|---|---|
+| 0-2 | 4K 0-2 | GLORT_DMASK_IDX (top nibble picks the table) | A = M | 1+g: port g; 257: CPU; 258+k: flood 0xfff8+k; 0x2f00+k: flood 0x3000+k |
+| 3 | 4K 3 | IVID1 | state only | VLAN membership (vlan.c, routed.c) |
+| 4 | 4K 4 | EVID1 | A &= M | VLAN membership |
+| 5 | 4K 5 | EVID1 | B = M | all ones |
+| 6 | 4K 6 | IVID2 | A &= M\|B | empty |
+| 7 | 4K 7 | source port | B = M | empty |
+| 8, 9 | 256 0-1 | L2L_IT_IDX | state only | spanning tree |
+| 10 | 256 2 | L2L_ET_IDX | A &= M | spanning tree |
+| 11 | 256 3 | source port | A &= M | allowed egress per source port |
+
+IT/ET_IDX come from the VID tables (vidtab.c): 0 for unused VLANs, 1 for
+routed and user VLANs, 2 for VLAN 1. The IndexSelect numbering is the
+datasheet's listing order (SRC_PORT 0, IVID1 1, IVID2 2, EVID1 3, ...,
+L2L_ET 8, L2L_IT 9, GLORT_DMASK 10). That reading is confirmed by vlan.c's
+writes to tables 3 and 4, by VID, working.
+
+The capture restricts the spanning-tree sets (stages 8-10) and the
+source-port table (stage 11) to the ports it configured -- et1, et2, the
+CPU. That is why a newly cabled port links but never forwards.
+`datapath/fm6000/dmask.c` generates all of it from the port map: the GLORT
+map and profile table equal to the capture's, and every front port in the
+spanning-tree and source-port masks.
+
 ## MOD, measured (2026-11-29)
 
 The command encoding is in hardware.md ("Egress modify"). What reaches MOD

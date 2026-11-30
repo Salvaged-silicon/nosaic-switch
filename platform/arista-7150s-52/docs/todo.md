@@ -81,6 +81,8 @@ playback then skips those registers and our code writes them afterwards.
 | install382 | + ucode: **our own parser program** (PARSER_CAM/RAM, INIT_STATE) | 168,873 | not compared by value -- a different program, checked by what it parses (below) |
 | install383 | + inert: CRM tables, mirroring, EACL_CAM1, interrupt masks, L2AR precedence set 7 | 173,622 | every address equal but set 7 (inert templates there; equal decisions in an L2AR simulator) |
 | install385 | + mod: **our own egress modify program** (MOD_CAM, COMMAND, VALUE RAM), router MAC from the chip | 177,829 | not compared by value -- frame for frame in a simulator over 8,368 keys (equal but the PTP edit, [pipeline.md](pipeline.md#ours-datapathfm6000modc)); routed v4/v6 bytes checked on the wire; pipeline suite ok |
+| install386 | + tables: hash key/L3 profiles, FC_MRL_MGMT_CYCLES; inert: statistics action resolution (nothing reads the counters) | 179,093 | hash/MRL every word equal; statistics deliberately inert |
+| install387 | + dmask: **GLORT map and L2 filtering** (GLORT_CAM/RAM, L2F profiles and tables) from the port map | 237,316 | GLORT map, profiles, destination and flood masks equal; spanning-tree and source-port masks hold every front port (the capture's held et1/et2 only); et3 receives and floods into a VLAN |
 
 Each with pings, OSPF/OSPFv3 Full and IPv4/IPv6 transit through the ASIC.
 install382, measured: 0% loss over 50 pings on et1 and et2, OSPF and OSPFv3
@@ -99,7 +101,7 @@ step is NOSaic choosing those conventions and generating mapper, L3AR, L2AR,
 flags CAM, GLORT map and MAC-table handling together, checked in the
 simulators under `tools/` ([hardware.md](hardware.md#l2-action-resolution-how-a-rule-reaches-its-actions)).
 
-About 19,000 captured addresses remain: L2AR
+About 17,500 captured addresses remain: L2AR
 (~15k) and L3AR (~4k) policy, MOD's rewrite programs (~4k), the address
 classes and GLORT map those policies key on, ESCHED, and the cold boot.
 

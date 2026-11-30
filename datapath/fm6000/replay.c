@@ -60,6 +60,7 @@
 
 #include "cmrest.h"
 #include "cmwm.h"
+#include "dmask.h"
 #include "inert.h"
 #include "mod.h"
 #include "lbs.h"
@@ -79,13 +80,20 @@ static const struct {
 } owned[] = {
 	{ 0x006000u, 0x006100u, "inert" },	/* EACL_CAM1 */
 	{ 0x006100u, 0x006198u, "porttab" },	/* EACL_CAM2 */
+	{ 0x00b000u, 0x00b07du, "tables" },	/* HASH_LAYER2_KEY_PROFILE */
 	{ 0x00b400u, 0x00bc00u, "tables" },	/* HASH_LAYER2_ROTA/ROTB_PTABLE */
+	{ 0x00e000u, 0x00e400u, "dmask" },	/* GLORT_CAM */
+	{ 0x00e800u, 0x00f000u, "dmask" },	/* GLORT_RAM */
 	{ 0x012148u, 0x01214du, "inert" },	/* L3AR_IM */
 	{ 0x014000u, 0x01404cu, "lbs" },	/* LBS_CAM */
+	{ 0x018000u, 0x018600u, "inert" },	/* STATS_AR_IDX_CAM */
+	{ 0x018800u, 0x0188c0u, "inert" },	/* STATS_AR_IDX_RAM */
+	{ 0x018a00u, 0x018d68u, "inert" },	/* STATS_AR_FLAGS_CAM1, _CAM2 */
 	{ 0x01f080u, 0x01f240u, "inert" },	/* CRM_COMMAND/REGISTER/PERIOD/PARAM */
 	{ 0x020800u, 0x020cfcu, "tables" },	/* CM_PORT_TXMP_IP_WM */
 	{ 0x022080u, 0x0220b0u, "inert" },	/* CM_PORT_TXMP_ABOVE_IM */
 	{ 0x0220c0u, 0x0220f0u, "inert" },	/* CM_PORT_TXMP_BELOW_IM */
+	{ 0x028000u, 0x028010u, "tables" },	/* FC_MRL_MGMT_CYCLES */
 	{ 0x032000u, 0x038000u, "vidtab" },	/* L2L_EVID1/IVID1/EVID2/IVID2 */
 	{ 0x0a0000u, 0x0a0200u, "saf" },	/* SAF_MATRIX and its tail */
 	{ 0x100000u, 0x107000u, "ucode" },	/* PARSER_CAM, PARSER_RAM */
@@ -131,10 +139,14 @@ static const struct {
 	{ 0x15f680u, 0x15f6ccu, "porttab" },	/* MOD_MIN_LENGTH */
 	{ 0x15f700u, 0x15f74cu, "porttab" },	/* MCAST_LOOPBACK_SUPPRESS */
 	{ 0x16000eu, 0x160010u, "fib" },	/* NEXTHOP 7: CPU receive */
+	{ 0x180000u, 0x1a0000u, "dmask" },	/* L2F_TABLE_4K */
+	{ 0x1a0000u, 0x1a1000u, "dmask" },	/* L2F_TABLE_256 */
+	{ 0x1a1000u, 0x1a10c0u, "dmask" },	/* L2F_PROFILE_TABLE */
 	{ 0x327000u, 0x328000u, "fib" },	/* FFU_BST_ACTION slice 2, part 14-15 */
 	{ 0x32b800u, 0x32c000u, "fib" },	/* FFU_BST_KEY    slice 2, part 14-15 */
 	{ 0x337000u, 0x338000u, "fib" },	/* FFU_BST_ACTION slice 3, part 14-15 */
 	{ 0x33b800u, 0x33c000u, "fib" },	/* FFU_BST_KEY    slice 3, part 14-15 */
+	{ 0x3fc040u, 0x3fc080u, "tables" },	/* HASH_LAYER3_PROFILE */
 	{ 0x3fc400u, 0x3fc800u, "tables" },	/* HASH_LAYER3_PTABLE */
 };
 
@@ -186,6 +198,9 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 		return rv;
 	total += n;
 	if ((rv = fm_inert_init(d, &n)) != FM_OK)
+		return rv;
+	total += n;
+	if ((rv = fm_dmask_init(d, &n)) != FM_OK)
 		return rv;
 	total += n;
 	{
