@@ -201,9 +201,52 @@ the CPU, by design). Each was measured on the chip.
 - **A live CAM edit writes both words of each 64-bit field, low word
   first.** Writing the high word alone zeroes the low one; single-word
   writes to the low word do not stick. Write a whole rule, in order.
-- **FFU slice enables and scenario registers are shadowed**: a write
-  takes effect on the FFU_ATOMIC_APPLY strobe (0x3f0000 = 1) and reads
-  back unchanged until then. CAM and action entries are not shadowed.
+- **FFU slice enables, scenario registers and BST root keys are
+  shadowed**: a write takes effect on the FFU_ATOMIC_APPLY strobe
+  (0x3f0000) and reads back unchanged until then -- and the strobe is per
+  engine, **1 for the CAM slices, 2 for the BST**. With only 1, the BST
+  kept its old scenarios and root key, `fm_fib_program()` read the live
+  root key back as 0 and wrote its partition over ours, and no IPv4
+  route matched (install403). CAM and action entries are not shadowed.
+
+### MAC aging (`aging.c`)
+
+A learned entry (precedence 2) carries one bit of age, TAG bit 0, "seen".
+Learning writes it set. The MAC table's sweeper (5.11.9) walks the whole
+table, one pass every aging/2 seconds (timer 0; SWEEPER_CFG word 0 is
+clock cycles per entry, measured at about 94 MHz), with two rules: an
+unseen learned entry goes to precedence 0, i.e. is forgotten, and a seen
+one is marked unseen. L2AR's refresh rule writes an unseen entry back seen
+on the next frame from it (MA_WriteBack, which needs MA2_WriteBackEnabled,
+flag 52), so each entry costs at most one write-back per pass, and the
+write-back also moves a station that changed ports. An address is
+forgotten half to all of the aging time after its last frame. Static
+entries (precedence 3) never age. `nosaic mac aging <s>`, the contract's
+`mac.aging.set`; 0 stops the sweeper.
+
+The sweeper's rule key follows the MAC entry's layout (TAG bit 0 at key
+bit 96) except that **Prec's two bits are swapped**: a learned entry (Prec
+2) has key bit 72 set and 73 clear. Measured -- rules written in the MAC
+entry's order never matched anything.
+
+Learning itself was broken until this work: the L2AR flags CAM's POLARITY
+and VALUE registers (3 words each, sharing one staging register) were
+written interleaved, so POLARITY took VALUE's words and MA_WriteNew fired
+on a learning tag's *miss*. The suite did not see it -- with two ports a
+flood and a learned unicast leave by the same port -- so it now has a
+`learn` mode with an SVI in the VLAN, where a flood also reaches the CPU.
+
+The age is in TAG rather than DATA, though only DATA has a hardware
+decrement, because L2AR can see an entry's TAG and not its DATA: refreshing
+only an unseen entry needs the condition.
+
+### LAG filtering (`dmask.c`)
+
+LAG_PROFILE_TABLE, indexed by the DMASK command profile, gives every
+profile but the destination-only one the A &= M, B = M transformer for the
+LAG mask; LAG_FILTERING_CAM (rev B silicon, 0x7200, one 4-word entry per
+port, absent from the register header) is all ones, so no port is pruned.
+This board has no LAGs yet.
 
 ### The FFU under our L3AR
 

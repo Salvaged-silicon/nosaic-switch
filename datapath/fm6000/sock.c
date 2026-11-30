@@ -27,8 +27,10 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "aging.h"
 #include "pci.h"
 #include "regs.h"
+#include "replay.h"
 #include "serdes.h"
 #include "sock.h"
 #include "vlan.h"
@@ -200,9 +202,52 @@ static int handle_vlan(FILE *out, const char *req)
 	return 1;
 }
 
+/*
+ * MAC aging (switchapi 1.12): mac.aging.set {seconds}, mac.aging. The
+ * sweeper (aging.c) works with our own L2AR's learning tags, so under the
+ * capture's (/mnt/flash/pipeline-capture) it is unsupported.
+ */
+static int handle_mac(FILE *out, const char *req)
+{
+	char op[32], err[160];
+	int rv;
+
+	op[0] = err[0] = '\0';
+	if (req_str(req, "op", op, sizeof op) == NULL)
+		return 0;
+	if (strcmp(op, "mac.aging") == 0) {
+		fprintf(out, "{\"ok\":true,\"result\":{\"seconds\":%d}}\n", fm_aging_get());
+		return 1;
+	}
+	if (strcmp(op, "mac.aging.set") != 0)
+		return 0;
+	if (!fm_pipeline_nosaic || sock_dev == NULL) {
+		snprintf(err, sizeof err, "mac aging needs NOSaic's own L2AR (not /mnt/flash/pipeline-capture)");
+		rv = -2;
+	} else {
+		int s = (int)req_int(req, "seconds", FM_AGING_DEFAULT);
+
+		if (s != 0 && (s < FM_AGING_MIN || s > FM_AGING_MAX)) {
+			snprintf(err, sizeof err, "mac aging %d s: must be %d to %d, or 0 for never",
+				 s, FM_AGING_MIN, FM_AGING_MAX);
+			rv = -1;
+		} else {
+			pthread_mutex_lock(&fm_cfg_lock);
+			rv = fm_aging_set(sock_dev, s, NULL) == FM_OK ? 0 : -1;
+			pthread_mutex_unlock(&fm_cfg_lock);
+			if (rv != 0)
+				snprintf(err, sizeof err, "mac aging %d s: writing the sweeper failed", s);
+		}
+	}
+	reply(out, rv, err);
+	return 1;
+}
+
 static void answer(FILE *out, const char *req)
 {
 	if (handle_vlan(out, req))
+		return;
+	if (handle_mac(out, req))
 		return;
 
 	/*
@@ -240,7 +285,7 @@ static void answer(FILE *out, const char *req)
 			"\"LAGs\":false,\"MaxLAGs\":0,\"MaxLAGMembers\":0,\"LACP\":false,"
 			"\"STP\":false,\"MLAG\":false,"
 			"\"VirtualGateway\":false,\"VirtualGateway6\":false,"
-			"\"MACAging\":false,\"QinQ\":false,"
+			"\"MACAging\":%s,\"QinQ\":false,"
 			"\"L2Learning\":false,\"MaxFDB\":0,"
 			"\"L3\":false,\"MaxV4\":0,\"MaxV6\":0,\"IPv6\":false,"
 			"\"ECMP\":false,\"MaxECMP\":0,"
@@ -248,7 +293,7 @@ static void answer(FILE *out, const char *req)
 			"\"ACL6\":false,\"ACL6Entries\":0,"
 			"\"Counters\":false,\"SFP\":false,\"Breakout\":false,"
 			"\"VXLAN\":false}}\n",
-			NOSAIC_QUERY_DRIVER);
+			NOSAIC_QUERY_DRIVER, fm_pipeline_nosaic ? "true" : "false");
 		return;
 	}
 

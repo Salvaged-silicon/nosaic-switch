@@ -44,6 +44,9 @@ struct fm_ffu_image;
 int fm_ffu_own_build(struct fm_ffu_image *i) { (void)i; return 0; }
 int fm_ffu_own_load(struct fm6000 *d, const struct fm_ffu_image *i, unsigned *w) { (void)d; (void)i; *w = 0; return FM_OK; }
 
+int fm_aging_set(struct fm6000 *d, int s, unsigned *w) { (void)d; (void)s; *w = 0; return FM_OK; }
+int fm_aging_get(void) { return 300; }
+
 #include "replay.c"
 
 int main(void)

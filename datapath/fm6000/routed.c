@@ -341,7 +341,10 @@ int fm_port_learning(struct fm6000 *d, unsigned hwport, int on, unsigned *rules)
 		fm_l2ar_learn_cam(ports, w);
 		if ((rv = wr_n(d, fm_l2ar_learn_cam_addr(), w, 24)) != FM_OK)
 			return rv;
-		*rules = 1;
+		fm_l2ar_refresh_cam(ports, w);
+		if ((rv = wr_n(d, fm_l2ar_refresh_cam_addr(), w, 24)) != FM_OK)
+			return rv;
+		*rules = 2;
 		return FM_OK;
 	}
 	if (learn_n < 0 && (rv = find_learning_rules(d)) != FM_OK)

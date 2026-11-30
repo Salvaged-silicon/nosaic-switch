@@ -61,6 +61,7 @@
 
 #include "cmrest.h"
 #include "cmwm.h"
+#include "aging.h"
 #include "dmask.h"
 #include "ffu_own.h"
 #include "inert.h"
@@ -172,6 +173,8 @@ static const struct {
 	uint32_t lo, hi;
 	const char *by;
 } pipeline_owned[] = {
+	{ 0x00d000u, 0x00d004u, "aging" },	/* L2L_SWEEPER_TIMER_CFG */
+	{ 0x00d080u, 0x00d140u, "aging" },	/* L2L_SWEEPER_CAM, _RAM */
 	{ 0x010000u, 0x010a00u, "l3ar" },	/* L3AR_CAM */
 	{ 0x011000u, 0x01100du, "l3ar" },	/* L3AR_SLICE_CFG, KEY_CFG, ACTION_CFG */
 	{ 0x011200u, 0x011b40u, "l3ar" },	/* L3AR_RAM1..5 */
@@ -362,6 +365,10 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 			return rv;
 		total += n;
 		if ((rv = pipeline_ffu(d, &n)) != FM_OK)
+			return rv;
+		total += n;
+		/* MAC aging keys on our L2AR's learning tags (aging.c) */
+		if ((rv = fm_aging_set(d, fm_aging_get(), &n)) != FM_OK)
 			return rv;
 		total += n;
 	}

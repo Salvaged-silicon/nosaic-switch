@@ -17,6 +17,7 @@ struct fm6000;
  * switch port into it through its SMASK. */
 #define FM_L2AR_LEARN_SET	2u
 #define FM_L2AR_LEARN_RULE	0u
+#define FM_L2AR_REFRESH_RULE	1u
 
 struct fm_l2ar_image {
 	uint32_t addr[32768];
@@ -35,5 +36,7 @@ int fm_l2ar_load(struct fm6000 *d, const struct fm_l2ar_image *img, unsigned *wr
  * Rewriting it changes which ports learn and nothing else. */
 void fm_l2ar_learn_cam(const uint32_t learn_ports[3], uint32_t w[24]);
 uint32_t fm_l2ar_learn_cam_addr(void);
+void fm_l2ar_refresh_cam(const uint32_t learn_ports[3], uint32_t w[24]);
+uint32_t fm_l2ar_refresh_cam_addr(void);
 
 #endif /* NOSAIC_FM6000_L2AR_H */

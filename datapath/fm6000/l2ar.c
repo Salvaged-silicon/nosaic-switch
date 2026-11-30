@@ -92,8 +92,16 @@ int fm_pipeline_nosaic;
 #define K_DMAC_ID3		264	/* [268:264] */
 #define K_MA2_HPV		352	/* [355:352] */
 
+#define K_MA2_TAG		178	/* [189:178] */
+#define F_WRITE_BACK_OK		52	/* MA2_WriteBackEnabled */
 #define F_WRITE_NEW_OK		53	/* MA2_WriteNewEnabled */
+#define F_MA_WRITE_BACK		41	/* TAIL_FLAGS MA_WriteBack */
 #define F_MA_WRITE_NEW		42	/* TAIL_FLAGS MA_WriteNew */
+/* A learned entry's TAG bit 0: seen since the sweeper last passed it
+ * (aging.c). Learning writes it set; a source hit on an entry the sweeper
+ * has cleared writes it back set; the sweeper forgets an entry it finds
+ * clear and clears the rest. */
+#define MA_TAG_SEEN		1u
 
 /* the mapper's DMAC_CAM3 classes (mapper.c) */
 enum { D_ROUTER_ALT = 1, D_STP = 2, D_SLOW = 3, D_LLDP_8021X = 4, D_RESERVED = 5, D_GARP = 6,
@@ -105,6 +113,9 @@ enum { DMT_DROP = 0, DMT_CPU = 1 };
 /* the learning FLAGS_TAG: bit 0 of set 2's tag, bit 16 of the 64-bit tag key */
 #define TAG_LEARN		0x01u
 #define TAG_LEARN_BIT		(8u * FM_L2AR_LEARN_SET + 0u)
+/* the refresh FLAGS_TAG: bit 1 of the same set's tag */
+#define TAG_REFRESH		0x02u
+#define TAG_REFRESH_BIT		(8u * FM_L2AR_LEARN_SET + 1u)
 
 struct cond {
 	uint64_t v[6], m[6];
@@ -192,6 +203,26 @@ static void learn_cond(struct cond *c, const uint32_t ports[3])
 			want(c, K_SMASK + p, 1, 0);
 }
 
+/* the refresh rule's: a learning port's switched frame whose source is a
+ * learned entry (hit at precedence 2, none at 3) the sweeper has marked
+ * unseen, and the entry may be written back -- write it back seen. At most
+ * one write-back per entry per sweep, not one per frame. The same write
+ * also takes the frame's source GLORT, so a station that moved is moved
+ * by its next frame after a sweep. */
+static void refresh_cond(struct cond *c, const uint32_t ports[3])
+{
+	unsigned p;
+
+	memset(c, 0, sizeof *c);
+	class_is(c, FM_DISP_SWITCH);
+	want(c, K_FLAGS + F_WRITE_BACK_OK, 1, 1);
+	want(c, K_MA2_HPV + 2, 2, 1);		/* hit at precedence 2, not 3 */
+	want(c, K_MA2_TAG, 1, 0);		/* MA_TAG_SEEN clear */
+	for (p = 0; p < 76; p++)
+		if (!(ports[p / 32] >> (p % 32) & 1))
+			want(c, K_SMASK + p, 1, 0);
+}
+
 void fm_l2ar_learn_cam(const uint32_t learn_ports[3], uint32_t w[24])
 {
 	struct cond c;
@@ -203,6 +234,19 @@ void fm_l2ar_learn_cam(const uint32_t learn_ports[3], uint32_t w[24])
 uint32_t fm_l2ar_learn_cam_addr(void)
 {
 	return CAM(FM_L2AR_LEARN_SET, FM_L2AR_LEARN_RULE, 0);
+}
+
+void fm_l2ar_refresh_cam(const uint32_t learn_ports[3], uint32_t w[24])
+{
+	struct cond c;
+
+	refresh_cond(&c, learn_ports);
+	cam_words(&c, w);
+}
+
+uint32_t fm_l2ar_refresh_cam_addr(void)
+{
+	return CAM(FM_L2AR_LEARN_SET, FM_L2AR_REFRESH_RULE, 0);
 }
 
 static void rule(struct fm_l2ar_image *img, unsigned s, unsigned r, const struct cond *c, const struct act *a)
@@ -251,9 +295,9 @@ static void profiles(struct fm_l2ar_image *img)
 		emit(img, P_DMASK_IDX(p), 0);
 		/* MA_WRITEBACK: Prec 2 (learned), GLORT = CSGLORT (Src 1, Mask all
 		 * ones) -- the frame's source GLORT as L3AR resolved it (a front
-		 * port's comes from the FFU; ISL_SGLORT is 0 there) -- TAG and
-		 * DATA 0 */
-		emit(img, P_MA_WRITEBACK(p), p == 0 ? (2u | 0u) : 0);
+		 * port's comes from the FFU; ISL_SGLORT is 0 there) -- TAG
+		 * MA_TAG_SEEN (Value, Mask 0), DATA 0 */
+		emit(img, P_MA_WRITEBACK(p), p == 0 ? (2u | MA_TAG_SEEN << 18) : 0);
 		emit(img, P_MA_WRITEBACK(p) + 1, p == 0 ? (0xffffu << (38 - 32)) : 0);
 		emit(img, P_MA_WRITEBACK(p) + 2, p == 0 ? 1u << (74 - 64) : 0);
 	}
@@ -301,12 +345,14 @@ static void flags_cam(struct fm_l2ar_image *img)
 	 * output flag the scheduler and the tail act on -- FORWARD_FLAGS 33..24
 	 * and TAIL_FLAGS 43..36 (not PAUSE, 35/34): this stage is the last
 	 * before them, so it does not rely on L3AR having cleared them. CAM 1
-	 * then sets 42, MA_WriteNew, when the learning tag is present. Every
+	 * then sets 42, MA_WriteNew, when the learning tag is present, and 41,
+	 * MA_WriteBack, when the refresh tag is. Every
 	 * other entry matches nothing (polarity 0: unchanged). */
 	uint32_t val1[3] = { 0, 0, 0 };
 	unsigned c, f;
 
 	val1[F_MA_WRITE_NEW / 32] |= 1u << (F_MA_WRITE_NEW % 32);
+	val1[F_MA_WRITE_BACK / 32] |= 1u << (F_MA_WRITE_BACK % 32);
 	for (c = 0; c < 2; c++) {
 		for (f = 0; f < 76; f++) {
 			uint64_t key = 0, inv = 0;
@@ -316,16 +362,24 @@ static void flags_cam(struct fm_l2ar_image *img)
 			} else if (c == 1 && f == F_MA_WRITE_NEW) {
 				key = ~0ull;
 				inv = ~0ull & ~(1ull << TAG_LEARN_BIT);	/* tag bit must be 1 */
+			} else if (c == 1 && f == F_MA_WRITE_BACK) {
+				key = ~0ull;
+				inv = ~0ull & ~(1ull << TAG_REFRESH_BIT);
 			}
 			emit(img, FLAGS_CAM(c, f), (uint32_t)inv);
 			emit(img, FLAGS_CAM(c, f) + 1, (uint32_t)(inv >> 32));
 			emit(img, FLAGS_CAM(c, f) + 2, (uint32_t)key);
 			emit(img, FLAGS_CAM(c, f) + 3, (uint32_t)(key >> 32));
 		}
-		for (f = 0; f < 3; f++) {
+		/* Each is one 3-word register, committed on its last word
+		 * through a staging register they share: all of one, then all
+		 * of the other. Interleaved, POLARITY took VALUE's words --
+		 * MA_WriteNew then fired on a learning tag's miss, and nothing
+		 * was ever learned (measured, install405). */
+		for (f = 0; f < 3; f++)
 			emit(img, FLAGS_POLARITY(c) + f, 0);
+		for (f = 0; f < 3; f++)
 			emit(img, FLAGS_VALUE(c) + f, c == 1 ? val1[f] : 0);
-		}
 	}
 }
 
@@ -382,6 +436,14 @@ int fm_l2ar_build(struct fm_l2ar_image *img, const uint32_t learn_ports[3])
 	memset(&a, 0, sizeof a);
 	a.dmt = -1;
 	a.tag = TAG_LEARN;
+	a.writeback = 1;
+	rule(img, FM_L2AR_LEARN_SET, used[FM_L2AR_LEARN_SET]++, &c, &a);
+	/* set 2: refreshing a learned entry's age (exclusive with learning:
+	 * a hit, not a miss) */
+	refresh_cond(&c, learn_ports);
+	memset(&a, 0, sizeof a);
+	a.dmt = -1;
+	a.tag = TAG_REFRESH;
 	a.writeback = 1;
 	rule(img, FM_L2AR_LEARN_SET, used[FM_L2AR_LEARN_SET]++, &c, &a);
 

@@ -18,11 +18,12 @@ LEARN_PORT, OTHER_PORT = 20, 40
 K = {n: lo for n, (lo, hi) in L.KEYF.items()}
 
 
-def key(cls, port=OTHER_PORT, dmac=0, hpv=0, write_new_ok=0, extra_flags=()):
-    flags = cls << 44 | write_new_ok << 53
+def key(cls, port=OTHER_PORT, dmac=0, hpv=0, write_new_ok=0, extra_flags=(), write_back_ok=0, ma2_tag=0):
+    flags = cls << 44 | write_new_ok << 53 | write_back_ok << 52
     for f in extra_flags:
         flags |= 1 << f
-    k = (1 << port) << K['SMASK'] | flags << K['ACTION_FLAGS'] | dmac << K['L2_DMAC_ID3'] | hpv << K['MA2_HPV']
+    k = (1 << port) << K['SMASK'] | flags << K['ACTION_FLAGS'] | dmac << K['L2_DMAC_ID3'] | hpv << K['MA2_HPV'] \
+        | ma2_tag << K['MA2_TAG']
     return k
 
 
@@ -63,6 +64,16 @@ CASES = [
     ('no learning: routed', key(ROUTE, LEARN_PORT, write_new_ok=1), None, False),
     ('learns and floods: broadcast', key(SWITCH, LEARN_PORT, write_new_ok=1, extra_flags=(12,)), None, True),
 ]
+# (name, key, destination, refreshes): a learned source the sweeper marked
+# unseen (MA2_TAG bit 0 clear) is written back seen -- once per sweep
+REFRESH = [
+    ('refresh: learned, unseen', key(SWITCH, LEARN_PORT, hpv=0b0100, write_back_ok=1), None, True),
+    ('no refresh: already seen', key(SWITCH, LEARN_PORT, hpv=0b0100, write_back_ok=1, ma2_tag=1), None, False),
+    ('no refresh: static (prec 3)', key(SWITCH, LEARN_PORT, hpv=0b1000, write_back_ok=1), None, False),
+    ('no refresh: write-back not allowed', key(SWITCH, LEARN_PORT, hpv=0b0100), None, False),
+    ('no refresh: port not admitted', key(SWITCH, OTHER_PORT, hpv=0b0100, write_back_ok=1), None, False),
+    ('no refresh: routed', key(ROUTE, LEARN_PORT, hpv=0b0100, write_back_ok=1), None, False),
+]
 
 
 def main():
@@ -71,28 +82,33 @@ def main():
         a, v = l.split(); img[int(a, 16)] = int(v, 16)
     p = L.Prog(img)
     bad = 0
-    for name, k, want_dmt, learns in CASES:
+    for name, k, want_dmt, learns in CASES + [(n, k, d, False) for n, k, d, _ in REFRESH]:
+        refreshes = next((r for n, _, _, r in REFRESH if n == name), False)
         o = L.run(p, k, (1 << 76) - 1); errs = []
         if dmt(o) != want_dmt: errs.append(f'destination {dmt(o)} want {want_dmt}')
         f = o['flags']
         if bool(f >> 42 & 1) != learns: errs.append(f'MA_WriteNew {f >> 42 & 1} want {int(learns)}')
-        if learns and 'MAWB' not in o: errs.append('no write-back profile')
-        if f >> 41 & 1: errs.append('MA_WriteBack set')
-        if f >> 24 & 0x3ff or f >> 36 & 0x3f or f >> 43 & 1:   # 42 is MA_WriteNew, checked above
+        if (learns or refreshes) and 'MAWB' not in o: errs.append('no write-back profile')
+        if bool(f >> 41 & 1) != refreshes: errs.append(f'MA_WriteBack {f >> 41 & 1} want {int(refreshes)}')
+        if f >> 24 & 0x3ff or f >> 36 & 0x1f or f >> 43 & 1:   # 41, 42: MA_WriteBack, MA_WriteNew, checked above
             errs.append(f'FORWARD/TAIL flags left: {f >> 24 & 0xfffff:#x}')
         w = dict(o.get('W16CDEF', ()))
         if (w.get('Select_MOD_DATA_W16D'), w.get('Select_MOD_DATA_W16E'), w.get('Select_MOD_DATA_W16F')) != (1, 1, 1):
             errs.append(f'MOD_DATA W16D/E/F not from ACTION_DATA: {w}')
         print(('ok  ' if not errs else 'FAIL') + f' {name}' + ('' if not errs else ': ' + '; '.join(errs)))
         bad += bool(errs)
-    print(f'l2ar: {len(CASES) - bad}/{len(CASES)} cases as designed')
+    print(f'l2ar: {len(CASES) + len(REFRESH) - bad}/{len(CASES) + len(REFRESH)} cases as designed')
     rnd = random.Random(11); inv = 0
     for _ in range(20000):
         k = rnd.getrandbits(384) & ~((1 << 76) - 1) | (1 << rnd.randrange(76)) << K['SMASK']
         o = L.run(p, k, rnd.getrandbits(76)); f = o['flags']
         fin = k >> K['ACTION_FLAGS'] & ((1 << 76) - 1); port = (k >> K['SMASK'] & ((1 << 76) - 1)).bit_length() - 1
-        learnable = (fin >> 44 & 15) == SWITCH and fin >> 53 & 1 and not (k >> K['MA2_HPV'] >> 1) & 7 and port == LEARN_PORT
-        if f >> 24 & 0x3ff or f >> 36 & 0x3f or f >> 41 & 1 or f >> 43 & 1 or bool(f >> 42 & 1) != bool(learnable):
+        hpv = k >> K['MA2_HPV'] & 15
+        learnable = (fin >> 44 & 15) == SWITCH and fin >> 53 & 1 and not hpv >> 1 & 7 and port == LEARN_PORT
+        refreshable = ((fin >> 44 & 15) == SWITCH and fin >> 52 & 1 and hpv >> 2 & 3 == 1
+                       and not k >> K['MA2_TAG'] & 1 and port == LEARN_PORT)
+        if f >> 24 & 0x3ff or f >> 36 & 0x1f or f >> 43 & 1 or bool(f >> 42 & 1) != bool(learnable) \
+                or bool(f >> 41 & 1) != bool(refreshable):
             inv += 1
             if inv <= 3: print(f'  invariant broken: in {fin:#x} out {f:#x} port {port}')
     print(f'l2ar: invariants over 20000 random keys: {"ok" if not inv else f"{inv} broken"}')

@@ -57,8 +57,10 @@ Read this first; the two statuses below are kept for the record.
 
 ### Not done
 
-- **The remaining captured blocks**: ESCHED, policers, the MAC-table
-  sweeper (so no MAC aging yet, `l2.fdb`), and the cold boot.
+- **The remaining captured blocks** (about 3,000 of the capture's 92,711
+  addresses): ESCHED's DRR and port configuration (~800), policer QoS
+  maps, ALU tables, and the cold boot. MAC aging is ours (`aging.c`); an
+  FDB listing (`l2.fdb`) is not offered yet.
 - **Ports 5-52**: the SerDes table (`serdes.c`) knows eight ports.
 - **et4 receives with code errors** that follow the 7150S port, not the
   optics (EPL 16 lane 1).
