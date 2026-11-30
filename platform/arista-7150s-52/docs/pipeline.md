@@ -252,6 +252,52 @@ The age is in TAG rather than DATA, though only DATA has a hardware
 decrement, because L2AR can see an entry's TAG and not its DATA: refreshing
 only an unseen entry needs the condition.
 
+### Routed MTU (`l3ar.c`, `l2ar.c`, `mtu.c`)
+
+The chip has no egress MTU check of its own for routed frames that NOSaic
+could find, so the pipeline builds one from L3AR's ALUs:
+
+- **The class.** A forwarding next hop's TAG[1:0] is its egress port's MTU
+  class (TAG[2] is still "receive"). `mtu.c` gives out four classes as
+  `fib_sync` asks for them; a class no next hop asked for in the last full
+  pass is free again. A fifth MTU in use at once shares the class with the
+  largest MTU not above it, and if every class is above it the smallest
+  class is lowered to it -- a frame may be punted early, never sent longer
+  than its port's MTU. A port's MTU is what its MAC accepts (`port.mtu`,
+  RxMaxFrameLength less 20); SVI next hops are not checked.
+- **The compare.** L3AR's forward rule is one rule per class and family.
+  Each sets ALU46 command profile 1 and an operand profile: ALU 4's X is
+  L3_LENGTH (select 1), Y the class's MTU as a constant (select 15).
+  L3_LENGTH is the IPv4 total length but the IPv6 *payload* length, so the
+  IPv6 profile holds MTU − 40. The command is SUB with SwapXY: MTU − length,
+  whose overflow, ALU4_Overflow (flag 60), means "too long". Every other ALU
+  command is a NOP.
+- **The punt.** An L2AR set 1 rule takes class ROUTE with flag 60 to
+  DMT_CPU, with VID profile 1 (L2_VID1 = IVID1) so the frame reaches the tap
+  it came in on, and tag bit 0, on which the flags CAM clears routing's MOD
+  edits (flags 14, 16, 17). The kernel gets the frame as it arrived and
+  sends the ICMP, or fragments it.
+- **Not usable:** the narrow next hop's W4A aliases MAC bits 40-43, so the
+  class cannot ride there.
+
+On hardware (install411/412, et1 at 1400):
+
+- IPv4: 1300 bytes routed in hardware; 1500 with DF answered by ICMP 3/4
+  (MTU 1400) out of et2, 20 of 20 in a burst at ~3/s; 1500 without DF
+  fragmented by the kernel (1414 + 142) out of et1.
+- IPv6: 1300 bytes routed in hardware; 1500 answered by ICMPv6 packet too
+  big, 5 of 5 (`Icmp6OutPktTooBigs`). The kernel needs a route back to the
+  source: the suite's v6 transit source (2001:470:882d:1032::/64) has
+  none on this bench, and the punted frame is then counted
+  (`Ip6InTooBigErrors`) but not answered.
+- et1's MTU changed live through 1500, 1400, 1450, 1480, 1420, 1440, 1500:
+  a 1450-byte DF frame after each was forwarded or answered as its MTU
+  said, and freed classes were reused.
+- **Open:** in the first MTU runs after a boot (straight after the pipeline
+  suite), once the IPv4 1500 DF frames got no ICMP and only one of two
+  non-DF frames was fragmented, and once 1500-byte IPv6 frames left et1 at
+  MTU 1400. Neither recurred in 32 later sends; not explained.
+
 ### LAG filtering (`dmask.c`)
 
 LAG_PROFILE_TABLE, indexed by the DMASK command profile, gives every

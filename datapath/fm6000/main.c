@@ -1200,6 +1200,7 @@ static void fib_sync(struct fm6000 *d, const struct fwd_state *fwd)
 	}
 
 	nne = neigh_dump(fwd, ne, 2 * FIB_MAX_NH);
+	fm_mtu_begin();
 	for (k = 0; k < nne; k++) {
 		int idx;
 

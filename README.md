@@ -84,7 +84,7 @@ Tridents 2 and 2+, and never to the AS5610's Trident+, which predates it.
 | MLAG | ✅ | ✅ | ✅ | not supported | not supported |
 | Virtual gateway, IPv4 | ✅ | ✅ | ✅ | not supported | not supported |
 | Virtual gateway, IPv6 | ✅ | ✅ | 🔧 | not supported | not supported |
-| MAC aging, settable | ✅ | ✅ | ✅ | ✅ bridge | not supported |
+| MAC aging, settable | ✅ | ✅ | ✅ | ✅ bridge | ✅ |
 | Access lists, IPv4 and IPv6 | ✅ | ✅ | ✅ | host nftables | not supported |
 | IS-IS (FRR isisd) | ✅ | ✅ | ✅ | 🔧 | 🔧 |
 | Management VRF | ✅ | ✅ | ✅ | not used | 🔧 |
@@ -99,8 +99,13 @@ for every port at once, so it cannot tunnel on some ports and trunk on others.
 The Edgecore AS4610 (Helix4) has a datapath that compiles but has not run. The
 Arista 7150S (Intel FM6000) is being brought up on its own branch, with no
 vendor SDK: two front-panel ports so far, routing IPv4 and IPv6 in silicon
-from the kernel's FIB, and VLANs and SVIs through the contract. Its bring-up
-still replays a captured vendor sequence, which is why it is not on main.
+from the kernel's FIB, VLANs and SVIs through the contract, MAC learning
+and aging, and the routed MTU check (a routed packet longer than the egress
+port's MTU goes to the kernel, which answers it with ICMP "fragmentation
+needed" / "packet too big" or fragments it). NOSaic configures the whole
+forwarding pipeline itself, but the cold boot (BIST, PLLs, SBus, the
+scheduler ring) and a few single registers still come from a captured vendor
+sequence, which is why it is not on main.
 
 **What the silicon can do**, for what NOSaic has not built yet. This comes
 from Broadcom's own feature tables in OpenBCM 6.5.24 (`src/soc/common/feature.c`),

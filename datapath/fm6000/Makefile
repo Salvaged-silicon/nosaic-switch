@@ -128,7 +128,7 @@ strip: nosd-fm6000 fm6000-probe fm6000-memfill fm6000-pcie-init fm6000-esched-in
 # Tests run on the build host, not the switch. Everything here that can be
 # checked without a chip should be, because the alternative is checking it on
 # a switch that goes off the bus when it disagrees with you.
-TESTS = esched-test parser-test lbs-test epl-test mrl-test vlan-test fib-test replay-test ucode-test mod-test mapper-test ffu-own-test aging-test fdb-test esched-own-test
+TESTS = esched-test parser-test lbs-test epl-test mrl-test vlan-test fib-test replay-test ucode-test mod-test mapper-test ffu-own-test aging-test fdb-test esched-own-test mtu-test
 
 esched-test: esched_test.c esched.c esched.h portmap.h pci.h regs.h
 	$(CC) $(CFLAGS) -DFM6000_SKIP_PCIE_INLINE -o $@ esched_test.c esched.c
@@ -160,6 +160,8 @@ esched-own-test: esched_own_test.c esched_own.c esched_own.h pci.h
 fdb-test: fdb_test.c fdb.c fdb.h pci.h portmap.h
 	$(CC) $(CFLAGS) -o $@ fdb_test.c fdb.c
 
+mtu-test: mtu_test.c mtu.c mtu.h l3ar.h pci.h
+	$(CC) $(CFLAGS) -o $@ mtu_test.c mtu.c -lpthread
 aging-test: aging_test.c aging.c aging.h pci.h
 	$(CC) $(CFLAGS) -o $@ aging_test.c aging.c
 

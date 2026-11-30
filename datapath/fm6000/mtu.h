@@ -8,6 +8,8 @@ struct fm6000;
 unsigned fm_port_mtu_read(struct fm6000 *d, int front_port);
 /* The MTU class for an egress MTU (mtu.c), programming it if new. */
 unsigned fm_mtu_class(struct fm6000 *d, unsigned mtu);
+/* A FIB pass begins: classes it doesn't ask for become free after it. */
+void fm_mtu_begin(void);
 unsigned fm_mtu_class_mtu(unsigned cls);
 
 #endif
