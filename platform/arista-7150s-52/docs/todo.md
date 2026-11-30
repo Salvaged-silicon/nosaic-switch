@@ -84,6 +84,7 @@ playback then skips those registers and our code writes them afterwards.
 | install386 | + tables: hash key/L3 profiles, FC_MRL_MGMT_CYCLES; inert: statistics action resolution (nothing reads the counters) | 179,093 | hash/MRL every word equal; statistics deliberately inert |
 | install387 | + dmask: **GLORT map and L2 filtering** (GLORT_CAM/RAM, L2F profiles and tables) from the port map | 237,316 | GLORT map, profiles, destination and flood masks equal; spanning-tree and source-port masks hold every front port (the capture's held et1/et2 only); et3 receives and floods into a VLAN |
 | install388 | SVI transmit to flood GLORT 0xfffe (was GLORT 1, et1 alone) | 237,316 | et3 in VLAN 200 with an SVI: 7150S <-> 7050SX2 ping both ways |
+| install389 | + mapper: **classification tables** (DMAC/SMAC/EtherType/protocol/address/L4/QoS classes, VID profiles); the router MAC from the board (/run/nosaic/base_mac + 1), no longer from the capture | 237,930 | every word equal but VLAN 1006 (runtime) and an ID-0 placeholder entry; image no longer carries this chassis's MAC |
 
 Each with pings, OSPF/OSPFv3 Full and IPv4/IPv6 transit through the ASIC.
 install382, measured: 0% loss over 50 pings on et1 and et2, OSPF and OSPFv3
@@ -102,7 +103,7 @@ step is NOSaic choosing those conventions and generating mapper, L3AR, L2AR,
 flags CAM, GLORT map and MAC-table handling together, checked in the
 simulators under `tools/` ([hardware.md](hardware.md#l2-action-resolution-how-a-rule-reaches-its-actions)).
 
-About 17,500 captured addresses remain: L2AR
+About 20,000 captured addresses remain: L2AR
 (~15k) and L3AR (~4k) policy, MOD's rewrite programs (~4k), the address
 classes and GLORT map those policies key on, ESCHED, and the cold boot.
 

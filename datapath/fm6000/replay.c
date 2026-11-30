@@ -57,6 +57,7 @@
  *                                            hardware.md)
  */
 #include <stddef.h>
+#include <stdio.h>
 
 #include "cmrest.h"
 #include "cmwm.h"
@@ -64,6 +65,7 @@
 #include "inert.h"
 #include "mod.h"
 #include "lbs.h"
+#include "mapper.h"
 #include "parser.h"
 #include "porttab.h"
 #include "pci.h"
@@ -117,10 +119,15 @@ static const struct {
 	{ 0x116400u, 0x116530u, "cmrest" },	/* CM_PAUSE_CFG */
 	{ 0x117000u, 0x1174bcu, "tables" },	/* ERL_CFG */
 	{ 0x117800u, 0x11784cu, "porttab" },	/* ERL_CFG_IFG */
+	{ 0x120000u, 0x120004u, "mapper" },	/* MAPPER_VID_PROFILE_TABLE */
+	{ 0x121000u, 0x123000u, "mapper" },	/* MAPPER_VID1/VID2_TABLE */
 	{ 0x123000u, 0x123098u, "porttab" },	/* MAPPER_SRC_PORT_TABLE */
+	{ 0x123100u, 0x123e00u, "mapper" },	/* MAPPER_DMAC .. L4_DST_COMPARE */
 	{ 0x123f00u, 0x123f98u, "porttab" },	/* MAPPER_QOS_PER_PORT_VPRI1 */
 	{ 0x124000u, 0x124098u, "porttab" },	/* MAPPER_QOS_PER_PORT_VPRI2 */
 	{ 0x124100u, 0x124198u, "porttab" },	/* MAPPER_QOS_PER_PORT_W4 */
+	{ 0x124200u, 0x124240u, "mapper" },	/* MAPPER_QOS_*_TO_ISL */
+	{ 0x124280u, 0x124340u, "mapper" },	/* MAPPER_QOS_CAM1/2, RAM1/2 */
 	{ 0x143800u, 0x144000u, "inert" },	/* L2AR_CAM, precedence set 7 */
 	{ 0x144e00u, 0x145000u, "inert" },	/* L2AR_CAM_DMASK, set 7 */
 	{ 0x145780u, 0x145800u, "inert" },	/* L2AR_RAM, set 7 */
@@ -166,6 +173,7 @@ int fm_replay_owned(uint32_t word)
 
 int fm_replay_generate(struct fm6000 *d, unsigned *written)
 {
+	uint8_t mac[6];
 	struct fm_cmwm_report wm;
 	unsigned n = 0, total = 0;
 	int rv;
@@ -203,6 +211,16 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 	if ((rv = fm_dmask_init(d, &n)) != FM_OK)
 		return rv;
 	total += n;
+	/* The router MAC, the board's: the mapper's DMAC and SMAC classes and
+	 * MOD's source address. Without one, a stand-in the same on every
+	 * switch -- loudly. */
+	if (fm_board_router_mac(NULL, mac) != 0)
+		fprintf(stderr, "nosd-fm6000: no board MAC in /run/nosaic/base_mac; the router MAC is "
+			"%02x:%02x:%02x:%02x:%02x:%02x, the same on every switch\n",
+			mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	if ((rv = fm_mapper_init(d, mac, &n)) != FM_OK)
+		return rv;
+	total += n;
 	{
 		static struct fm_ucode u;	/* 112 KiB: not on the stack */
 
@@ -214,12 +232,9 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 	}
 	{
 		static struct fm_mod m;
-		uint8_t mac[6];
 
-		/* Routed and PAUSE frames leave with the router MAC: the one
-		 * the mapper's DMAC CAM accepts, programmed before this runs. */
-		if ((rv = fm_router_mac(d, mac)) != FM_OK)
-			return rv;
+		/* Routed and PAUSE frames leave with the router MAC, the one the
+		 * mapper accepts. */
 		if (fm_mod_build(&m, mac) != 0)
 			return FM_ERR;
 		if ((rv = fm_mod_load(d, &m, &n)) != FM_OK)

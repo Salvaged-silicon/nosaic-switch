@@ -20,6 +20,8 @@ int fm_vidtab_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_O
 int fm_tables_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 int fm_fib_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 int fm_porttab_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
+int fm_board_router_mac(const char *p, uint8_t m[6]) { (void)p; (void)m; return 0; }
+int fm_mapper_init(struct fm6000 *d, const uint8_t m[6], unsigned *w) { (void)d; (void)m; *w = 0; return FM_OK; }
 int fm_dmask_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 int fm_inert_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 struct fm_mod;
