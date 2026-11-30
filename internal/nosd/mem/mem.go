@@ -60,6 +60,7 @@ func DefaultCaps() switchapi.Capabilities {
 		ACL6:            true,
 		ACL6Entries:     512,
 		Counters:        true,
+		CPUCounters:     true,
 	}
 }
 
@@ -230,6 +231,18 @@ func (s *Switch) PortCounters(name string) (switchapi.Counters, error) {
 		return switchapi.Counters{}, err
 	}
 	return switchapi.Counters{}, nil
+}
+
+func (s *Switch) PortCPUCounters(name string) (switchapi.CPUCounters, error) {
+	if !s.cfg.Caps.CPUCounters {
+		return switchapi.CPUCounters{}, switchapi.Unsupported("cpu counters")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.lookup(name); err != nil {
+		return switchapi.CPUCounters{}, err
+	}
+	return switchapi.CPUCounters{}, nil
 }
 
 func (s *Switch) AddVLAN(vid int) error {

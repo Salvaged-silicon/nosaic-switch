@@ -273,6 +273,13 @@ func (s *Switch) PortCounters(name string) (switchapi.Counters, error) {
 	}, nil
 }
 
+// PortCPUCounters is unsupported here: virt has no separate front-panel-vs-
+// control-plane path to report honestly, only one veth per port. Claiming it
+// would be the capability model's one rule broken the other way round.
+func (s *Switch) PortCPUCounters(name string) (switchapi.CPUCounters, error) {
+	return switchapi.CPUCounters{}, switchapi.ErrUnsupported
+}
+
 func (s *Switch) FDB() ([]switchapi.FDBEntry, error) {
 	return nil, switchapi.Unsupported("l2 learning")
 }

@@ -278,6 +278,11 @@ func (c *Client) PortCounters(name string) (switchapi.Counters, error) {
 	return ctr, c.call(proto.OpPortCounters, proto.PortArgs{Name: name}, &ctr)
 }
 
+func (c *Client) PortCPUCounters(name string) (switchapi.CPUCounters, error) {
+	var ctr switchapi.CPUCounters
+	return ctr, c.call(proto.OpPortCPUCounters, proto.PortArgs{Name: name}, &ctr)
+}
+
 func (c *Client) AddVLAN(vid int) error {
 	return c.call(proto.OpAddVLAN, proto.VLANArgs{VID: vid}, nil)
 }

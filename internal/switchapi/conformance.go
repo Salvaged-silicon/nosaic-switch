@@ -84,6 +84,9 @@ func Check(sw Switch) []error {
 	_, err = sw.PortCounters(p0)
 	probs = append(probs, wantSupport(caps.Counters, err, "PortCounters", "Capabilities.Counters")...)
 
+	_, err = sw.PortCPUCounters(p0)
+	probs = append(probs, wantSupport(caps.CPUCounters, err, "PortCPUCounters", "Capabilities.CPUCounters")...)
+
 	_, err = sw.FDB()
 	probs = append(probs, wantSupport(caps.L2Learning, err, "FDB", "Capabilities.L2Learning")...)
 

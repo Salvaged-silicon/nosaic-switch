@@ -44,6 +44,14 @@ func TestConformanceWithoutIPv6ACLs(t *testing.T) {
 	switchapi.Conform(t, New(Config{Ports: 4, Caps: caps}))
 }
 
+// A datapath with no separate control-plane path to report, like virt's own
+// veths, must pass by refusing rather than by fabricating a count.
+func TestConformanceWithoutCPUCounters(t *testing.T) {
+	caps := DefaultCaps()
+	caps.CPUCounters = false
+	switchapi.Conform(t, New(Config{Ports: 4, Caps: caps}))
+}
+
 // The suite must catch a datapath that installs a rule on a port it does not
 // have, because that rule would then match nothing and say so nowhere.
 func TestSuiteCatchesACLOnUnknownPort(t *testing.T) {
