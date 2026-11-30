@@ -149,6 +149,9 @@ ucode-test: ucode_test.c ucode.c ucode.h portmap.h pci.h
 mod-test: mod_test.c mod.c mod.h pci.h
 	$(CC) $(CFLAGS) -o $@ mod_test.c mod.c
 
+l2ar-dump: l2ar_dump.c l2ar.c l2ar.h l3ar.h pci.h
+	$(CC) $(CFLAGS) -o $@ l2ar_dump.c l2ar.c
+
 l3ar-dump: l3ar_dump.c l3ar.c l3ar.h pci.h
 	$(CC) $(CFLAGS) -o $@ l3ar_dump.c l3ar.c
 
