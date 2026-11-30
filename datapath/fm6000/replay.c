@@ -63,6 +63,7 @@
 #include "cmwm.h"
 #include "aging.h"
 #include "dmask.h"
+#include "esched_own.h"
 #include "ffu_own.h"
 #include "inert.h"
 #include "mod.h"
@@ -173,6 +174,10 @@ static const struct {
 	uint32_t lo, hi;
 	const char *by;
 } pipeline_owned[] = {
+	{ 0x002000u, 0x00204cu, "esched" },	/* ESCHED_CFG_1 */
+	{ 0x002080u, 0x0020ccu, "esched" },	/* ESCHED_CFG_2 */
+	{ 0x003000u, 0x0034c0u, "esched" },	/* ESCHED_DRR_Q */
+	{ 0x003800u, 0x00384cu, "esched" },	/* ESCHED_DRR_CFG */
 	{ 0x00d000u, 0x00d004u, "aging" },	/* L2L_SWEEPER_TIMER_CFG */
 	{ 0x00d080u, 0x00d140u, "aging" },	/* L2L_SWEEPER_CAM, _RAM */
 	{ 0x010000u, 0x010a00u, "l3ar" },	/* L3AR_CAM */
@@ -367,6 +372,17 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 		if ((rv = pipeline_ffu(d, &n)) != FM_OK)
 			return rv;
 		total += n;
+		/* the egress scheduler (esched_own.c): after the replay, where
+		 * the ring circulates and BAR0 reaches the block */
+		{
+			static struct fm_esched_image e;
+
+			if (fm_esched_own_build(&e) != 0)
+				return FM_ERR;
+			if ((rv = fm_esched_own_load(d, &e, &n)) != FM_OK)
+				return rv;
+			total += n;
+		}
 		/* MAC aging keys on our L2AR's learning tags (aging.c) */
 		if ((rv = fm_aging_set(d, fm_aging_get(), &n)) != FM_OK)
 			return rv;
