@@ -1,9 +1,10 @@
 # Port statistics, CPU-punt counters, and gNMI
 
 Two counter families, per port, and a way to stream either off the box.
-Built and passing `make check` and the conformance suite against `mem` and
-`virt`; **not yet run against real silicon.** This line changes to say where
-and when it is, the way every other feature here does.
+Proven on the [Arista 7050SX2-72Q](../platform/arista-7050sx2-72q/README.md)
+(Trident2+), 2026-11-30: `show counters` and `show cpu` reading real,
+sensible numbers off live silicon, and a real gNMI client (`gnmic`-shaped,
+over real gRPC) pulling both counter families from across the network.
 
 ## Two counters, not one
 
@@ -120,5 +121,42 @@ getting one.
 
 ## What was measured
 
-Not yet. This section gets dated numbers once this has run against a real
-switch, the way [acl.md](acl.md) and every other feature doc here does.
+On the 7050SX2-72Q, 2026-11-30, A/B-installed and confirmed as a trial before
+being committed (`nosaic upgrade confirm`), the way every upgrade is:
+
+- `show counters` on all 54 ports read real numbers, not zeroes: the five
+  cabled ports (et3, et4, et49, et52-et54) carried nonzero RX/TX packets and
+  bytes, every uncabled port read exactly zero across the board -- the chip's
+  own MIB, not a guess.
+- `show cpu` on the same boot: the five cabled ports also showed nonzero
+  `TOCPU-PKT`/`TOCPU-BYTES` (their neighbours' LLDP and similar control
+  traffic, punted up), while every port -- cabled or not -- showed a small,
+  uniform `FROMCPU-PKT`/`FROMCPU-BYTES` (the switch's own per-port LLDP
+  transmissions going out). Exactly the shape the design predicts: punted
+  traffic only from a live link, locally-originated traffic from every port
+  regardless of link.
+- A real gNMI client, over real gRPC/TLS-capable transport (run insecure for
+  this test), connected across the network and got back `Capabilities`,
+  `Get` on both `.../state/counters` and `.../nosaic-cpu/state` for a live
+  port, and a `Subscribe` with mode `ONCE` -- an `Update` followed by
+  `sync_response`, both correctly typed.
+- Found on this run, not before: a long-running gNMI client holding one
+  connection to nosd for its whole life broke for good the first time nosd
+  itself restarted underneath it (`internal/nosd/client` had never needed to
+  reconnect, because every caller before this one was a one-shot CLI
+  invocation). Fixed and reverified on the same switch: killed nosd under a
+  *live* `gnmi run` process, same PID throughout, and queried it again with
+  no restart of the gNMI service -- `Capabilities`, both `Get`s and
+  `Subscribe(ONCE)` all answered correctly, automatically, afterward.
+
+Separately, and **not fixed here**: on both of this session's cold boots of
+this board (not on a plain `nosd` restart once already up), the query
+socket answered nothing at all for a noticeable stretch right after the
+VLAN/L2 bring-up log looked finished -- every thread in `nosd` sitting idle
+except one stuck mid-read, matching a connection whose peer should have
+closed and apparently had not. Recoverable both times by restarting `nosd`
+(s6 brings it back in well under a minute). This reproduced on code this
+feature did not touch (VLAN/L2 bring-up), so it reads as pre-existing
+rather than something this PR introduced -- but it was never characterized
+before either, and it deserves its own investigation rather than a guess
+folded into this one.

@@ -64,6 +64,9 @@ load-bearing now* below, which is shorter than this table and more useful.
 | **LAG** | yes | **static and LACP** | [docs/lag.md](../../../docs/lag.md), proven here 2026-09-25 |
 | **Spanning tree** | yes | **RSTP, BPDU and root guard** | [docs/stp.md](../../../docs/stp.md); root guard proven on et3 2026-09-27. **802.1s MSTP** is in the datasheet and not here |
 | **MLAG** | Arista software, not a chip feature | **yes, with a virtual gateway (IPv4 and IPv6)** | [docs/mlag.md](../../../docs/mlag.md), [docs/gateway.md](../../../docs/gateway.md); peered with the 7050TX-64 and with the AS5610 |
+| **Port counters** | per-port MIB, `bcm_stat_get` | **yes, in silicon** | `switch-api` 1.0, finally served; proven here 2026-11-30 — the five cabled ports carried real, nonzero numbers and every other port read exactly zero |
+| **CPU-punt counters** | — (a NOSaic concept, not a chip one) | **yes** | switchapi 1.14; read off each port's own Linux tap, no new chip programming. Proven here 2026-11-30 alongside the port counters above |
+| **gNMI** | — | **yes, Capabilities/Get/Subscribe** | `nosaic gnmi run`; proven here 2026-11-30, a real gRPC client across the network pulling both counter families, including surviving a `nosd` restart under a live client with no intervention |
 | **Port LEDs** | green, amber, blink | **green / amber** | on the SCD; blink deliberately unused — it would mean traffic, and traffic means a per-port counter sweep every interval |
 | **Chassis lamps** | status, PSU1, PSU2, fan, blue beacon | **yes** | on the StandbyCpld behind the SCD's SMBus; driven from the thermal loop's own measurements |
 
