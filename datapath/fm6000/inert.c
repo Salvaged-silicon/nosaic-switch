@@ -17,7 +17,9 @@
  *                                       KeyInvert = 1): egress ACL keys
  *                                       restrict nothing
  *   STATS_AR_IDX_CAM, _IDX_RAM,         zero: no statistics rule matches,
- *   _FLAGS_CAM1, _FLAGS_CAM2            so nothing is counted in the stats
+ *   _FLAGS_CAM1, _FLAGS_CAM2 (and its   so nothing is counted in the stats
+ *   polarity/value), the length
+ *   comparators, BANK_CFG1/2
  *                                       banks -- nothing here reads them;
  *                                       port counters, when NOSaic has
  *                                       them, are a design of their own
@@ -50,6 +52,8 @@
 #define STATS_AR_IDX_CAM	0x018000u	/* 6 x 32 x 2 x 4 */
 #define STATS_AR_IDX_RAM	0x018800u	/* 6 x 32 */
 #define STATS_AR_FLAGS_CAM	0x018a00u	/* CAM1 64 x 2 x 4, then CAM2 90 x 4 */
+#define STATS_AR_FLAGS_CAM2_POLVAL 0x018e00u	/* CAM2 POLARITY [0..2], VALUE [4..6] */
+#define STATS_AR_LEN_BANK_CFG	0x018f80u	/* RX/TX_LENGTH_COMPARE, BANK_CFG1/2, 16 each */
 
 static int fill(struct fm6000 *d, uint32_t base, unsigned n, uint32_t v, unsigned *count)
 {
@@ -108,6 +112,10 @@ int fm_inert_init(struct fm6000 *d, unsigned *written)
 	    (rv = fill(d, STATS_AR_IDX_RAM, 0xc0, 0, &n)) != FM_OK ||
 	    (rv = fill(d, STATS_AR_IDX_CAM, 0x600, 0, &n)) != FM_OK ||
 	    (rv = fill(d, STATS_AR_FLAGS_CAM, 0x200 + 0x168, 0, &n)) != FM_OK ||
+	    /* CAM2's polarity then its value (3 words each), and the
+	     * length comparators and bank configuration: no bank counts */
+	    (rv = fill(d, STATS_AR_FLAGS_CAM2_POLVAL, 8, 0, &n)) != FM_OK ||
+	    (rv = fill(d, STATS_AR_LEN_BANK_CFG, 0x40, 0, &n)) != FM_OK ||
 	    (rv = fill(d, L2AR_IM, 16, 0xffffffffu, &n)) != FM_OK ||
 	    (rv = fill(d, L3AR_IM, 5, 0xffffffffu, &n)) != FM_OK ||
 	    (rv = table(d, CM_TXMP_ABOVE_IM, 12, 4, 3, ones3, &n)) != FM_OK ||

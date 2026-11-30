@@ -96,6 +96,15 @@ int fm_pipeline_nosaic;
 #define F_WRITE_BACK_OK		52	/* MA2_WriteBackEnabled */
 #define F_WRITE_NEW_OK		53	/* MA2_WriteNewEnabled */
 #define F_MA_WRITE_BACK		41	/* TAIL_FLAGS MA_WriteBack */
+#define F_ALU4_OVERFLOW		60	/* L3AR's MTU check (l3ar.c): MTU < L3 length */
+/* MOD's routed edits (mod.c): TTL, source MAC, destination MAC */
+#define M_TTL			14
+#define M_SMAC			16
+#define M_DMAC			17
+/* a frame too long for its egress MTU: set 1's tag bit 0 */
+#define TAG_MTU			0x01u
+#define TAG_MTU_BIT		(8u * 1u + 0u)
+#define VID_INGRESS		1u	/* VID profile: L2_VID1 = IVID1 */
 #define F_MA_WRITE_NEW		42	/* TAIL_FLAGS MA_WriteNew */
 /* A learned entry's TAG bit 0: seen since the sweeper last passed it
  * (aging.c). Learning writes it set; a source hit on an entry the sweeper
@@ -143,6 +152,7 @@ struct act {
 	int dmt;		/* -1: none */
 	int mux_all;		/* every mux to profile 0 */
 	int writeback;		/* MA_WRITEBACK profile 0 */
+	int vid;		/* MuxOutput_VID with the rule's ACTION_VID profile */
 };
 
 struct img_w {
@@ -185,6 +195,8 @@ static void ram_words(const struct act *a, uint32_t w[2])
 		w[1] |= 1u << 0;
 	if (a->writeback)
 		w[0] |= 1u << 25;
+	if (a->vid)
+		w[0] |= 1u << 31;
 }
 
 /* the learning rule's condition for a port set */
@@ -290,7 +302,7 @@ static void profiles(struct fm_l2ar_image *img)
 		emit(img, P_QOS(p), p == 0 ? 0xfffu << 20 : 0);
 		emit(img, P_QOS(p) + 1, p == 0 ? 0xffu : 0);
 		/* VID: L2_VID1 = EVID1, L2_VID2 = EVID2 (Src 0) */
-		emit(img, P_VID(p), 0);
+		emit(img, P_VID(p), p == VID_INGRESS ? 1u << 24 : 0);	/* Select_L2_VID1 [25:24] */
 		/* DMASK_IDX: L2F's (Src 0) */
 		emit(img, P_DMASK_IDX(p), 0);
 		/* MA_WRITEBACK: Prec 2 (learned), GLORT = CSGLORT (Src 1, Mask all
@@ -365,6 +377,9 @@ static void flags_cam(struct fm_l2ar_image *img)
 			} else if (c == 1 && f == F_MA_WRITE_BACK) {
 				key = ~0ull;
 				inv = ~0ull & ~(1ull << TAG_REFRESH_BIT);
+			} else if (c == 1 && (f == M_TTL || f == M_SMAC || f == M_DMAC)) {
+				key = ~0ull;			/* cleared (value 0) */
+				inv = ~0ull & ~(1ull << TAG_MTU_BIT);
 			}
 			emit(img, FLAGS_CAM(c, f), (uint32_t)inv);
 			emit(img, FLAGS_CAM(c, f) + 1, (uint32_t)(inv >> 32));
@@ -429,6 +444,26 @@ int fm_l2ar_build(struct fm_l2ar_image *img, const uint32_t learn_ports[3])
 		memset(&a, 0, sizeof a);
 		a.dmt = dest[r].dmt;
 		rule(img, 1, used[1]++, &c, &a);
+	}
+	/* set 1: a routed frame too long for its egress MTU (L3AR's ALU 4
+	 * says so) goes to the CPU instead, unedited -- the flags CAM clears
+	 * routing's MOD edits on this tag -- and on its ingress VLAN, so it
+	 * reaches the tap it came in on. The kernel then sends the ICMP
+	 * "fragmentation needed" / "packet too big", or fragments it. */
+	memset(&c, 0, sizeof c);
+	class_is(&c, FM_DISP_ROUTE);
+	want(&c, K_FLAGS + F_ALU4_OVERFLOW, 1, 1);
+	memset(&a, 0, sizeof a);
+	a.dmt = DMT_CPU;
+	a.tag = TAG_MTU;
+	a.vid = 1;
+	{
+		unsigned mr = used[1];
+
+		rule(img, 1, used[1]++, &c, &a);
+		/* ACTION_VID packs four rules' VID profiles, 5 bits each, by
+		 * {set, rule}: this rule's alone is set in its entry */
+		emit(img, ACT_VID + (64u * 1u + mr) / 4u, VID_INGRESS << (5u * (mr % 4u)));
 	}
 
 	/* set 2: learning */

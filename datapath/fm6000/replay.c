@@ -63,6 +63,7 @@
 #include "cmwm.h"
 #include "aging.h"
 #include "dmask.h"
+#include "qos_own.h"
 #include "esched_own.h"
 #include "ffu_own.h"
 #include "inert.h"
@@ -96,6 +97,8 @@ static const struct {
 	{ 0x018000u, 0x018600u, "inert" },	/* STATS_AR_IDX_CAM */
 	{ 0x018800u, 0x0188c0u, "inert" },	/* STATS_AR_IDX_RAM */
 	{ 0x018a00u, 0x018d68u, "inert" },	/* STATS_AR_FLAGS_CAM1, _CAM2 */
+	{ 0x018e00u, 0x018e08u, "inert" },	/* STATS_AR_FLAGS_CAM2_POLARITY, _VALUE */
+	{ 0x018f80u, 0x018fc0u, "inert" },	/* STATS_AR_RX/TX_LENGTH_COMPARE, BANK_CFG1/2 */
 	{ 0x01f080u, 0x01f240u, "inert" },	/* CRM_COMMAND/REGISTER/PERIOD/PARAM */
 	{ 0x020800u, 0x020cfcu, "tables" },	/* CM_PORT_TXMP_IP_WM */
 	{ 0x022080u, 0x0220b0u, "inert" },	/* CM_PORT_TXMP_ABOVE_IM */
@@ -181,6 +184,9 @@ static const struct {
 	{ 0x006800u, 0x006810u, "dmask" },	/* EACL_PROFILE_TABLE */
 	{ 0x007080u, 0x007090u, "dmask" },	/* LAG_PROFILE_TABLE */
 	{ 0x007200u, 0x007330u, "dmask" },	/* LAG_FILTERING_CAM (rev B+) */
+	{ 0x00b080u, 0x00b090u, "qos" },	/* HASH_LAYER2_FUNC_PROFILE */
+	{ 0x00c000u, 0x00c180u, "l3ar" },	/* ALU_CMD_TABLE: the MTU check (l3ar.c) */
+	{ 0x00c200u, 0x00c260u, "l3ar" },	/* ALU_Y_TABLE */
 	{ 0x00d000u, 0x00d004u, "aging" },	/* L2L_SWEEPER_TIMER_CFG */
 	{ 0x00d080u, 0x00d140u, "aging" },	/* L2L_SWEEPER_CAM, _RAM */
 	/* the capture's write of one MAC entry through the sweeper's
@@ -194,6 +200,8 @@ static const struct {
 	{ 0x014080u, 0x014090u, "dmask" },	/* LBS_PROFILE_TABLE */
 	{ 0x030010u, 0x030020u, "l3ar" },	/* L2L_CMD_PROFILE_TABLE */
 	{ 0x123e00u, 0x123e04u, "ffu" },	/* MAPPER_SCENARIO_FLAGS_CFG (ffu_own.c) */
+	{ 0x13c400u, 0x13c410u, "qos" },	/* POLICER_QOS_MAP1 */
+	{ 0x13c440u, 0x13c480u, "qos" },	/* POLICER_QOS_MAP2 */
 	{ 0x140000u, 0x143800u, "l2ar" },	/* L2AR_CAM, sets 0..6 */
 	{ 0x144000u, 0x144e00u, "l2ar" },	/* L2AR_CAM_DMASK, sets 0..6 */
 	{ 0x145000u, 0x145001u, "l2ar" },	/* L2AR_SLICE_CFG */
@@ -398,6 +406,9 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 				return rv;
 			total += n;
 		}
+		if ((rv = fm_qos_own_init(d, &n)) != FM_OK)
+			return rv;
+		total += n;
 		/* MAC aging keys on our L2AR's learning tags (aging.c) */
 		if ((rv = fm_aging_set(d, fm_aging_get(), &n)) != FM_OK)
 			return rv;

@@ -53,6 +53,19 @@ struct fm_l3ar_image {
 /* Build the program as an ordered list of register writes. */
 int fm_l3ar_build(struct fm_l3ar_image *img);
 
+/*
+ * Routed MTU (l3ar.c): a forwarding next hop's TAG[1:0] is its egress
+ * port's MTU class; the class's ALU46 operand profile (one per family)
+ * holds the MTU, and a routed frame longer than it is punted to the CPU
+ * (l2ar.c), whose kernel answers it. FM_MTU_NONE is a class's MTU until
+ * it is given one: nothing exceeds it.
+ */
+#define FM_MTU_CLASSES		4u
+#define FM_MTU_NONE		0xffffu
+unsigned fm_l3ar_mtu_profile(unsigned cls, unsigned v6);
+/* The class's two operand profiles for an MTU, as {address, 4 words} each. */
+void fm_l3ar_mtu_words(unsigned cls, unsigned v6, unsigned mtu, uint32_t *addr, uint32_t w[4]);
+
 /* Write it: profiles, then rule actions, then the CAMs. */
 int fm_l3ar_load(struct fm6000 *d, const struct fm_l3ar_image *img, unsigned *written);
 

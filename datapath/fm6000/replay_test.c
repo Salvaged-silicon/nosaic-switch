@@ -51,6 +51,8 @@ struct fm_esched_image;
 int fm_esched_own_build(struct fm_esched_image *i) { (void)i; return 0; }
 int fm_esched_own_load(struct fm6000 *d, const struct fm_esched_image *i, unsigned *w) { (void)d; (void)i; *w = 0; return FM_OK; }
 
+int fm_qos_own_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
+
 #include "replay.c"
 
 int main(void)

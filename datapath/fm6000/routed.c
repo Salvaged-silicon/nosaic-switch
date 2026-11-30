@@ -492,7 +492,7 @@ int fm_fib_program(struct fm6000 *d, const struct fm_fib_nh *nh, unsigned nnh,
 		w[0] = ((uint32_t)nh[i].mac[2] << 24) | ((uint32_t)nh[i].mac[3] << 16) |
 		       ((uint32_t)nh[i].mac[4] << 8) | nh[i].mac[5];
 		w[1] = ((uint32_t)nh[i].vlan << 16) | ((uint32_t)nh[i].mac[0] << 8) |
-		       nh[i].mac[1];
+		       nh[i].mac[1] | (uint32_t)(nh[i].mtu_class & 3u) << 28;	/* TAG[1:0] */
 		if ((rv = wr_n(d, NEXTHOP(nh[i].index), w, 2)) != FM_OK)
 			return rv;
 	}

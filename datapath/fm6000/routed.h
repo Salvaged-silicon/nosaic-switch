@@ -56,6 +56,7 @@ struct fm_fib_nh {
 	unsigned index;		/* next-hop table index */
 	uint8_t mac[6];		/* neighbour MAC */
 	uint16_t vlan;		/* the egress port's routed VLAN */
+	uint8_t mtu_class;	/* its egress MTU class, TAG[1:0] (mtu.c) */
 };
 
 struct fm_fib_route {

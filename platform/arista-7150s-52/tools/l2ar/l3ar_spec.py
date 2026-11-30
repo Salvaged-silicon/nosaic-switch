@@ -91,6 +91,10 @@ def main():
             if f >> b & 1: errs.append(f'flag {b} set')
         if f >> 29 & 0x1f or f >> 36 & 0xff: errs.append(f'FORWARD/TAIL bits set: {f >> 24 & 0xfffff:#x}')
         if cls == ROUTE:
+            # the egress MTU check (l3ar.c): ALU 4, L3 length against a constant
+            alu = prof(o, 'ALU46_OP')
+            if o.get('ALU46_CMD') != (1,) or alu.get('Select_ALU4_X') != 1 or alu.get('Select_ALU4_Y') != 15:
+                errs.append(f"no MTU check: cmd {o.get('ALU46_CMD')} operands {alu}")
             if prof(o, 'VID').get('Select_EVID1') != 3: errs.append(f"EVID1 not from the next hop: {prof(o, 'VID')}")  # Select 3 = NEXTHOP_DATA.W12A, measured (l3ar.c)
             w = prof(o, 'W16DEF')
             if (w.get('Select_ACTION_DATA_W16D'), w.get('Select_ACTION_DATA_W16E'), w.get('Select_ACTION_DATA_W16F')) != (1, 1, 1):

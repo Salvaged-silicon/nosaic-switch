@@ -55,6 +55,7 @@ CASES = [
     ('IPv4 multicast MAC: flooded', key(SWITCH, dmac=D['ip4mc']), None, False),
     ('plain switched', key(SWITCH), None, False),
     ('routed', key(ROUTE, dmac=D['router']), None, False),
+    ('routed, longer than the egress MTU (ALU4_Overflow): to the CPU', key(ROUTE, dmac=D['router'], extra_flags=(60,)), 'cpu', False),
     ('from the CPU, directed', key(CPU_DIRECTED, port=0), None, False),
     ('from the CPU, switched', key(CPU_SWITCHED, port=0), None, False),
     ('learns: switch port, miss, allowed', key(SWITCH, LEARN_PORT, write_new_ok=1), None, True),

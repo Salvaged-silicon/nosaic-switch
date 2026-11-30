@@ -135,6 +135,7 @@ struct act {
 	uint64_t keep, set;		/* flags: AF & keep | set, 52 bits */
 	int l2l, dmask;			/* -1: not set */
 	int mux[P_N];			/* profile, -1: not muxed */
+	int alu46;			/* ALU46 command profile, -1: not set */
 };
 
 static void act_init(struct act *a, uint64_t keep, uint64_t set)
@@ -143,7 +144,7 @@ static void act_init(struct act *a, uint64_t keep, uint64_t set)
 
 	a->keep = keep;
 	a->set = set;
-	a->l2l = a->dmask = -1;
+	a->l2l = a->dmask = a->alu46 = -1;
 	for (i = 0; i < P_N; i++)
 		a->mux[i] = -1;
 }
@@ -181,6 +182,14 @@ static void rule(struct fm_l3ar_image *img, unsigned s, unsigned r, const struct
 		r3 |= 1u << 20 | (uint32_t)a->mux[P_VID] << 21;
 	if (a->mux[P_FID] >= 0)
 		r3 |= 1u << 26 | (uint32_t)a->mux[P_FID] << 27;
+	if (a->alu46 >= 0) {			/* SetAlu46CmdProfile [16], profile [21:17] */
+		BIT64(r4, 16, 1, 1);
+		BIT64(r4, 17, 5, a->alu46);
+	}
+	if (a->mux[P_ALU46] >= 0) {		/* MuxOutput_ALU46_OP [28], profile [33:29] */
+		BIT64(r4, 28, 1, 1);
+		BIT64(r4, 29, 5, a->mux[P_ALU46]);
+	}
 	if (a->mux[P_QOS] >= 0) {
 		BIT64(r4, 49, 1, 1);
 		BIT64(r4, 50, 5, a->mux[P_QOS]);
@@ -216,6 +225,76 @@ static void rule(struct fm_l3ar_image *img, unsigned s, unsigned r, const struct
 		emit(img, CAM(s, r, k) + 2, (uint32_t)key);
 		emit(img, CAM(s, r, k) + 3, (uint32_t)(key >> 32));
 	}
+}
+
+/* ---- routed MTU ---- */
+#define ALU46_MTU	1u		/* the ALU46 command profile that checks it */
+#define ALU_CMD(alu, c, w)	(0x00c000u + 0x40u * (alu) + 2u * (c) + (w))	/* ALU 1..6 = 0..5 */
+#define ALU_Y_TABLE(alu, i)	(0x00c200u + 0x10u * (alu) + (i))
+#define ALU_SRC_L3_LENGTH	1u	/* X source (Table 5-44): IPv4 total length, IPv6 payload */
+#define ALU_SRC_UNUSED		14u
+#define ALU_SRC_CONST		15u
+#define IPV6_HEADER		40u
+
+unsigned fm_l3ar_mtu_profile(unsigned cls, unsigned v6)
+{
+	return 1u + 2u * cls + (v6 ? 1u : 0u);		/* profile 0: no operands */
+}
+
+/* ALU46_OP_PROFILE: ALU 4 X = the frame's L3 length, Y = the MTU as the
+ * L3 length counts it (IPv6 less its fixed header); ALUs 5, 6 gated.
+ * Values X4 [15:0] .. Y4 [63:48] .., selects X4 [99:96] X5 X6 Y4 [111:108]
+ * Y5 Y6. */
+void fm_l3ar_mtu_words(unsigned cls, unsigned v6, unsigned mtu, uint32_t *addr, uint32_t w[4])
+{
+	unsigned y = mtu >= FM_MTU_NONE ? FM_MTU_NONE : v6 ? (mtu > IPV6_HEADER ? mtu - IPV6_HEADER : 0) : mtu;
+
+	*addr = ptab[P_ALU46].base + ptab[P_ALU46].stride * fm_l3ar_mtu_profile(cls, v6);
+	w[0] = 0;
+	w[1] = (uint32_t)y << 16;
+	w[2] = 0;
+	w[3] = ALU_SRC_L3_LENGTH | ALU_SRC_UNUSED << 4 | ALU_SRC_UNUSED << 8 |
+	       ALU_SRC_CONST << 12 | ALU_SRC_UNUSED << 16 | ALU_SRC_UNUSED << 20;
+}
+
+/*
+ * The ALU command tables: every command a NOP (Function 3, no output) but
+ * ALU 4's ALU46_MTU, Y - X after SwapXY with every bit kept: MTU minus
+ * length, whose overflow (ALU4_Overflow, flag 60) says the frame is too
+ * long. Y tables unused (no MapY).
+ */
+static void alu_tables(struct fm_l3ar_image *img)
+{
+	unsigned alu, c, i;
+
+	for (alu = 0; alu < 6; alu++) {
+		for (c = 0; c < 32; c++) {
+			uint32_t w0 = 0, w1 = 3u << (42 - 32);		/* NOP */
+
+			if (alu == 3 && c == ALU46_MTU) {
+				w0 = 1u | 0xffffu << 5 | (0xffffu & 0x7fu) << 25;	/* SwapXY, MaskX, MaskY[6:0] */
+				w1 = 0xffffu >> 7 | 1u << (42 - 32);			/* MaskY[15:7], SUB */
+			}
+			emit(img, ALU_CMD(alu, c, 0), w0);
+			emit(img, ALU_CMD(alu, c, 1), w1);
+		}
+		for (i = 0; i < 16; i++)
+			emit(img, ALU_Y_TABLE(alu, i), 0);
+	}
+}
+
+static void mtu_profiles(struct fm_l3ar_image *img)
+{
+	unsigned cls, v6, k;
+
+	for (cls = 0; cls < FM_MTU_CLASSES; cls++)
+		for (v6 = 0; v6 < 2; v6++) {
+			uint32_t a, w[4];
+
+			fm_l3ar_mtu_words(cls, v6, FM_MTU_NONE, &a, w);
+			for (k = 0; k < 4; k++)
+				emit(img, a + k, w[k]);
+		}
 }
 
 /* ---- profile contents ---- */
@@ -341,6 +420,8 @@ int fm_l3ar_build(struct fm_l3ar_image *img)
 	memset(img, 0, sizeof *img);
 	profiles(img);
 	l2l_profiles(img);
+	mtu_profiles(img);
+	alu_tables(img);
 
 #define RULE(set) do { rule(img, (set), used[set], &c, &a); used[set]++; } while (0)
 #define NEW() memset(&c, 0, sizeof c)
@@ -362,16 +443,29 @@ int fm_l3ar_build(struct fm_l3ar_image *img)
 	RULE(0);
 
 	/* set 1: routing */
-	NEW(); FLAG(&c, F_ISL, 0); FLAG(&c, F_FFU_ROUTE, 1); FLAG(&c, F_ROUTER_DMAC, 1);
-	want(&c, K_NEXTHOP_TAG, 4, 0);
-	act_init(&a, keep_all_but_disp,
-		 DISP(FM_DISP_ROUTE, 0) | 1ull << M_TTL | 1ull << M_SMAC | 1ull << M_DMAC);
-	a.mux[P_VID] = VID_NEXTHOP;
-	a.mux[P_DGLORT] = DG_FLOOD;
-	a.mux[P_W16DEF] = W16DEF_NEXTHOP;
-	a.l2l = FM_L2L_NONE;
-	a.dmask = FM_DMASK_FULL;
-	RULE(1);
+	/* Forward, one rule per egress MTU class (the next hop's TAG[1:0])
+	 * and family: each has ALU 4 compute MTU - L3 length (mtu_profiles),
+	 * whose overflow -- flag 60 -- L2AR turns into a punt to the CPU. */
+	for (r = 0; r < FM_MTU_CLASSES; r++) {
+		unsigned v6;
+
+		for (v6 = 0; v6 < 2; v6++) {
+			NEW(); FLAG(&c, F_ISL, 0); FLAG(&c, F_FFU_ROUTE, 1); FLAG(&c, F_ROUTER_DMAC, 1);
+			FLAG(&c, F_IPV6, v6);
+			want(&c, K_NEXTHOP_TAG + 2, 2, 0);	/* TAG[3:2]: forward, not receive */
+			want(&c, K_NEXTHOP_TAG, 2, r);		/* TAG[1:0]: the MTU class */
+			act_init(&a, keep_all_but_disp,
+				 DISP(FM_DISP_ROUTE, 0) | 1ull << M_TTL | 1ull << M_SMAC | 1ull << M_DMAC);
+			a.mux[P_VID] = VID_NEXTHOP;
+			a.mux[P_DGLORT] = DG_FLOOD;
+			a.mux[P_W16DEF] = W16DEF_NEXTHOP;
+			a.l2l = FM_L2L_NONE;
+			a.dmask = FM_DMASK_FULL;
+			a.alu46 = ALU46_MTU;
+			a.mux[P_ALU46] = (int)fm_l3ar_mtu_profile(r, v6);
+			RULE(1);
+		}
+	}
 	NEW(); FLAG(&c, F_ISL, 0); FLAG(&c, F_FFU_ROUTE, 1); FLAG(&c, F_ROUTER_DMAC, 1);
 	want(&c, K_NEXTHOP_TAG, 4, 4);
 	act_init(&a, keep_all_but_disp, DISP(FM_DISP_RECEIVE, 0));
@@ -380,7 +474,7 @@ int fm_l3ar_build(struct fm_l3ar_image *img)
 	a.dmask = FM_DMASK_DEST_ONLY;
 	RULE(1);
 	NEW(); FLAG(&c, F_ISL, 0); FLAG(&c, F_FFU_ROUTE, 1); FLAG(&c, F_ROUTER_DMAC, 1);
-	FLAG(&c, F_TTL_LOW, 1); want(&c, K_NEXTHOP_TAG, 4, 0);
+	FLAG(&c, F_TTL_LOW, 1); want(&c, K_NEXTHOP_TAG + 2, 2, 0);	/* any MTU class */
 	act_init(&a, keep_all_but_disp, DISP(FM_DISP_IP_EXCEPTION, FM_REASON_TTL));
 	a.mux[P_DGLORT] = DG_CPU;
 	a.l2l = FM_L2L_NONE;

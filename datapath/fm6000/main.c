@@ -69,6 +69,7 @@ static void kmsg(const char *msg)
 #include "routed.h"
 #include "vlan.h"
 #include "replay.h"
+#include "mtu.h"
 #include "portmap.h"
 #include "regs.h"
 #include "saf.h"
@@ -1219,6 +1220,10 @@ static void fib_sync(struct fm6000 *d, const struct fwd_state *fwd)
 			nh[nnh].index = (unsigned)idx;
 			memcpy(nh[nnh].mac, ne[k].mac, 6);
 			nh[nnh].vlan = fwd->ports[ne[k].port].tx_vlan;
+			/* the egress port's MTU class: a routed frame longer than
+			 * its MTU is punted to the kernel (mtu.c, l3ar.c) */
+			nh[nnh].mtu_class = (uint8_t)fm_mtu_class(d, fm_port_mtu_read(d,
+				atoi(fwd->ports[ne[k].port].name + 2)));
 			nnh++;
 		}
 		if (ne[k].family == AF_INET)
@@ -1350,7 +1355,8 @@ static void fib_sync(struct fm6000 *d, const struct fwd_state *fwd)
 	}
 	for (k = 0; k < nnh; k++)
 		for (j = 0; j < 6; j++)
-			sig = (sig ^ nh[k].mac[j] ^ ((uint64_t)nh[k].index << 8)) * 1099511628211ull;
+			sig = (sig ^ nh[k].mac[j] ^ ((uint64_t)nh[k].index << 8) ^
+			       ((uint64_t)nh[k].mtu_class << 40)) * 1099511628211ull;
 	if (have_last && sig == last_sig)
 		return;
 
