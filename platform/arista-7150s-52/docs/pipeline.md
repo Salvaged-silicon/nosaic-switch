@@ -83,6 +83,23 @@ ECMP, VLANs/SVIs, learning) and the suite's cases:
 5. When the suite matches the baseline, make it the default and take the
    capture's writes out of the replay.
 
+## L3AR SetFlags, measured (2026-11-30)
+
+The datasheet gives SetFlags as `ACTION_FLAGS' = ACTION_FLAGS & Mask | Value`
+but never defines the action type. Measured: set 0's rule 0 matches every
+frame, and flag 14 is outside its mask. Setting that rule's value bit 14
+changed the outcome every time -- the test frame was dropped. So **a value
+bit acts outside the mask, and a mask bit keeps the flag**, as the formula
+says. The capture's set-0 default keeps the parser's flags and clears the
+scratch bits 6, 7, 14, 16. Set 3's default keeps all 26 low flags.
+`tools/l2ar/l3arpol.py` printed the opposite reading until this.
+
+Probing L3AR through MOD is confounded. MOD sees flags after L2AR, whose
+flags CAM rewrites them. A match-all rule in set 3 slot 31 that cleared
+flag 16 left routed frames unchanged at MOD. Slot 31 already held a rule,
+restored after the test. L3AR and L2AR have to be measured, and designed,
+together.
+
 ## GLORT map and L2 filtering, decoded (2026-11-30)
 
 Destination GLORT to port mask is two lookups (datasheet 5.14, 5.15). The

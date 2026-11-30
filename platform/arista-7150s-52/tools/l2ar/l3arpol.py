@@ -40,7 +40,12 @@ for s in range(5):
         acts = []
         r1 = F.decode('L3AR_RAM1', F.words(img, 'L3AR_RAM1', s, r)); r2 = F.decode('L3AR_RAM2', F.words(img, 'L3AR_RAM2', s, r))
         m = r1['Mask_ACTION_FLAGS_LO'] | r2['Mask_ACTION_FLAGS_HI'] << 26; v = r1['Set_ACTION_FLAGS_LO'] | r2['Set_ACTION_FLAGS_HI'] << 26
-        if m: acts.append('flags{' + ','.join(f'{b}={v>>b&1}' for b in range(52) if m >> b & 1) + '}')
+        # SetFlags is ACTION_FLAGS & Mask | Value (datasheet 5.10.5): a mask
+        # bit KEEPS the flag; a clear one makes it the value bit. Measured
+        # 2026-11-30 -- a value bit outside the mask acts (pipeline.md).
+        full = (1 << 52) - 1
+        if (m | v) & full != full or v:
+            acts.append('flags{' + ','.join(f'{b}:={v>>b&1}' for b in range(52) if not m >> b & 1 or v >> b & 1) + '}')
         ram = {}
         for k in (3, 4, 5):
             ram.update(F.decode(f'L3AR_RAM{k}', F.words(img, f'L3AR_RAM{k}', s, r)))
