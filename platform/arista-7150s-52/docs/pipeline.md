@@ -119,8 +119,8 @@ DGLORT, and the mapper's DMAC/SMAC/EtherType classes directly. So:
 
 | Bits | At L3AR input | NOSaic's use at L3AR output |
 |---|---|---|
-| 23..0 | parser (`ucode.c` FL_*) | MOD_FLAGS: kept where MOD reads them (3 F64, 4 tag-in, 8 IP, 9 IPv6, 23 tag); L3AR adds 14/16/17 for a routed frame; L2AR adds the CPU trap codes 5/18/20 |
-| 33..24 | parser scratch (26 ARP, 27 fragment, 28 TCP) | FORWARD_FLAGS: all 0 (cut-through as SAF_MATRIX allows) |
+| 23..0 | parser (`ucode.c` FL_*) | kept for L2AR (multicast 11, broadcast 12, ...) and MOD (3 F64, 4 tag-in, 8 IP, 9 IPv6, 23 tag) -- **but not 14, 16, 17, 20**, whose parser meanings (head fragment, TCP control, TTL low, priority tag) MOD would read as TTL decrement, SMAC/DMAC rewrite and a trap code; L3AR sets 14/16/17 for a routed frame; L2AR adds the CPU trap codes 5/18/20 |
+| 33..24 | parser scratch (26 ARP, 27 fragment, 28 TCP) | 28..24 kept for L2AR, **which clears them at its output**; 33..29 0. FORWARD_FLAGS leave L2AR all 0 (cut-through as SAF_MATRIX allows) |
 | 43..34 | parser 34/35 PAUSE, 36..39 errors; mapper 40..43 | TAIL_FLAGS: 34/35 kept (PAUSE handling is fixed-function); the rest 0 |
 | 51..44 | mapper 44, FFU 45..48 (Switch, Route), next hop 49..51 | the disposition: 47..44 class, 51..48 reason |
 
