@@ -106,6 +106,47 @@ static void read_port_hw(const struct fm_port *p,
 	fm_rd(sock_dev, lb + FM6000_EPL_LANE_STATUS_OFF, lane_status);
 }
 
+/*
+ * A port's MTU is its EPL MAC's RxMaxFrameLength (MAC_CFG bits [79:64], word
+ * 2 [15:0]) less 20: the 14-byte header, a 4-byte 802.1Q tag and... the
+ * offset a forwarding chip uses -- every port it configured read 0x2414 =
+ * 9236 for 9216. Frames longer than that are received as oversize errors.
+ */
+#define PORT_MTU_OVERHEAD	20u
+#define PORT_MTU_MIN		576u
+#define PORT_MTU_MAX		9216u
+
+static int port_mtu(const struct fm_port *p, unsigned *mtu)
+{
+	uint32_t w = 0;
+	int rv;
+
+	if (sock_dev == NULL)
+		return FM_ERR;
+	rv = fm_rd(sock_dev, FM6000_EPL_LANE(p->epl, p->lane) + FM6000_EPL_MAC_CFG + 2u, &w);
+	if (rv == FM_OK)
+		*mtu = (w & 0xffffu) > PORT_MTU_OVERHEAD ? (w & 0xffffu) - PORT_MTU_OVERHEAD : 0;
+	return rv;
+}
+
+static int set_port_mtu(const struct fm_port *p, unsigned mtu)
+{
+	uint32_t a = FM6000_EPL_LANE(p->epl, p->lane) + FM6000_EPL_MAC_CFG, w[4];
+	unsigned i;
+	int rv = FM_OK;
+
+	/* All four words, read then written lowest first: a multi-word
+	 * register commits on its last word. */
+	for (i = 0; i < 4 && rv == FM_OK; i++)
+		rv = fm_rd(sock_dev, a + i, &w[i]);
+	if (rv != FM_OK)
+		return rv;
+	w[2] = (w[2] & ~0xffffu) | ((mtu + PORT_MTU_OVERHEAD) & 0xffffu);
+	for (i = 0; i < 4 && rv == FM_OK; i++)
+		rv = fm_wr(sock_dev, a + i, w[i]);
+	return rv;
+}
+
 /* The reply to a write: ok, an error with its reason, or unsupported. */
 static void reply(FILE *out, int rv, const char *err)
 {
@@ -236,6 +277,7 @@ static void answer(FILE *out, const char *req)
 		char name[32];
 		const struct fm_port *p;
 		uint32_t ps, ls;
+		unsigned mtu = 0;
 		bool admin_up, oper_up;
 		int port;
 
@@ -249,6 +291,8 @@ static void answer(FILE *out, const char *req)
 			return;
 		}
 		read_port_hw(p, &ps, &ls);
+		if (port_mtu(p, &mtu) != FM_OK)
+			mtu = 0;
 		admin_up = port_admin_up[port];
 		oper_up = (ps & FM6000_PORT_STATUS_UP) == FM6000_PORT_STATUS_UP &&
 			  (ls & 0x940u) == 0x940u;
@@ -259,10 +303,43 @@ static void answer(FILE *out, const char *req)
 			"\"OperUp\":%s,"
 			"\"SpeedMbps\":10000,"
 			"\"FullDuplex\":true,"
-			"\"MTU\":9216}}\n",
+			"\"MTU\":%u}}\n",
 			name,
 			admin_up ? "true" : "false",
-			oper_up  ? "true" : "false");
+			oper_up  ? "true" : "false", mtu);
+		return;
+	}
+
+	/* port.mtu: the largest frame the port's MAC accepts. */
+	if (strstr(req, "\"port.mtu\"") != NULL) {
+		char name[32];
+		const struct fm_port *p;
+		long mtu = req_int(req, "mtu", 0);
+		int port, rv;
+
+		if (req_str(req, "name", name, sizeof(name)) == NULL) {
+			fprintf(out, "{\"ok\":false,\"error\":\"missing name\"}\n");
+			return;
+		}
+		if ((port = port_from_name(name)) == 0 ||
+		    (p = fm_port_lookup(port)) == NULL) {
+			fprintf(out, "{\"ok\":false,\"error\":\"unknown port\"}\n");
+			return;
+		}
+		if (mtu < (long)PORT_MTU_MIN || mtu > (long)PORT_MTU_MAX) {
+			fprintf(out, "{\"ok\":false,\"error\":\"mtu must be %u..%u\"}\n",
+				PORT_MTU_MIN, PORT_MTU_MAX);
+			return;
+		}
+		if (sock_dev == NULL) {
+			fprintf(out, "{\"ok\":false,\"error\":\"no chip attached\"}\n");
+			return;
+		}
+		pthread_mutex_lock(&fm_cfg_lock);
+		rv = set_port_mtu(p, (unsigned)mtu);
+		pthread_mutex_unlock(&fm_cfg_lock);
+		fprintf(out, rv == FM_OK ? "{\"ok\":true,\"result\":{}}\n"
+					 : "{\"ok\":false,\"error\":\"write failed\"}\n");
 		return;
 	}
 
@@ -396,7 +473,7 @@ static void answer(FILE *out, const char *req)
 	 */
 	fprintf(out,
 		"{\"ok\":false,\"error\":\"not supported by this datapath: "
-		"the fm6000 port does not forward yet\",\"unsupported\":true}\n");
+		"the fm6000 port does not implement this operation yet\",\"unsupported\":true}\n");
 }
 
 static void *serve(void *arg)

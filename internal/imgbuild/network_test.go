@@ -250,6 +250,8 @@ mlag on peer-link po1 peer-address 192.0.2.2
 gateway vlan10 10.0.10.254/24
 gateway mac 00:00:5e:00:01:07
 lacp system-priority 100
+interface swp3 mtu 1600
+interface swp4 up
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -276,6 +278,7 @@ lacp system-priority 100
 		"switchport swp1 access 10\n",
 		"switchport swp2 trunk 10,20 native 1\n",
 		"svi add 10\n",
+		"interface swp3 mtu 1600\n", "interface swp4 up\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the CLI was never asked %q; it was asked:\n%s", strings.TrimSpace(want), got)
