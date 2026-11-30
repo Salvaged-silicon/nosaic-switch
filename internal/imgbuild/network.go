@@ -199,11 +199,12 @@ fi
 # $1 = "quiet" while waiting for the datapath, whose ports do not exist yet.
 apply_vlans() {
 command -v nosaic >/dev/null 2>&1 || return 0
-grep -Eq '^(vlan|switchport|lag|lacp|stp|mlag|gateway|mac|lldp|vxlan|interface)[[:space:]]|^iface[[:space:]]+vlan[0-9]' "$CONF" || return 0
+grep -Eq '^(vlan|switchport|lag|lacp|stp|mlag|gateway|mac|lldp|vxlan|gnmi|interface)[[:space:]]|^iface[[:space:]]+vlan[0-9]' "$CONF" || return 0
 # The LACP system priority first: every LAG negotiates with it from the start.
-# The MAC aging time and LLDP settings with it.
+# The MAC aging time, LLDP and gNMI settings with it -- none of them has a
+# second line that has to come after the first.
 while read -r kind rest; do
-    case "$kind" in lacp|mac|lldp) ;; *) continue ;; esac
+    case "$kind" in lacp|mac|lldp|gnmi) ;; *) continue ;; esac
     [ -n "$rest" ] || continue
     # shellcheck disable=SC2086 -- rest is the arguments, word-split on purpose
     out=$(nosaic $kind $rest 2>&1) || say "$kind $rest FAILED: $out" "$1"

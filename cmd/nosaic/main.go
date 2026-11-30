@@ -57,7 +57,7 @@ building (on a build host)
   docs index                   regenerate the board index
 
 on a running switch
-  show ports | counters | cpu | routes | vlans | lags | stp | mac | mlag | gateways | lldp | vxlan | acl | caps
+  show ports | counters | cpu | routes | vlans | lags | stp | mac | mlag | gateways | lldp | vxlan | gnmi | acl | caps
                                what the datapath is doing
   interface <name> up|down     administrative state
   interface <name> mtu <n>     set the MTU
@@ -95,6 +95,8 @@ on a running switch
   bgp <asn|neighbor|evpn|vrf|clear> ...
                                BGP & EVPN control plane (FRR)
   bfd <profile|peer> ...       BFD fast-failover timers and peers (FRR)
+  gnmi listen <addr:port> | tls cert <path> key <path> | insecure on|off | run
+                               stream port stats off the box over gNMI; see docs/portstats.md
   verify contract              run the switchapi conformance suite on this datapath
   verify ports                 what Linux believes against what the chip holds, per port
   verify routes                the kernel's routing table against the chip's forwarding table
@@ -234,6 +236,12 @@ func main() {
 
 	case "bfd":
 		if err := bfdCmd(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "gnmi":
+		if err := gnmiCmd(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
 			os.Exit(1)
 		}
@@ -1206,6 +1214,9 @@ func showCmd(c *nosdclient.Client, what string, rest []string) error {
 
 	case "bfd":
 		return showBFDCmd(w)
+
+	case "gnmi":
+		return showGNMICmd(w)
 
 	case "routes":
 		routes, err := c.Routes()

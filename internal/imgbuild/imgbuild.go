@@ -1231,6 +1231,21 @@ poweroff -f
 			// console for a few seconds of work.
 			Verbose: true,
 		})
+
+		// gNMI streaming export, started for any board with the Go CLI: the
+		// AS5610's C CLI has no gRPC stack to build one with, and never will
+		// on 32-bit big-endian PowerPC. Idle, not absent, until an operator
+		// sets a listen address -- Supervise's own reconcile loop notices a
+		// configured gnmi_listen within one interval and starts the
+		// listener, the same way the datapath notices a network.conf change.
+		if haveGoCLI {
+			services = append(services, svcgen.Service{
+				Name:    "gnmi",
+				Exec:    "/usr/bin/nosaic gnmi run",
+				After:   []string{"nosd"},
+				Restart: "always",
+			})
+		}
 	}
 
 	consoleGetty := svcgen.Service{
