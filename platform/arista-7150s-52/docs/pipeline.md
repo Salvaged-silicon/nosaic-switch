@@ -83,6 +83,88 @@ ECMP, VLANs/SVIs, learning) and the suite's cases:
 5. When the suite matches the baseline, make it the default and take the
    capture's writes out of the replay.
 
+## NOSaic's L3AR and L2AR: the design (draft, 2026-11-30)
+
+Decided 2026-11-30: NOSaic writes its own L3AR and L2AR (and drops the
+FFU's control-plane slices) from what it needs, rather than regenerating
+the capture's 144 + ~500 rules decision for decision. Behaviour may differ
+from the capture where NOSaic does not need a feature. The acceptance
+test stays the pipeline suite.
+
+Every other stage the two connect is already NOSaic's: parser (`ucode.c`),
+mapper classes (`mapper.c`), FIB and next hops (`routed.c`), GLORT map
+and L2F (`dmask.c`), MOD (`mod.c`). The reference for what each mux can
+select is the datasheet's 5.10.7 (Tables 5-37 to 5-48), 5.11.7 and 5.17.
+
+### The constraint that shapes it
+
+L2AR's TCAM sees nothing L3AR computed except ACTION_FLAGS[51:0] and
+ACTION_DATA.W8F -- no next hop, no FFU data, no mapper address classes
+(Table 5-71). It does see the MAC-table results, L2F's ISTATE, SMASK, the
+DGLORT, and the mapper's DMAC/SMAC/EtherType classes directly. So:
+
+- **L3AR classifies, L2AR disposes.** L3AR does what needs L3 knowledge
+  -- route, receive, TTL, IP exceptions, the IP control protocols -- and
+  writes one *disposition* into flags 51..44. L2AR combines it with what
+  only it sees, and decides where the frame goes, whether it learns, and
+  what MOD is told.
+- **Fixed-function flag ranges are set on purpose.** FORWARD_FLAGS
+  (33..24) and TAIL_FLAGS (43..34) drive the scheduler, policers and
+  MAC-table writes (Tables 5-76, 5-77). L3AR's default rule clears them.
+  L2AR sets MA_WriteBack / MA_WriteNew (41, 42) for learning, and nothing
+  else there. The mapper's flags 40..43 would otherwise land on policer
+  credit and MAC writes.
+
+### Flags
+
+| Bits | At L3AR input | NOSaic's use at L3AR output |
+|---|---|---|
+| 23..0 | parser (`ucode.c` FL_*) | MOD_FLAGS: kept where MOD reads them (3 F64, 4 tag-in, 8 IP, 9 IPv6, 23 tag); L3AR adds 14/16/17 for a routed frame; L2AR adds the CPU trap codes 5/18/20 |
+| 33..24 | parser scratch (26 ARP, 27 fragment, 28 TCP) | FORWARD_FLAGS: all 0 (cut-through as SAF_MATRIX allows) |
+| 43..34 | parser 34/35 PAUSE, 36..39 errors; mapper 40..43 | TAIL_FLAGS: 34/35 kept (PAUSE handling is fixed-function); the rest 0 |
+| 51..44 | mapper 44, FFU 45..48 (Switch, Route), next hop 49..51 | the disposition: 47..44 class, 51..48 reason |
+
+Dispositions (class in 47..44):
+
+| Class | Meaning | L2AR does |
+|---|---|---|
+| 0 | none of the below: L2, switch it | MAC lookup; known unicast to its port, else flood the VLAN; learn on switch ports |
+| 1 | route: FFU_Route, next-hop tag 0, TTL > 1 | forward as L3AR set it (the routed VLAN) |
+| 2 | receive: for the switch (next-hop tag 4, or a local address) | to the CPU, reason in 51..48 |
+| 3 | IP exception: TTL <= 1 on a routed frame, bad checksum, options | TTL: to the CPU; checksum: drop |
+| 4 | IP control plane: OSPF 224.0.0.5/6 and ff02::5/6, ND/RA, IGMP | to the CPU |
+| 5 | drop: foreign DMAC on a routed port, IPv4 multicast outside 224.0.0.0/24 | drop |
+| 6 | from the CPU, directed (F64 DGLORT set) | to that DGLORT, no lookup |
+| 7 | from the CPU, through the pipeline (SVI) | as class 0 in the frame's VLAN |
+
+L2-only control traffic -- ARP, LLDP, LACP, STP, IS-IS, broadcast on a
+routed port -- is L2AR's to recognise, from the mapper's DMAC class and
+EtherType class, which it sees.
+
+### Routing without MAC-table entries
+
+A routed frame's egress is its next hop: the DMAC goes to MOD (MOD_DATA
+W16F/E/D from NEXTHOP_DATA W16C/B/A) and the egress VLAN is NEXTHOP W12A,
+the port's routed VLAN (1006, 1007, ...). L3AR sets the DGLORT to the
+flood GLORT 0xfffe. L2F's egress VLAN stage then leaves exactly the one
+port, since each routed VLAN's only front-panel member is its port (as
+`routed.c` writes it). The routed ports need no MAC-table entries for
+their neighbours, and learn nothing.
+
+### Order of work
+
+1. ~~l3arsim.py~~ (b5262f3). L2AR has l2arsim.py.
+2. Spec cases for each disposition, as l3arsim/l2arsim inputs (keys built
+   from our parser, mapper and FIB conventions), with the output each must
+   produce.
+3. `l3ar.c`: our L3AR, the disposition classes above -- with EOS's L2AR
+   still in place it cannot be deployed alone, since that L2AR keys on
+   the capture's flag vocabulary.
+4. `l2ar.c` against the same vocabulary; then both together, behind
+   `/mnt/flash/pipeline-nosaic`, on hardware with the suite.
+5. FFU slices 0-2 inert; the remaining captured blocks (ESCHED, policers,
+   sweeper) last.
+
 ## L3AR SetFlags, measured (2026-11-30)
 
 The datasheet gives SetFlags as `ACTION_FLAGS' = ACTION_FLAGS & Mask | Value`
