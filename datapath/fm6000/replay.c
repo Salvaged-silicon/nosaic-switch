@@ -214,6 +214,58 @@ void fm_replay_pipeline_range(unsigned i, uint32_t *lo, uint32_t *hi)
 	*hi = i < NPIPELINE ? pipeline_owned[i].hi : 0;
 }
 
+/*
+ * The FFU under NOSaic's own L3AR (pipeline-nosaic): only what NOSaic puts
+ * there runs. The IPv4 FIB is in the BST slices (fm_fib_program) and the
+ * IPv6 FIB in CAM slices 12-15 (fm_fib6_program); every other CAM slice the
+ * capture filled -- control-plane traps for EOS's L3AR, and routes EOS had
+ * at capture time -- is switched off. Our L3AR does the trapping itself
+ * (l3ar.c), and the stale routes forwarded prefixes the kernel has no route
+ * for (the suite's v4-no-route left on et1). Measured: pipeline suite as
+ * before with these slices off, but v4-no-route, which now reaches the CPU.
+ *
+ * MASTER_VALID is shadowed: a write takes effect only on the FFU_ATOMIC_APPLY
+ * strobe (it reads back unchanged until then). The CAM and action entries
+ * are not.
+ *
+ * The next hops the capture left (1-6 and 8-10, EOS's encoding, read by our
+ * L3AR as garbled MACs) were only ever the targets of those slices: cleared.
+ * Entry 7 is the CPU's receive next hop (fm_fib_init); NOSaic's own start at
+ * FIB_NH_BASE.
+ */
+#define FFU_SLICE_MASTER_VALID(s)	(0x381880u + 0x4000u * (s))
+#define FFU_ATOMIC_APPLY		0x3f0000u
+#define FFU_V6_FIRST			12u	/* routed.c's IPv6 slices, 12..15 */
+#define FFU_V6_LAST			15u
+#define NEXTHOP_W(i, w)			(0x160000u + 2u * (i) + (w))
+
+static int pipeline_ffu(struct fm6000 *d, unsigned *written)
+{
+	unsigned s, i, n = 0;
+	int rv;
+
+	for (s = 0; s < 24u; s++) {
+		if (s >= FFU_V6_FIRST && s <= FFU_V6_LAST)
+			continue;
+		if ((rv = fm_wr(d, FFU_SLICE_MASTER_VALID(s), 0)) != FM_OK)
+			return rv;
+		n++;
+	}
+	if ((rv = fm_wr(d, FFU_ATOMIC_APPLY, 1)) != FM_OK)
+		return rv;
+	n++;
+	for (i = 1; i <= 10u; i++) {
+		if (i == 7u)
+			continue;
+		if ((rv = fm_wr(d, NEXTHOP_W(i, 0), 0)) != FM_OK ||
+		    (rv = fm_wr(d, NEXTHOP_W(i, 1), 0)) != FM_OK)
+			return rv;
+		n += 2;
+	}
+	*written = n;
+	return FM_OK;
+}
+
 int fm_replay_generate(struct fm6000 *d, unsigned *written)
 {
 	uint8_t mac[6];
@@ -277,6 +329,9 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 			return rv;
 		total += n;
 		if ((rv = fm_l2ar_load(d, &l2, &n)) != FM_OK)
+			return rv;
+		total += n;
+		if ((rv = pipeline_ffu(d, &n)) != FM_OK)
 			return rv;
 		total += n;
 	}
