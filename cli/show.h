@@ -58,4 +58,11 @@ int nosaic_show_gateways(void);
  * which is the capability model rather than a gap in it. */
 int nosaic_show_dma(void);
 
+/* PortCounters (switchapi 1.0): the chip's own per-port MIB. */
+int nosaic_show_counters(void);
+
+/* PortCPUCounters (switchapi 1.14): traffic to and from the control plane,
+ * per port -- read straight off each port's own tap device. */
+int nosaic_show_cpu(void);
+
 #endif

@@ -106,6 +106,7 @@ static void iproc_miss_record(uint32_t addr, const char *how)
 #include <shared/bsltypes.h>
 #include <shared/bslext.h>
 #include <bcm/port.h>
+#include <bcm/stat.h>
 #include <bcm/stg.h>
 #include <bcm/vlan.h>
 #include <bcm/link.h>
@@ -602,6 +603,16 @@ int nosaic_helix4_sdk_bcm_init(int unit)
 			"names it.\n", unit, rv, soc_errmsg(rv));
 		return -1;
 	}
+
+	/* Without this the SDK's counter thread never runs and every port
+	 * counter reads zero, which looks exactly like an idle port -- see
+	 * td2/sdk.c for the diagnosis this cost there. */
+	printf("  bcm_stat_init...\n");
+	rv = bcm_stat_init(unit);
+	if (rv < 0)
+		fprintf(stderr, TAG ": bcm_stat_init(%d) returned %d (%s); "
+			"port counters will read zero\n", unit, rv, bcm_errmsg(rv));
+
 	return 0;
 }
 

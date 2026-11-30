@@ -44,6 +44,8 @@ static const char usage[] =
 "  config files            which files are layered, in order\n"
 "\n"
 "  show ports              the ports, as the datapath reports them\n"
+"  show counters           the chip's own per-port packet/byte/error MIB\n"
+"  show cpu                traffic to and from the control plane, per port\n"
 "  show routes             the chip's forwarding table\n"
 "  show acl                the access-list rules and what each has matched\n"
 "  show vlans              the VLANs, their members and their SVIs\n"
@@ -432,7 +434,11 @@ int main(int argc, char **argv)
 			return nosaic_show_mlag();
 		if (argc > 2 && strcmp(argv[2], "gateways") == 0)
 			return nosaic_show_gateways();
-		fprintf(stderr, "usage: nosaic show <ports|routes|vlans|lags|stp|mlag|gateways|acl|caps>\n");
+		if (argc > 2 && strcmp(argv[2], "counters") == 0)
+			return nosaic_show_counters();
+		if (argc > 2 && strcmp(argv[2], "cpu") == 0)
+			return nosaic_show_cpu();
+		fprintf(stderr, "usage: nosaic show <ports|counters|cpu|routes|vlans|lags|stp|mlag|gateways|acl|caps>\n");
 		return 2;
 	}
 	if (strcmp(argv[1], "acl") == 0)

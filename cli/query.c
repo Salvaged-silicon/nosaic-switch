@@ -140,6 +140,17 @@ int nosaic_jint(const char *rec, const char *key, int missing)
 	return atoi(p + strlen(pat));
 }
 
+unsigned long long nosaic_jllu(const char *rec, const char *key, unsigned long long missing)
+{
+	char pat[64];
+	const char *p;
+
+	snprintf(pat, sizeof(pat), "\"%s\":", key);
+	if ((p = strstr(rec, pat)) == NULL)
+		return missing;
+	return strtoull(p + strlen(pat), NULL, 10);
+}
+
 void nosaic_jstr(const char *rec, const char *key, char *out, size_t len)
 {
 	char pat[64];
