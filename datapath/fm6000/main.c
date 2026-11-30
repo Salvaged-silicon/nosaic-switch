@@ -70,6 +70,7 @@ static void kmsg(const char *msg)
 #include "vlan.h"
 #include "replay.h"
 #include "mtu.h"
+#include "sram.h"
 #include "portmap.h"
 #include "regs.h"
 #include "saf.h"
@@ -696,6 +697,10 @@ static int g_player348;
 static int g_wd_fwd_hb;
 static int g_late2000;
 static int g_p3;
+#define COLD_OWNFILL	0x1u	/* cold-trial ownfill (cold_trial_load) */
+#define COLD_NOP3	0x2u
+#define COLD_NOP2T	0x4u
+static unsigned g_cold_trial;
 static int g_epl354;	/* install354: also play EOS EPL writes */	/* install353: also play EOS trace 661176-end */	/* install352: EOS final SWEEPER_CFG_4=0x2000 after DMA init */	/* install351: heartbeats left before the watchdog is disarmed */
 
 static void restore_bar_cmd(void);
@@ -3584,6 +3589,30 @@ static int start_forwarding(struct fm6000 *d)
 						int bm_polls = 0;
 					for (k = 0; k < sizeof fm_eos_player / sizeof fm_eos_player[0]; k++) {
 						const uint32_t *e = fm_eos_player[k];
+
+						/* The capture's SBus status-read loop (entries 0..2751:
+						 * op 0x22 on devices 1-4, registers 0x00 and 0x0f, 86
+						 * rounds, nothing written) is not played: the boot is
+						 * the same without it (cold-trial nosbus, install414). */
+						if (e[1] >= 0x00f000u && e[1] <= 0x00f002u)
+							continue;
+						/* cold-trial ownfill: at the capture's first CRM write, our
+						 * SRAM initialisation instead, and none of its CRM traffic */
+						if ((g_cold_trial & COLD_OWNFILL) && e[1] >= 0x01f000u && e[1] < 0x01f300u) {
+							static int done;
+
+							if (!done) {
+								unsigned bad = 0;
+								int frv = fm_sram_fill(d, &bad);
+
+								done = 1;
+								snprintf(b343, sizeof b343, "nosd-fm6000: cold-trial ownfill: %u SRAM fills rv=%d%s%s fc=0x%x",
+									 fm_sram_nfills, frv, frv ? " at " : "",
+									 frv ? fm_sram_fills[bad].name : "", fc_read_safe(d));
+								kmsg(b343);
+							}
+							continue;
+						}
 						/* install363: on a marched chip, skip EOS's CM_QUEUE_STATE_INIT
 						 * (0x118800) CRM fills -- that fill kills a marched chip. */
 						if (bistlate && kb1 > kb0 && e[0] == 0 && e[1] == 0x01f080u) {
@@ -4206,7 +4235,11 @@ static int start_forwarding(struct fm6000 *d)
 						kmsg(b348);
 						for (k = rlo[r]; k < rhi[r]; k++) {
 							const uint32_t *e = fm_eos_player2[k];
-							if (e[0] == 0 && !(g_own && fm_replay_owned(e[1])))
+							if (e[0] == 0 && (g_cold_trial & COLD_NOP2T) &&
+							    ((e[1] >= 0x01c049u && e[1] <= 0x01c04cu) ||
+							     (e[1] >= 0x028010u && e[1] <= 0x028022u)))
+								own_skipped++;	/* cold-trial nop2t */
+							else if (e[0] == 0 && !(g_own && fm_replay_owned(e[1])))
 								(void)fm_wr(d, e[1], e[2]);
 							else if (e[0] == 0)
 								own_skipped++;
@@ -4221,7 +4254,9 @@ static int start_forwarding(struct fm6000 *d)
 							}
 						}
 					}
-					if (g_p3) {
+					if (g_p3 && (g_cold_trial & COLD_NOP3))
+						kmsg("nosd-fm6000: cold-trial nop3: player3 not played");
+					if (g_p3 && !(g_cold_trial & COLD_NOP3)) {
 						size_t n3 = sizeof fm_eos_player3 / sizeof fm_eos_player3[0], j;
 						for (j = 0; j < n3; j++) {
 							const uint32_t *e = fm_eos_player3[j];
@@ -4639,6 +4674,43 @@ static void usage(void)
 		FM_DEFAULT_WAIT_SECS);
 }
 
+/*
+ * Cold-boot trials: /mnt/flash/cold-trial holds tokens naming a part of the
+ * captured cold boot to replace with NOSaic's own (or drop). It is read and
+ * DELETED before the chip is touched, so a trial that hangs the box costs one
+ * power cycle: the next boot is the normal one.
+ *	ownfill	the SRAMs initialised by sram.c (NOSaic's table list, the
+ *		geometry from the register header) in place of the capture's
+ *		129 CRM fills
+ *	nop3	player3 not played: what our ownership table still let through
+ *		of it is EOS's run-time state (semaphores, its VLANs' tagging,
+ *		lock entries, slow-port flags, interrupt masks, MSB_CFG)
+ *	nop2t	player2's SWEEPER_CFG words 1-4 and FC_MRL writes not played:
+ *		the timers stay as the cold boot set them
+ * (nosbus, the first, passed and is now the default -- below)
+ */
+
+static void cold_trial_load(void)
+{
+	FILE *f = fopen("/mnt/flash/cold-trial", "r");
+	char tok[32], b[160];
+
+	if (f == NULL)
+		return;
+	while (fscanf(f, "%31s", tok) == 1)
+		if (strcmp(tok, "ownfill") == 0)
+			g_cold_trial |= COLD_OWNFILL;
+		else if (strcmp(tok, "nop3") == 0)
+			g_cold_trial |= COLD_NOP3;
+		else if (strcmp(tok, "nop2t") == 0)
+			g_cold_trial |= COLD_NOP2T;
+	fclose(f);
+	(void)unlink("/mnt/flash/cold-trial");
+	sync();
+	snprintf(b, sizeof b, "nosd-fm6000: cold-trial: 0x%x (flag file consumed)", g_cold_trial);
+	kmsg(b);
+}
+
 int main(int argc, char **argv)
 {
 	struct fm6000 dev;
@@ -4647,6 +4719,7 @@ int main(int argc, char **argv)
 	const char *scd_slot = NULL;
 	int wait_secs = FM_DEFAULT_WAIT_SECS;
 
+	cold_trial_load();
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--slot") == 0 && i + 1 < argc)
 			slot = argv[++i];
