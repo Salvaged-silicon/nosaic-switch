@@ -204,4 +204,7 @@ int fm_ssched_ring_init(struct fm6000 *d, unsigned flags, int *circulating,
 
 int fm_ssched_tx_reload(struct fm6000 *d, unsigned flags);
 
+/* ssched_ring[]: the 64-token schedule (ring_own.c) */
+const unsigned char *fm_ssched_ring(unsigned *n);
+
 #endif /* NOSAIC_FM6000_SSCHED_H */

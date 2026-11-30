@@ -30,7 +30,7 @@ CFLAGS  += -DNOSAIC_QUERY_DRIVER=\"fm6000\"
 LDLIBS  += -lpthread
 
 COMMON_OBJS       = pci.o sbus.o spico.o serdes.o bist.o saf.o esched.o ssched.o cmwm.o cmrest.o parser.o lbs.o mrl.o crm.o memfill.o
-DAEMON_OBJS       = main.o boot.o pcie_init.o sock.o glort.o l2f.o ffu.o dma.o tap.o routed.o vlan.o replay.o vidtab.o tables.o porttab.o ucode.o inert.o mod.o dmask.o mapper.o l3ar.o l2ar.o ffu_own.o aging.o fdb.o esched_own.o qos_own.o mtu.o glob_own.o sram.o sram_tab.o $(COMMON_OBJS)
+DAEMON_OBJS       = main.o boot.o pcie_init.o sock.o glort.o l2f.o ffu.o dma.o tap.o routed.o vlan.o replay.o vidtab.o tables.o porttab.o ucode.o inert.o mod.o dmask.o mapper.o l3ar.o l2ar.o ffu_own.o aging.o fdb.o esched_own.o qos_own.o mtu.o glob_own.o sram.o sram_tab.o ring_own.o boot_own.o $(COMMON_OBJS)
 PROBE_OBJS        = probe.o boot.o pcie_init.o $(COMMON_OBJS)
 MEMFILL_OBJS      = memfill_main.o boot.o pcie_init.o $(COMMON_OBJS)
 PCIE_INIT_OBJS    = pcie_init_main.o pcie_init.o boot.o $(COMMON_OBJS)
@@ -73,6 +73,8 @@ aging.o: aging.c aging.h pci.h
 fdb.o: fdb.c fdb.h pci.h portmap.h
 esched_own.o: esched_own.c esched_own.h pci.h
 qos_own.o: qos_own.c qos_own.h pci.h
+boot_own.o: boot_own.c boot_own.h boot.h pci.h regs.h
+ring_own.o: ring_own.c ring_own.h regs.h ssched.h
 sram.o: sram.c sram.h pci.h regs.h
 sram_tab.o: sram_tab.c sram.h
 glob_own.o: glob_own.c glob_own.h pci.h

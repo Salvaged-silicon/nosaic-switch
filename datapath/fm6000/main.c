@@ -71,6 +71,8 @@ static void kmsg(const char *msg)
 #include "replay.h"
 #include "mtu.h"
 #include "sram.h"
+#include "ring_own.h"
+#include "boot_own.h"
 #include "portmap.h"
 #include "regs.h"
 #include "saf.h"
@@ -697,9 +699,9 @@ static int g_player348;
 static int g_wd_fwd_hb;
 static int g_late2000;
 static int g_p3;
-#define COLD_OWNFILL	0x1u	/* cold-trial ownfill (cold_trial_load) */
 #define COLD_NOP3	0x2u
 #define COLD_NOP2T	0x4u
+#define COLD_OWNBOOT	0x8u
 static unsigned g_cold_trial;
 static int g_epl354;	/* install354: also play EOS EPL writes */	/* install353: also play EOS trace 661176-end */	/* install352: EOS final SWEEPER_CFG_4=0x2000 after DMA init */	/* install351: heartbeats left before the watchdog is disarmed */
 
@@ -3596,9 +3598,47 @@ static int start_forwarding(struct fm6000 *d)
 						 * the same without it (cold-trial nosbus, install414). */
 						if (e[1] >= 0x00f000u && e[1] <= 0x00f002u)
 							continue;
-						/* cold-trial ownfill: at the capture's first CRM write, our
-						 * SRAM initialisation instead, and none of its CRM traffic */
-						if ((g_cold_trial & COLD_OWNFILL) && e[1] >= 0x01f000u && e[1] < 0x01f300u) {
+						/* cold-trial ownboot: entries 2752..2839 are boot_own.c's */
+						if ((g_cold_trial & COLD_OWNBOOT) && k >= 2752u && k <= 2839u) {
+							if (k == 2752u) {
+								int st = 0, brv = fm_cold_boot_steps(d, &st);
+
+								snprintf(b343, sizeof b343, "nosd-fm6000: cold-trial ownboot: rv=%d step %d fc=0x%x",
+									 brv, st, fc_read_safe(d));
+								kmsg(b343);
+							}
+							continue;
+						}
+						/* The segment scheduler's ring: the capture's first SSCHED
+						 * block (its replace-token clears .. TX INIT_COMPLETE) is
+						 * ring_own.c's (cold-trial ownring, install417: the boot
+						 * and the pipeline suite as before) */
+						if (e[1] >= 0x008000u && e[1] < 0x008080u) {
+							static int ring_state;	/* 0 before, 1 in it, 2 after */
+
+							if (ring_state == 0) {
+								static struct fm_ring_image ri;
+								unsigned q;
+
+								fm_ring_own_build(&ri);
+								for (q = 0; q < ri.n; q++)
+									(void)fm_wr(d, ri.addr[q], ri.val[q]);
+								ring_state = 1;
+								snprintf(b343, sizeof b343, "nosd-fm6000: ring: %u ring writes fc=0x%x",
+									 ri.n, fc_read_safe(d));
+								kmsg(b343);
+							}
+							if (ring_state == 1) {
+								if (e[0] == 0 && e[1] == 0x008021u)
+									ring_state = 2;
+								continue;
+							}
+						}
+						/* The SRAMs: at the capture's first CRM write, NOSaic's own
+						 * initialisation (sram.c) instead, and none of its CRM
+						 * traffic (cold-trial ownfill, install416: the boot as
+						 * before, the pipeline suite as before, FATAL_COUNT 0). */
+						if (e[1] >= 0x01f000u && e[1] < 0x01f300u) {
 							static int done;
 
 							if (!done) {
@@ -3606,7 +3646,7 @@ static int start_forwarding(struct fm6000 *d)
 								int frv = fm_sram_fill(d, &bad);
 
 								done = 1;
-								snprintf(b343, sizeof b343, "nosd-fm6000: cold-trial ownfill: %u SRAM fills rv=%d%s%s fc=0x%x",
+								snprintf(b343, sizeof b343, "nosd-fm6000: sram: %u SRAM fills rv=%d%s%s fc=0x%x",
 									 fm_sram_nfills, frv, frv ? " at " : "",
 									 frv ? fm_sram_fills[bad].name : "", fc_read_safe(d));
 								kmsg(b343);
@@ -4679,15 +4719,15 @@ static void usage(void)
  * captured cold boot to replace with NOSaic's own (or drop). It is read and
  * DELETED before the chip is touched, so a trial that hangs the box costs one
  * power cycle: the next boot is the normal one.
- *	ownfill	the SRAMs initialised by sram.c (NOSaic's table list, the
- *		geometry from the register header) in place of the capture's
- *		129 CRM fills
  *	nop3	player3 not played: what our ownership table still let through
  *		of it is EOS's run-time state (semaphores, its VLANs' tagging,
  *		lock entries, slow-port flags, interrupt masks, MSB_CFG)
+ *	ownboot	the reset, boot-command and PLL steps between the SBus and the
+ *		ring from boot_own.c in place of the capture's (player
+ *		entries 2752..2839), MGMT_SCRATCH and PCI_CFG_CMD dropped
  *	nop2t	player2's SWEEPER_CFG words 1-4 and FC_MRL writes not played:
  *		the timers stay as the cold boot set them
- * (nosbus, the first, passed and is now the default -- below)
+ * (nosbus, ownfill and ownring passed and are now the defaults -- below)
  */
 
 static void cold_trial_load(void)
@@ -4698,8 +4738,8 @@ static void cold_trial_load(void)
 	if (f == NULL)
 		return;
 	while (fscanf(f, "%31s", tok) == 1)
-		if (strcmp(tok, "ownfill") == 0)
-			g_cold_trial |= COLD_OWNFILL;
+		if (strcmp(tok, "ownboot") == 0)
+			g_cold_trial |= COLD_OWNBOOT;
 		else if (strcmp(tok, "nop3") == 0)
 			g_cold_trial |= COLD_NOP3;
 		else if (strcmp(tok, "nop2t") == 0)

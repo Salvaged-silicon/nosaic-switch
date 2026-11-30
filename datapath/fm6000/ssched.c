@@ -126,6 +126,13 @@ static const unsigned char ssched_ring[] = {
 	71, 75, 15, 19,
 };
 
+/* The schedule, for ring_own.c's token-FIFO form of the ring. */
+const unsigned char *fm_ssched_ring(unsigned *n)
+{
+	*n = (unsigned)sizeof ssched_ring;
+	return ssched_ring;
+}
+
 /* The four that keep their slot when idle. */
 static int ssched_locked(unsigned port)
 {
