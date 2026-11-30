@@ -131,8 +131,7 @@ int fm_routed_port(struct fm6000 *d, const struct fm_routed_port *rp)
 			return rv;
 	}
 
-	/* The catch-all destination mask (entry 1 of the first three
-	 * L2F_TABLE_256 copies, which every front-panel GLORT resolves to)
+	/* Spanning-tree index 1 (entry 1 of L2F stages 8-10, dmask.c)
 	 * must include the port, read-modify-write. */
 	for (t = 0; t < 3; t++) {
 		unsigned w;
@@ -205,8 +204,10 @@ int fm_vlan_members(struct fm6000 *d, unsigned vid, const uint32_t mask[3],
 	return wr_n(d, MOD_VLAN1_TX_TAGGED(vid), tagged, 3);
 }
 
-/* Every front-panel GLORT resolves to the catch-all destination mask; a port
- * not in it can never be sent to, whatever VLAN it is in. */
+/* Spanning-tree index 1 -- entry 1 of L2F stages 8-10 (dmask.c) -- must hold
+ * the port, or it is filtered from every frame of a routed or user VLAN.
+ * dmask.c already puts every front port there; this keeps a port that is
+ * added at run time right whatever the tables held. */
 int fm_dmask_add_port(struct fm6000 *d, unsigned hwport)
 {
 	uint32_t v[3];

@@ -2291,7 +2291,12 @@ static int svi_hook(int vid, int add)
 				snprintf(g_fwd.ports[i].name, sizeof g_fwd.ports[i].name, "%s", name);
 				g_fwd.ports[i].fp = 0;
 				g_fwd.ports[i].glort = 0xffffu;	/* never a source GLORT */
-				g_fwd.ports[i].tx_dglort = 1;
+				/* Flood GLORT 0xfffe: every front port, not the
+				 * CPU (dmask.c). The VLAN in the tag, through egress
+				 * VLAN filtering, leaves the VLAN's members. GLORT 1
+				 * was used before -- et1 alone -- so an SVI could only
+				 * reach a VLAN et1 was in. */
+				g_fwd.ports[i].tx_dglort = 0xfffeu;
 				g_fwd.ports[i].tx_vlan = (uint16_t)vid;
 				g_fwd.ports[i].switched = 0;
 				g_fwd.ports[i].svi_vid = vid;

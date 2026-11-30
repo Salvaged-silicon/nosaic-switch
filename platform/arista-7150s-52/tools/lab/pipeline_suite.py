@@ -149,6 +149,10 @@ def main():
     for host, tools in ((SW, '/tmp/sniff'), (AS, '/tmp/sniff /tmp/sendraw')):
         if 'missing' in sh(host, f'for t in {tools}; do [ -x $t ] || echo missing $t; done'):
             sys.exit(f'{host}: {tools} needed -- copy them first (see the docstring)')
+    # Resolve the transit next hops first: on a fresh boot an unresolved
+    # IPv6 neighbour sends the first transit frames to the CPU (a glean),
+    # which reads as a difference that is only timing.
+    sh(SW, f'ping -c 2 -W 1 {PEER1} >/dev/null; ping6 -c 2 -W 1 {PEER1_V6} >/dev/null', timeout=30)
     got = {}
     for mode in ('routed', 'vlan'):
         m = [c for c in cs if c['mode'] == mode]

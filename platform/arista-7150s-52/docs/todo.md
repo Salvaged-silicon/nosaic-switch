@@ -83,6 +83,7 @@ playback then skips those registers and our code writes them afterwards.
 | install385 | + mod: **our own egress modify program** (MOD_CAM, COMMAND, VALUE RAM), router MAC from the chip | 177,829 | not compared by value -- frame for frame in a simulator over 8,368 keys (equal but the PTP edit, [pipeline.md](pipeline.md#ours-datapathfm6000modc)); routed v4/v6 bytes checked on the wire; pipeline suite ok |
 | install386 | + tables: hash key/L3 profiles, FC_MRL_MGMT_CYCLES; inert: statistics action resolution (nothing reads the counters) | 179,093 | hash/MRL every word equal; statistics deliberately inert |
 | install387 | + dmask: **GLORT map and L2 filtering** (GLORT_CAM/RAM, L2F profiles and tables) from the port map | 237,316 | GLORT map, profiles, destination and flood masks equal; spanning-tree and source-port masks hold every front port (the capture's held et1/et2 only); et3 receives and floods into a VLAN |
+| install388 | SVI transmit to flood GLORT 0xfffe (was GLORT 1, et1 alone) | 237,316 | et3 in VLAN 200 with an SVI: 7150S <-> 7050SX2 ping both ways |
 
 Each with pings, OSPF/OSPFv3 Full and IPv4/IPv6 transit through the ASIC.
 install382, measured: 0% loss over 50 pings on et1 and et2, OSPF and OSPFv3
