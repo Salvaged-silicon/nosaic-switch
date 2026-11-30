@@ -49,7 +49,8 @@ CASES = [
     ('for the switch', key(R(IP), True, 4), RECEIVE, 0, CPU, L2L_NONE, DMASK_DEST, (), (14, 16, 17)),
     ('OSPF 224.0.0.5, routed port', key((IP, MCIP, MCAST), True, dip3=DIP_LINK_MCAST), CONTROL, 3, CPU, L2L_NONE, DMASK_DEST, (), ()),
     ('224.0.0.5 on a switch port', key((IP, MCIP, MCAST), False, dip3=DIP_LINK_MCAST), SWITCH, 0, ALL, L2L_SWITCH, DMASK_FULL, (), ()),
-    ('239.1.1.1, routed port', key((IP, MCIP, MCAST), True), DROP, 0, None, L2L_NONE, None, (), ()),
+    # every group: L3_DIP_ID3 cannot pick out 224.0.0.0/24 (l3ar.c, set 2)
+    ('239.1.1.1, routed port', key((IP, MCIP, MCAST), True), CONTROL, 3, CPU, L2L_NONE, DMASK_DEST, (), ()),
     ('IPv6 ND multicast, routed port', key((IP, IPV6, MCIP, MCAST), True), CONTROL, 3, CPU, L2L_NONE, DMASK_DEST, (), ()),
     ('bad IPv4 checksum', key((IP, CSUM), False), DROP, 2, None, L2L_NONE, None, (), ()),
     ('foreign unicast DMAC, routed port', key((IP,), True), DROP, 0, None, L2L_NONE, None, (), ()),
@@ -67,6 +68,11 @@ def main():
         a, v = l.split(); img[int(a, 16)] = int(v, 16)
     p = L.Prog(img)
     bad = 0
+    # the simulator compares the whole key; the chip only the key sets that
+    # L3AR_KEY_CFG enables -- with fewer than four, nothing below holds
+    if img.get(0x11001) != 0xf:
+        print(f'FAIL L3AR_KEY_CFG {img.get(0x11001, 0):#x}: key sets 1-3 off, the cases below are not what the chip does')
+        bad += 1
     for name, k, cls, why, dg, l2l, dmask, on, off in CASES:
         o = L.run(p, k); f = o['flags']; errs = []
         if (f >> 44) & 15 != cls: errs.append(f'class {(f >> 44) & 15} want {cls}')
@@ -93,7 +99,7 @@ def main():
         bad += bool(errs)
     # a front port's source GLORT comes from FFU W16A (W16A_TOP = 2); a
     # frame from the CPU keeps its tag's
-    for name, k, want in (('front port: SGLORT from FFU W16A', key((IP,)) | 2 << L.KEYF['FFU_DATA_W16A_TOP'][0], (2, 0x0fff)),
+    for name, k, want in (('front port: SGLORT muxed after set 0', key((IP,)), (0, 0xffff)),
                           ('from the CPU: the tag\'s SGLORT', key((ISL, DGLORT)) | 2 << L.KEYF['FFU_DATA_W16A_TOP'][0], (0, 0xffff))):
         g = prof(L.run(p, k), 'SGLORT'); got = (g.get('Select_SGLORT', 0), g.get('Mask_SGLORT', 0))
         print(('ok  ' if got == want else 'FAIL') + f' {name}' + ('' if got == want else f': {g}'))

@@ -2,6 +2,9 @@
 """An L3AR simulator per datasheet 331496-002 section 5.10, over a register
 image (dict addr -> word).
 
+L3AR_KEY_CFG decides which of the key's four 64-bit sets are compared at
+all; bits of a disabled set match anything.
+
 Five precedence sets of 32 rules over a 256-bit key (L3AR_CAM_KEYS). In each
 set the highest-numbered matching rule wins; the sets apply in order, so a
 later set's action overrides an earlier one's. L3AR_ACTION_CFG[set] gates
@@ -50,6 +53,13 @@ class Prog:
     def __init__(self, img):
         g = lambda reg, *i: F.decode(reg, F.words(img, reg, *i), skip_zero=False)
         self.slice_cfg = img.get(F.addr('L3AR_SLICE_CFG'), 0)
+        # L3AR_KEY_CFG.EnableKeySet[3:0]: which 64-bit key sets the CAMs
+        # compare. A disabled set's bits match anything (measured: with 0
+        # -- it reads back 1, so set 0 is always on -- rules ignored every
+        # condition above bit 63, and ISL_SGLORT reached the actions as 0).
+        kc = (img.get(F.addr('L3AR_KEY_CFG'), 0) | 1) & 0xf
+        self.key_cfg = kc
+        self.compared = sum(((1 << 64) - 1) << (64 * k) for k in range(4) if kc >> k & 1)
         self.action_cfg = [img.get(F.addr('L3AR_ACTION_CFG', s), 0) for s in range(5)]
         self.profiles = {}
         for nm in MUX:
@@ -87,7 +97,7 @@ def run(p, key):
         win = None
         for r in range(31, -1, -1):
             ru = p.rules[s][r]
-            if ru and match(key, ru[0], ru[1]):
+            if ru and match(key, ru[0] | ~p.compared, ru[1] | ~p.compared):
                 win = (r, ru[2]); break
         if win is None:
             continue

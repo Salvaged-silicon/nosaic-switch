@@ -445,7 +445,13 @@ static void rx_deliver(void *ctx, const uint8_t *frame, uint16_t len)
 	sglort = fm_f64_sglort(frame, len);
 
 	/* Log first 8 frames with hex dump; every 100th unknown for diagnosis. */
-	if (rx_total <= 32 || (rx_unknown > 0 && rx_unknown % 100 == 0)) {
+	/* Diagnosis: while /tmp/rx-trace exists, every frame not sourced from
+	 * our own router MAC is logged too (the CPU's own floods come back);
+	 * with /tmp/rx-trace-all, those as well. */
+	if (rx_total <= 32 || (rx_unknown > 0 && rx_unknown % 100 == 0) ||
+	    ((!g_have_router_mac || memcmp(frame + 6, g_router_mac, 6) != 0) &&
+	     access("/tmp/rx-trace", F_OK) == 0) ||
+	    access("/tmp/rx-trace-all", F_OK) == 0) {
 		uint16_t dump = len < 24 ? len : 24;
 		uint16_t k;
 		fprintf(stderr, "nosd-fm6000: DMA RX #%lu: sglort=%u len=%u bytes[0..%u]:",

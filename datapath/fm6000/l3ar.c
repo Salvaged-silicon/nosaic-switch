@@ -28,8 +28,8 @@
  *        other IPv4 multicast    DROP
  *        bad header checksum     DROP (CHECKSUM), any port
  *   3  a routed port's unicast to someone else: DROP
- *   4  the source GLORT of a front-port frame: FFU_DATA.W16A[11:0] (the
- *      FFU writes it, W16A[15:12] = 2; ISL_SGLORT is 0 without an F64 tag)
+ *   4  the source GLORT of a front-port frame, muxed again here: ISL_SGLORT
+ *      is the port's only after set 0 ("post-association")
  *      frames from the CPU (sets 1-3 exclude them)
  *        F64 + DGLORT            CPU_DIRECTED: no lookup, to the tag's DGLORT
  *        F64, none               CPU_SWITCHED: looked up as switched
@@ -82,8 +82,8 @@ static const struct ptab ptab[P_N] = {
 /* ---- key fields (L3AR_CAM_KEYS) ---- */
 #define K_FLAGS			0	/* [51:0] */
 #define K_SRC_PORT_ID4		59	/* [66:59] */
-#define K_NEXTHOP_TAG		172	/* [179:172] */
-#define K_L3_DIP_ID3		101	/* [105:101] */
+#define K_NEXTHOP_TAG		172	/* [179:172]; ours is [175:172], the next hop's TAG[3:0] --
+					   the rest carries other things (EOS tests 0x40, 0x30) */
 #define K_FFU_W16A_TOP		156	/* [159:156] */
 
 /* Flags at L3AR input: the parser's (ucode.c FL_*), mapper, FFU, next hop. */
@@ -105,9 +105,6 @@ static const struct ptab ptab[P_N] = {
 #define M_TTL		14
 #define M_SMAC		16
 #define M_DMAC		17
-
-/* The mapper's DIP class for 224.0.0.0/24 (mapper.c). */
-#define DIP_LINK_MCAST	3
 
 /* ---- profiles ---- */
 enum { DG_PASS, DG_FLOOD, DG_CPU, DG_FLOOD_ALL };
@@ -362,7 +359,7 @@ int fm_l3ar_build(struct fm_l3ar_image *img)
 
 	/* set 1: routing */
 	NEW(); FLAG(&c, F_ISL, 0); FLAG(&c, F_FFU_ROUTE, 1); FLAG(&c, F_ROUTER_DMAC, 1);
-	want(&c, K_NEXTHOP_TAG, 8, 0);
+	want(&c, K_NEXTHOP_TAG, 4, 0);
 	act_init(&a, keep_all_but_disp,
 		 DISP(FM_DISP_ROUTE, 0) | 1ull << M_TTL | 1ull << M_SMAC | 1ull << M_DMAC);
 	a.mux[P_VID] = VID_NEXTHOP;
@@ -372,28 +369,27 @@ int fm_l3ar_build(struct fm_l3ar_image *img)
 	a.dmask = FM_DMASK_FULL;
 	RULE(1);
 	NEW(); FLAG(&c, F_ISL, 0); FLAG(&c, F_FFU_ROUTE, 1); FLAG(&c, F_ROUTER_DMAC, 1);
-	want(&c, K_NEXTHOP_TAG, 8, 4);
+	want(&c, K_NEXTHOP_TAG, 4, 4);
 	act_init(&a, keep_all_but_disp, DISP(FM_DISP_RECEIVE, 0));
 	a.mux[P_DGLORT] = DG_CPU;
 	a.l2l = FM_L2L_NONE;
 	a.dmask = FM_DMASK_DEST_ONLY;
 	RULE(1);
 	NEW(); FLAG(&c, F_ISL, 0); FLAG(&c, F_FFU_ROUTE, 1); FLAG(&c, F_ROUTER_DMAC, 1);
-	FLAG(&c, F_TTL_LOW, 1); want(&c, K_NEXTHOP_TAG, 8, 0);
+	FLAG(&c, F_TTL_LOW, 1); want(&c, K_NEXTHOP_TAG, 4, 0);
 	act_init(&a, keep_all_but_disp, DISP(FM_DISP_IP_EXCEPTION, FM_REASON_TTL));
 	a.mux[P_DGLORT] = DG_CPU;
 	a.l2l = FM_L2L_NONE;
 	a.dmask = FM_DMASK_DEST_ONLY;
 	RULE(1);
 
-	/* set 2: IP on a routed port; bad checksums anywhere */
+	/* set 2: IP on a routed port; bad checksums anywhere. IPv4 multicast
+	 * on a routed port goes to the CPU whatever the group, as IPv6's does:
+	 * L3_DIP_ID3 reads 0 for 224.0.0.5 (measured, every bit, with all key
+	 * sets on), so the mapper's DIP classes cannot tell link-local groups
+	 * from the rest here. */
 	NEW(); FLAG(&c, F_ISL, 0); FLAG(&c, F_IP, 1); FLAG(&c, F_IPV6, 0); FLAG(&c, F_MCIP, 1);
 	want(&c, K_SRC_PORT_ID4, 1, 1);
-	act_init(&a, keep_unrouted, DISP(FM_DISP_DROP, 0));
-	a.l2l = FM_L2L_NONE;
-	RULE(2);
-	NEW(); FLAG(&c, F_ISL, 0); FLAG(&c, F_IP, 1); FLAG(&c, F_IPV6, 0); FLAG(&c, F_MCIP, 1);
-	want(&c, K_SRC_PORT_ID4, 1, 1); want(&c, K_L3_DIP_ID3, 5, DIP_LINK_MCAST);
 	act_init(&a, keep_unrouted, DISP(FM_DISP_IP_CONTROL, FM_REASON_LINK_MCAST));
 	a.mux[P_DGLORT] = DG_CPU;
 	a.l2l = FM_L2L_NONE;
@@ -418,12 +414,15 @@ int fm_l3ar_build(struct fm_l3ar_image *img)
 	a.l2l = FM_L2L_NONE;
 	RULE(3);
 
-	/* set 4: a front port's source GLORT -- ISL_SGLORT is 0 for a frame
-	 * without an F64 tag; the FFU gives the port's GLORT in W16A, marked
-	 * by W16A[15:12] = 2. Exclusive with the CPU rules below (F64 = 0). */
-	NEW(); FLAG(&c, F_ISL, 0); want(&c, K_FFU_W16A_TOP, 4, 2);
+	/* set 4: a front port's source GLORT. ISL_SGLORT is the port's only
+	 * "post-association": muxed in set 0 it reads 0 for a frame without an
+	 * F64 tag, in a later set the port's GLORT (measured: the capture does
+	 * all its SGLORT/CSGLORT muxing in set 1; ours in set 0 read 0, and
+	 * disabling the capture's set 1 loses the GLORT). So it is muxed here,
+	 * not with the defaults. Exclusive with the CPU rules below (F64 = 0). */
+	NEW(); FLAG(&c, F_ISL, 0);
 	act_init(&a, FL52, 0);
-	a.mux[P_SGLORT] = SG_FFU_W16A;
+	a.mux[P_SGLORT] = SG_PASS;
 	a.mux[P_CSGLORT] = 0;
 	RULE(4);
 
@@ -445,9 +444,13 @@ int fm_l3ar_build(struct fm_l3ar_image *img)
 			act_init(&a, FL52, 0);
 			rule(img, s, r, NULL, &a);
 		}
-	/* no chaining, no slice disabled, every RAM in every set */
+	/* no chaining, no slice disabled, every RAM in every set -- and all
+	 * four 64-bit key sets enabled (KEY_CFG.EnableKeySet[3:0]). With 0 only
+	 * key set 0 is compared: every condition in key sets 1-3 is ignored,
+	 * and ISL_SGLORT reaches the actions as 0 (measured: the CPU's F64
+	 * W16A read 0 for every port until this was 0xf). */
 	emit(img, SLICE_CFG, 0);
-	emit(img, KEY_CFG, 0);
+	emit(img, KEY_CFG, 0xf);
 	for (s = 0; s < 5; s++)
 		emit(img, ACTION_CFG(s), 0x1f);
 	return img->n <= sizeof img->addr / sizeof img->addr[0] ? 0 : -1;
