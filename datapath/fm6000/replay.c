@@ -62,6 +62,7 @@
 #include "cmrest.h"
 #include "cmwm.h"
 #include "dmask.h"
+#include "ffu_own.h"
 #include "inert.h"
 #include "mod.h"
 #include "l2ar.h"
@@ -228,6 +229,10 @@ void fm_replay_pipeline_range(unsigned i, uint32_t *lo, uint32_t *hi)
  * strobe (it reads back unchanged until then). The CAM and action entries
  * are not.
  *
+ * The scenario configuration of those that stay -- which frames the FIB
+ * lookups see, and how each builds its key -- is NOSaic's too (ffu_own.c),
+ * as are the 16 SCENARIO_FLAGS it is keyed on.
+ *
  * The next hops the capture left (1-6 and 8-10, EOS's encoding, read by our
  * L3AR as garbled MACs) were only ever the targets of those slices: cleared.
  * Entry 7 is the CPU's receive next hop (fm_fib_init); NOSaic's own start at
@@ -261,6 +266,18 @@ static int pipeline_ffu(struct fm6000 *d, unsigned *written)
 		    (rv = fm_wr(d, NEXTHOP_W(i, 1), 0)) != FM_OK)
 			return rv;
 		n += 2;
+	}
+	/* The scenario stage of the slices that stay: the FIB lookups' own
+	 * (ffu_own.c). Its last write is the FFU_ATOMIC_APPLY strobe. */
+	{
+		static struct fm_ffu_image f;
+		unsigned m;
+
+		if (fm_ffu_own_build(&f) != 0)
+			return FM_ERR;
+		if ((rv = fm_ffu_own_load(d, &f, &m)) != FM_OK)
+			return rv;
+		n += m;
 	}
 	*written = n;
 	return FM_OK;

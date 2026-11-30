@@ -30,7 +30,7 @@ CFLAGS  += -DNOSAIC_QUERY_DRIVER=\"fm6000\"
 LDLIBS  += -lpthread
 
 COMMON_OBJS       = pci.o sbus.o spico.o serdes.o bist.o saf.o esched.o ssched.o cmwm.o cmrest.o parser.o lbs.o mrl.o crm.o memfill.o
-DAEMON_OBJS       = main.o boot.o pcie_init.o sock.o glort.o l2f.o ffu.o dma.o tap.o routed.o vlan.o replay.o vidtab.o tables.o porttab.o ucode.o inert.o mod.o dmask.o mapper.o l3ar.o l2ar.o $(COMMON_OBJS)
+DAEMON_OBJS       = main.o boot.o pcie_init.o sock.o glort.o l2f.o ffu.o dma.o tap.o routed.o vlan.o replay.o vidtab.o tables.o porttab.o ucode.o inert.o mod.o dmask.o mapper.o l3ar.o l2ar.o ffu_own.o $(COMMON_OBJS)
 PROBE_OBJS        = probe.o boot.o pcie_init.o $(COMMON_OBJS)
 MEMFILL_OBJS      = memfill_main.o boot.o pcie_init.o $(COMMON_OBJS)
 PCIE_INIT_OBJS    = pcie_init_main.o pcie_init.o boot.o $(COMMON_OBJS)
@@ -68,6 +68,7 @@ mod.o: mod.c mod.h pci.h
 dmask.o: dmask.c dmask.h portmap.h pci.h
 mapper.o: mapper.c mapper.h pci.h
 l3ar.o: l3ar.c l3ar.h pci.h
+ffu_own.o: ffu_own.c ffu_own.h pci.h
 l2ar.o: l2ar.c l2ar.h l3ar.h pci.h
 ucode.o: ucode.c ucode.h portmap.h pci.h
 inert.o: inert.c inert.h pci.h
@@ -122,7 +123,7 @@ strip: nosd-fm6000 fm6000-probe fm6000-memfill fm6000-pcie-init fm6000-esched-in
 # Tests run on the build host, not the switch. Everything here that can be
 # checked without a chip should be, because the alternative is checking it on
 # a switch that goes off the bus when it disagrees with you.
-TESTS = esched-test parser-test lbs-test epl-test mrl-test vlan-test fib-test replay-test ucode-test mod-test mapper-test
+TESTS = esched-test parser-test lbs-test epl-test mrl-test vlan-test fib-test replay-test ucode-test mod-test mapper-test ffu-own-test
 
 esched-test: esched_test.c esched.c esched.h portmap.h pci.h regs.h
 	$(CC) $(CFLAGS) -DFM6000_SKIP_PCIE_INLINE -o $@ esched_test.c esched.c
@@ -147,6 +148,9 @@ vlan-test: vlan_test.c vlan.c vlan.h routed.c routed.h l2ar.c l2ar.h portmap.h p
 
 ucode-test: ucode_test.c ucode.c ucode.h portmap.h pci.h
 	$(CC) $(CFLAGS) -o $@ ucode_test.c ucode.c
+
+ffu-own-test: ffu_own_test.c ffu_own.c ffu_own.h pci.h
+	$(CC) $(CFLAGS) -o $@ ffu_own_test.c ffu_own.c
 
 mod-test: mod_test.c mod.c mod.h pci.h
 	$(CC) $(CFLAGS) -o $@ mod_test.c mod.c

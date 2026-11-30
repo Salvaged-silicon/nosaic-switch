@@ -24,6 +24,7 @@ int fm_board_router_mac(const char *p, uint8_t m[6]) { (void)p; (void)m; return 
 int fm_mapper_init(struct fm6000 *d, const uint8_t m[6], unsigned *w) { (void)d; (void)m; *w = 0; return FM_OK; }
 int fm_dmask_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 int fm_inert_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
+int fm_wr(struct fm6000 *d, uint32_t a, uint32_t v) { (void)d; (void)a; (void)v; return FM_OK; }
 struct fm_mod;
 int fm_pipeline_nosaic;
 struct fm_l3ar_image;
@@ -38,6 +39,10 @@ int fm_mod_load(struct fm6000 *d, const struct fm_mod *m, unsigned *w) { (void)d
 struct fm_ucode;
 int fm_ucode_build(struct fm_ucode *u) { (void)u; return 0; }
 int fm_ucode_load(struct fm6000 *d, const struct fm_ucode *u, unsigned *w) { (void)d; (void)u; *w = 0; return FM_OK; }
+
+struct fm_ffu_image;
+int fm_ffu_own_build(struct fm_ffu_image *i) { (void)i; return 0; }
+int fm_ffu_own_load(struct fm6000 *d, const struct fm_ffu_image *i, unsigned *w) { (void)d; (void)i; *w = 0; return FM_OK; }
 
 #include "replay.c"
 
