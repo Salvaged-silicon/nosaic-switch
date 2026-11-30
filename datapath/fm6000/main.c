@@ -4178,6 +4178,9 @@ static int start_forwarding(struct fm6000 *d)
 						}
 					}
 					int g_own = access("/mnt/flash/replay-full", F_OK) != 0;
+					fm_pipeline_nosaic = g_own && access("/mnt/flash/pipeline-nosaic", F_OK) == 0;
+					if (fm_pipeline_nosaic)
+						kmsg("nosd-fm6000: pipeline: /mnt/flash/pipeline-nosaic -- NOSaic's own L3AR and L2AR");
 					size_t own_skipped = 0;
 
 					for (int r = 0; r < nr; r++) {

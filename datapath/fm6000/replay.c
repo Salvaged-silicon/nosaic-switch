@@ -64,6 +64,8 @@
 #include "dmask.h"
 #include "inert.h"
 #include "mod.h"
+#include "l2ar.h"
+#include "l3ar.h"
 #include "lbs.h"
 #include "mapper.h"
 #include "parser.h"
@@ -159,16 +161,57 @@ static const struct {
 
 #define NOWNED (sizeof owned / sizeof owned[0])
 
+/* Owned only with /mnt/flash/pipeline-nosaic: NOSaic's L3AR (every table),
+ * the L2 lookup command profiles, and L2AR's sets 0..6 with their action
+ * tables, DMT and profiles -- not set 7, the mirror or statistics tables,
+ * or the interrupt masks, which inert.c owns. */
+static const struct {
+	uint32_t lo, hi;
+	const char *by;
+} pipeline_owned[] = {
+	{ 0x010000u, 0x010a00u, "l3ar" },	/* L3AR_CAM */
+	{ 0x011000u, 0x01100du, "l3ar" },	/* L3AR_SLICE_CFG, KEY_CFG, ACTION_CFG */
+	{ 0x011200u, 0x011b40u, "l3ar" },	/* L3AR_RAM1..5 */
+	{ 0x011c00u, 0x012100u, "l3ar" },	/* L3AR_*_PROFILE_TABLE */
+	{ 0x030010u, 0x030020u, "l3ar" },	/* L2L_CMD_PROFILE_TABLE */
+	{ 0x140000u, 0x143800u, "l2ar" },	/* L2AR_CAM, sets 0..6 */
+	{ 0x144000u, 0x144e00u, "l2ar" },	/* L2AR_CAM_DMASK, sets 0..6 */
+	{ 0x145000u, 0x145001u, "l2ar" },	/* L2AR_SLICE_CFG */
+	{ 0x145400u, 0x145780u, "l2ar" },	/* L2AR_RAM, sets 0..6 */
+	{ 0x145800u, 0x14580bu, "l2ar" },	/* L2AR_FLAGS_CAM_POLARITY, _VALUE */
+	{ 0x145c00u, 0x146000u, "l2ar" },	/* L2AR_FLAGS_CAM */
+	{ 0x146000u, 0x146180u, "l2ar" },	/* L2AR_ACTION_DMT */
+	{ 0x146200u, 0x146280u, "l2ar" },	/* L2AR_ACTION_CPU_CODE */
+	{ 0x146600u, 0x146a80u, "l2ar" },	/* L2AR_ACTION_QOS .. DMASK_IDX */
+	{ 0x146d80u, 0x147080u, "l2ar" },	/* L2AR_*_PROFILE_TABLE */
+};
+#define NPIPELINE (sizeof pipeline_owned / sizeof pipeline_owned[0])
+
 int fm_replay_owned(uint32_t word)
 {
 	size_t i;
 
+	if (fm_pipeline_nosaic)
+		for (i = 0; i < NPIPELINE; i++)
+			if (word >= pipeline_owned[i].lo && word < pipeline_owned[i].hi)
+				return 1;
 	if (word < owned[0].lo || word >= owned[NOWNED - 1].hi)
 		return 0;
 	for (i = 0; i < NOWNED; i++)
 		if (word >= owned[i].lo && word < owned[i].hi)
 			return 1;
 	return 0;
+}
+
+unsigned fm_replay_npipeline(void)
+{
+	return (unsigned)NPIPELINE;
+}
+
+void fm_replay_pipeline_range(unsigned i, uint32_t *lo, uint32_t *hi)
+{
+	*lo = i < NPIPELINE ? pipeline_owned[i].lo : 0;
+	*hi = i < NPIPELINE ? pipeline_owned[i].hi : 0;
 }
 
 int fm_replay_generate(struct fm6000 *d, unsigned *written)
@@ -221,6 +264,22 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 	if ((rv = fm_mapper_init(d, mac, &n)) != FM_OK)
 		return rv;
 	total += n;
+	if (fm_pipeline_nosaic) {
+		static struct fm_l3ar_image l3;
+		static struct fm_l2ar_image l2;
+		static const uint32_t none[3] = { 0, 0, 0 };
+
+		/* the switch ports join the learning rule as they join VLANs
+		 * (fm_port_learning) */
+		if (fm_l3ar_build(&l3) != 0 || fm_l2ar_build(&l2, none) != 0)
+			return FM_ERR;
+		if ((rv = fm_l3ar_load(d, &l3, &n)) != FM_OK)
+			return rv;
+		total += n;
+		if ((rv = fm_l2ar_load(d, &l2, &n)) != FM_OK)
+			return rv;
+		total += n;
+	}
 	{
 		static struct fm_ucode u;	/* 112 KiB: not on the stack */
 

@@ -25,6 +25,13 @@ int fm_mapper_init(struct fm6000 *d, const uint8_t m[6], unsigned *w) { (void)d;
 int fm_dmask_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 int fm_inert_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 struct fm_mod;
+int fm_pipeline_nosaic;
+struct fm_l3ar_image;
+struct fm_l2ar_image;
+int fm_l3ar_build(struct fm_l3ar_image *i) { (void)i; return 0; }
+int fm_l3ar_load(struct fm6000 *d, const struct fm_l3ar_image *i, unsigned *w) { (void)d; (void)i; *w = 0; return FM_OK; }
+int fm_l2ar_build(struct fm_l2ar_image *i, const uint32_t p[3]) { (void)i; (void)p; return 0; }
+int fm_l2ar_load(struct fm6000 *d, const struct fm_l2ar_image *i, unsigned *w) { (void)d; (void)i; *w = 0; return FM_OK; }
 int fm_router_mac(struct fm6000 *d, uint8_t mac[6]) { (void)d; (void)mac; return FM_OK; }
 int fm_mod_build(struct fm_mod *m, const uint8_t mac[6]) { (void)m; (void)mac; return 0; }
 int fm_mod_load(struct fm6000 *d, const struct fm_mod *m, unsigned *w) { (void)d; (void)m; *w = 0; return FM_OK; }
@@ -64,10 +71,46 @@ int main(void)
 				break;
 		}
 	}
+	/* The pipeline-nosaic ranges: sorted, disjoint, clear of the ranges
+	 * always owned (inert.c's L2AR set 7 among them), and owned exactly
+	 * when the mode is on. */
+	{
+		unsigned np = fm_replay_npipeline(), j;
+		uint32_t a, b, pb = 0;
+
+		for (i = 0; i < np; i++) {
+			fm_replay_pipeline_range(i, &a, &b);
+			if (b <= a || (i > 0 && a < pb)) {
+				printf("FAIL: pipeline range %u [%06x,%06x) empty or out of order\n", i, a, b);
+				bad++;
+			}
+			pb = b;
+			for (j = 0; j < n; j++) {
+				fm_replay_range(j, &lo, &hi, &by);
+				if (a < hi && lo < b) {
+					printf("FAIL: pipeline range [%06x,%06x) overlaps %s's [%06x,%06x)\n",
+					       a, b, by, lo, hi);
+					bad++;
+				}
+			}
+			fm_pipeline_nosaic = 0;
+			if (fm_replay_owned(a)) {
+				printf("FAIL: %06x owned with the mode off\n", a);
+				bad++;
+			}
+			fm_pipeline_nosaic = 1;
+			if (!fm_replay_owned(a) || !fm_replay_owned(b - 1)) {
+				printf("FAIL: [%06x,%06x) not owned with the mode on\n", a, b);
+				bad++;
+			}
+			fm_pipeline_nosaic = 0;
+		}
+	}
 	if (bad) {
 		printf("replay: %u checks failed\n", bad);
 		return 1;
 	}
-	printf("replay: %u owned ranges, sorted and disjoint -- ok\n", n);
+	printf("replay: %u owned ranges, sorted and disjoint; %u more with pipeline-nosaic -- ok\n",
+	       n, fm_replay_npipeline());
 	return 0;
 }

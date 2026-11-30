@@ -21,7 +21,20 @@ struct fm6000;
  */
 
 /* Whether the playback must skip this address: our code writes it. */
+/*
+ * NOSaic's own L3AR, L2 lookup commands and L2AR (l3ar.c, l2ar.c) instead
+ * of the capture's: set from /mnt/flash/pipeline-nosaic before the replay
+ * plays, so those blocks are skipped there and generated here, and the
+ * conventions they key on -- a routed port's SRC_PORT_ID4 bit 0, the
+ * learning rule -- follow. The default boot is untouched.
+ */
+extern int fm_pipeline_nosaic;
+
 int fm_replay_owned(uint32_t word);
+
+/* The pipeline-nosaic ranges, for tests. */
+unsigned fm_replay_npipeline(void);
+void fm_replay_pipeline_range(unsigned i, uint32_t *lo, uint32_t *hi);
 
 /* Write every owned block from our generators. Returns FM_OK, or the first
  * failure; *written counts words. */

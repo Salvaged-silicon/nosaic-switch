@@ -91,6 +91,13 @@ def main():
                 errs.append(f'MOD DMAC not from the next hop: {w}')
         print(('ok  ' if not errs else 'FAIL') + f' {name}' + ('' if not errs else ': ' + '; '.join(errs)))
         bad += bool(errs)
+    # a front port's source GLORT comes from FFU W16A (W16A_TOP = 2); a
+    # frame from the CPU keeps its tag's
+    for name, k, want in (('front port: SGLORT from FFU W16A', key((IP,)) | 2 << L.KEYF['FFU_DATA_W16A_TOP'][0], (2, 0x0fff)),
+                          ('from the CPU: the tag\'s SGLORT', key((ISL, DGLORT)) | 2 << L.KEYF['FFU_DATA_W16A_TOP'][0], (0, 0xffff))):
+        g = prof(L.run(p, k), 'SGLORT'); got = (g.get('Select_SGLORT', 0), g.get('Mask_SGLORT', 0))
+        print(('ok  ' if got == want else 'FAIL') + f' {name}' + ('' if got == want else f': {g}'))
+        bad += got != want
     print(f'l3ar: {len(CASES) - bad}/{len(CASES)} cases as designed')
     # invariants over random keys: whatever arrives, the fixed-function
     # ranges leave clear, MOD's routing edits come only with ROUTE, and

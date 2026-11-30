@@ -28,7 +28,9 @@
  *        other IPv4 multicast    DROP
  *        bad header checksum     DROP (CHECKSUM), any port
  *   3  a routed port's unicast to someone else: DROP
- *   4  frames from the CPU (sets 1-3 exclude them)
+ *   4  the source GLORT of a front-port frame: FFU_DATA.W16A[11:0] (the
+ *      FFU writes it, W16A[15:12] = 2; ISL_SGLORT is 0 without an F64 tag)
+ *      frames from the CPU (sets 1-3 exclude them)
  *        F64 + DGLORT            CPU_DIRECTED: no lookup, to the tag's DGLORT
  *        F64, none               CPU_SWITCHED: looked up as switched
  *
@@ -82,6 +84,7 @@ static const struct ptab ptab[P_N] = {
 #define K_SRC_PORT_ID4		59	/* [66:59] */
 #define K_NEXTHOP_TAG		172	/* [179:172] */
 #define K_L3_DIP_ID3		101	/* [105:101] */
+#define K_FFU_W16A_TOP		156	/* [159:156] */
 
 /* Flags at L3AR input: the parser's (ucode.c FL_*), mapper, FFU, next hop. */
 #define F_ISL		3
@@ -108,6 +111,7 @@ static const struct ptab ptab[P_N] = {
 
 /* ---- profiles ---- */
 enum { DG_PASS, DG_FLOOD, DG_CPU, DG_FLOOD_ALL };
+enum { SG_PASS, SG_FFU_W16A };
 enum { VID_PASS, VID_NEXTHOP };
 enum { W16DEF_DMAC, W16DEF_NEXTHOP };
 
@@ -252,11 +256,16 @@ static void profiles(struct fm_l3ar_image *img)
 		}
 	}
 	{
-		/* SGLORT, CSGLORT: the source as it came, mask all ones */
-		const uint32_t pass[2] = { 0xffffu << 16, 0 };
+		/* SGLORT: the tag's (a frame from the CPU), or a front port's
+		 * GLORT from FFU_DATA.W16A[11:0] (Src 2, Mask 0x0fff), which the
+		 * FFU writes for every front-port frame. CSGLORT: the SGLORT as
+		 * resolved (Src 2) -- what learning writes into the MAC table. */
+		const uint32_t pass[2] = { 0xffffu << 16, 0 }, ffu[2] = { 0x0fffu << 16, 2 },
+			       cs[2] = { 0xffffu << 16, 2 };
 
-		profile(img, P_SGLORT, 0, pass);
-		profile(img, P_CSGLORT, 0, pass);
+		profile(img, P_SGLORT, SG_PASS, pass);
+		profile(img, P_SGLORT, SG_FFU_W16A, ffu);
+		profile(img, P_CSGLORT, 0, cs);
 	}
 	{
 		/* VID: Select_IVID1 [50:48] .. Select_EVID2 [59:57]; EVID1 = next
@@ -408,6 +417,15 @@ int fm_l3ar_build(struct fm_l3ar_image *img)
 	act_init(&a, keep_unrouted, DISP(FM_DISP_DROP, 0));
 	a.l2l = FM_L2L_NONE;
 	RULE(3);
+
+	/* set 4: a front port's source GLORT -- ISL_SGLORT is 0 for a frame
+	 * without an F64 tag; the FFU gives the port's GLORT in W16A, marked
+	 * by W16A[15:12] = 2. Exclusive with the CPU rules below (F64 = 0). */
+	NEW(); FLAG(&c, F_ISL, 0); want(&c, K_FFU_W16A_TOP, 4, 2);
+	act_init(&a, FL52, 0);
+	a.mux[P_SGLORT] = SG_FFU_W16A;
+	a.mux[P_CSGLORT] = 0;
+	RULE(4);
 
 	/* set 4: frames from the CPU. A set of their own, so set 0's defaults
 	 * still apply (one rule wins per set) and this only sets the class

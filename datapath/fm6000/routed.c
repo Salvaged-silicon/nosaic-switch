@@ -20,6 +20,9 @@
 
 #include "pci.h"
 #include "portmap.h"
+#include "l2ar.h"
+#include "l3ar.h"
+#include "replay.h"
 #include "routed.h"
 
 /* Table bases (word addresses) and strides. */
@@ -85,8 +88,9 @@ int fm_routed_port(struct fm6000 *d, const struct fm_routed_port *rp)
 	if ((rv = wr_n(d, PARSER_INIT_FIELDS(rp->hwport), v, 2)) != FM_OK)
 		return rv;
 
-	/* Source-port mapper entry for a routed port, as et1 holds it. */
-	v[0] = 0x02000000u;
+	/* Source-port mapper entry for a routed port, as et1 holds it; with
+	 * NOSaic's own L3AR, SRC_PORT_ID4 bit 0 marks the port routed. */
+	v[0] = fm_pipeline_nosaic ? 0x02000000u | (uint32_t)FM_SRC_ID4_ROUTED << 24 : 0x02000000u;
 	v[1] = 0x00000049u;
 	if ((rv = wr_n(d, MAPPER_SRC_PORT(rp->hwport), v, 2)) != FM_OK)
 		return rv;
@@ -153,9 +157,21 @@ int fm_port_pvid(struct fm6000 *d, unsigned hwport, unsigned glort, unsigned vid
 
 	if (hwport >= 76u || vid == 0 || vid >= 4096u || glort > 0xffu)
 		return FM_ERR;
+	int rv;
+
 	v[0] = (vid << 16) | 0x100u | glort;
 	v[1] = (glort << 16) | 1u;
-	return wr_n(d, PARSER_INIT_FIELDS(hwport), v, 2);
+	if ((rv = wr_n(d, PARSER_INIT_FIELDS(hwport), v, 2)) != FM_OK)
+		return rv;
+	/* With NOSaic's own L3AR a switched port must not read routed
+	 * (SRC_PORT_ID4 bit 0): the source-port entry porttab.c gives a front
+	 * port. fm_routed_port() writes the routed one. */
+	if (fm_pipeline_nosaic) {
+		v[0] = 0x02000000u;
+		v[1] = 0x00000021u;
+		return wr_n(d, MAPPER_SRC_PORT(hwport), v, 2);
+	}
+	return FM_OK;
 }
 
 /*
@@ -313,6 +329,21 @@ int fm_port_learning(struct fm6000 *d, unsigned hwport, int on, unsigned *rules)
 	*rules = 0;
 	if (hwport >= 76u)
 		return FM_ERR;
+	if (fm_pipeline_nosaic) {
+		/* NOSaic's L2AR has one learning rule; its SMASK is the port set */
+		static uint32_t ports[3];
+		uint32_t w[24];
+
+		if (on)
+			ports[hwport / 32u] |= 1u << (hwport % 32u);
+		else
+			ports[hwport / 32u] &= ~(1u << (hwport % 32u));
+		fm_l2ar_learn_cam(ports, w);
+		if ((rv = wr_n(d, fm_l2ar_learn_cam_addr(), w, 24)) != FM_OK)
+			return rv;
+		*rules = 1;
+		return FM_OK;
+	}
 	if (learn_n < 0 && (rv = find_learning_rules(d)) != FM_OK)
 		return rv;
 	seg = hwport / 64u;

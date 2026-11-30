@@ -48,6 +48,10 @@
 #include "l2ar.h"
 #include "l3ar.h"
 #include "pci.h"
+#include "replay.h"
+
+/* The pipeline mode (replay.h): set before the replay plays. */
+int fm_pipeline_nosaic;
 
 #define CAM(s, r, k)		(0x140000u + 0x800u * (s) + 0x20u * (r) + 4u * (k))	/* 6 x 4 words */
 #define CAM_DMASK(s, r, k)	(0x144000u + 0x200u * (s) + 8u * (r) + 4u * (k))	/* 2 x 4 words */
@@ -245,11 +249,13 @@ static void profiles(struct fm_l2ar_image *img)
 		emit(img, P_VID(p), 0);
 		/* DMASK_IDX: L2F's (Src 0) */
 		emit(img, P_DMASK_IDX(p), 0);
-		/* MA_WRITEBACK: Prec 2 (learned), GLORT = ISL_SGLORT (Src 2, Mask
-		 * all ones), TAG and DATA 0 */
+		/* MA_WRITEBACK: Prec 2 (learned), GLORT = CSGLORT (Src 1, Mask all
+		 * ones) -- the frame's source GLORT as L3AR resolved it (a front
+		 * port's comes from the FFU; ISL_SGLORT is 0 there) -- TAG and
+		 * DATA 0 */
 		emit(img, P_MA_WRITEBACK(p), p == 0 ? (2u | 0u) : 0);
 		emit(img, P_MA_WRITEBACK(p) + 1, p == 0 ? (0xffffu << (38 - 32)) : 0);
-		emit(img, P_MA_WRITEBACK(p) + 2, p == 0 ? 2u << (74 - 64) : 0);
+		emit(img, P_MA_WRITEBACK(p) + 2, p == 0 ? 1u << (74 - 64) : 0);
 	}
 	/* DMT profiles, the same in each of the three stages: drop and the
 	 * CPU. ACTION_DROP_CODE [7:0], CmdA [11:8], CmdB [14:12], M [95:20]. */
