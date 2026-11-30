@@ -101,12 +101,14 @@ def cases():
     f = eth('ffffffffffff', '02bbbbbb0022', '0806', arp_req('02bbbbbb0022', '10.200.0.3', SVI_ADDR)); add('svi-arp', 'svi', 'swp7', f, f[28:32])
     f = eth(RMAC, '02bbbbbb0023', '0800', ip4(SVI_HOST, PEER1, 17, udp(40000, 40001), 0x5303)); add('svi-routed-out', 'svi', 'swp7', f, f[18:20])
     f = eth(RMAC, PMAC1, '0800', ip4(PEER1, '10.200.0.99', 17, udp(40000, 40001), 0x5304)); add('svi-routed-in', 'svi', 'swp6', f, f[18:20])
+    # (their signature is 8 header bytes -- ID, flags, TTL, protocol,
+    # checksum -- so an unrelated kernel frame cannot match by chance)
     # learn: et1 and et2 access ports of VLAN 100, which has an SVI, so a
     # flood reaches the CPU and a learned destination does not -- the one
     # way to tell, with two ports, known unicast from a flood
-    f = eth('ffffffffffff', '02dddddd0031', '0800', ip4('10.200.0.31', '10.200.0.255', 17, udp(1, 2), 0x5401)); add('learn-src', 'learn', 'swp6', f, f[18:20])
-    f = eth('02dddddd0031', '02dddddd0032', '0800', ip4('10.200.0.32', '10.200.0.31', 17, udp(1, 2), 0x5402)); add('learn-known-uc', 'learn', 'swp7', f, f[18:20])
-    f = eth('02cd%08x' % (int(time.time() * 1000 + 7) & 0xffffffff), '02dddddd0033', '0800', ip4('10.200.0.33', '10.200.0.34', 17, udp(1, 2), 0x5403)); add('learn-unknown-uc', 'learn', 'swp7', f, f[18:20])
+    f = eth('ffffffffffff', '02dddddd0031', '0800', ip4('10.200.0.31', '10.200.0.255', 17, udp(1, 2), 0x5401)); add('learn-src', 'learn', 'swp6', f, f[18:26])
+    f = eth('02dddddd0031', '02dddddd0032', '0800', ip4('10.200.0.32', '10.200.0.31', 17, udp(1, 2), 0x5402)); add('learn-known-uc', 'learn', 'swp7', f, f[18:26])
+    f = eth('02cd%08x' % (int(time.time() * 1000 + 7) & 0xffffffff), '02dddddd0033', '0800', ip4('10.200.0.33', '10.200.0.34', 17, udp(1, 2), 0x5403)); add('learn-unknown-uc', 'learn', 'swp7', f, f[18:26])
     return C
 
 POINTS = [('cpu-et1', SW, 'et1'), ('cpu-et2', SW, 'et2'), ('out-et1', AS, 'swp6'), ('out-et2', AS, 'swp7')]

@@ -24,6 +24,16 @@
  "l2-unknown-uc": {
   "out-et1": 3
  },
+ "learn-known-uc": {
+  "out-et1": 3
+ },
+ "learn-src": {
+  "cpu-vlan100": 3,
+  "out-et2": 3
+ },
+ "learn-unknown-uc": {
+  "out-et1": 3
+ },
  "lldp": {
   "cpu-et2": 3
  },

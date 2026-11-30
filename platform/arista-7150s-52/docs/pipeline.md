@@ -7,8 +7,9 @@ wired (decoded 2026-11-29 with `tools/`), and the conventions NOSaic chooses.
 
 ## The acceptance test
 
-`tools/lab/pipeline_suite.py` and `tools/lab/baseline.json`: 26 traffic cases
-(routed, switched in a VLAN, and through an SVI) and where each must go. A
+`tools/lab/pipeline_suite.py` and `tools/lab/baseline.json`: 29 traffic cases
+(routed, switched in a VLAN, through an SVI, and learning) and where each
+must go. A
 pipeline of ours is done when it matches the baseline -- encodings and
 register contents are free. It waits for the transit next hops to resolve
 first; before their host routes exist, transit is punted (a glean), which
@@ -170,6 +171,17 @@ their neighbours, and learn nothing.
    with the suite~~ -- the default since 2026-11-30.
 5. ~~FFU: only NOSaic's slices~~ (fc33d36, scenario stage in `ffu_own.c`);
    the remaining captured blocks (ESCHED, policers, sweeper) last.
+
+## Where ours differs from the capture's, on purpose
+
+`tools/lab/baseline.json` is the capture's pipeline (a boot with
+`/mnt/flash/pipeline-capture`). Ours matches it but for:
+
+| Case | Capture's | Ours | Why |
+|---|---|---|---|
+| v4-mcast-239 | dropped | to the CPU | IPv4 multicast on a routed port goes to the CPU whatever the group, as IPv6's does: L3_DIP_ID3 cannot pick out 224.0.0.0/24 (below) |
+| v4-no-route | out of et1 | to the CPU | the capture's stale FFU routes forwarded a prefix the kernel has no route for |
+| learn-unknown-uc | et1 only | et1 and the CPU | unknown unicast floods to every member of the VLAN, the SVI's CPU included -- a Linux bridge's behaviour, and the virtual board's |
 
 ## On hardware (2026-11-30): what the documents did not say
 

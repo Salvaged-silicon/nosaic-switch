@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "aging.h"
+#include "fdb.h"
 #include "pci.h"
 #include "regs.h"
 #include "replay.h"
@@ -215,6 +216,13 @@ static int handle_mac(FILE *out, const char *req)
 	op[0] = err[0] = '\0';
 	if (req_str(req, "op", op, sizeof op) == NULL)
 		return 0;
+	if (strcmp(op, "l2.fdb") == 0) {
+		if (sock_dev == NULL || fm_fdb_write(sock_dev, out) != FM_OK) {
+			snprintf(err, sizeof err, "reading the MAC table failed");
+			reply(out, -1, err);
+		}
+		return 1;
+	}
 	if (strcmp(op, "mac.aging") == 0) {
 		fprintf(out, "{\"ok\":true,\"result\":{\"seconds\":%d}}\n", fm_aging_get());
 		return 1;
@@ -286,14 +294,15 @@ static void answer(FILE *out, const char *req)
 			"\"STP\":false,\"MLAG\":false,"
 			"\"VirtualGateway\":false,\"VirtualGateway6\":false,"
 			"\"MACAging\":%s,\"QinQ\":false,"
-			"\"L2Learning\":false,\"MaxFDB\":0,"
+			"\"L2Learning\":%s,\"MaxFDB\":%u,"
 			"\"L3\":false,\"MaxV4\":0,\"MaxV6\":0,\"IPv6\":false,"
 			"\"ECMP\":false,\"MaxECMP\":0,"
 			"\"ACL\":false,\"ACLSlices\":0,\"ACLEntries\":0,"
 			"\"ACL6\":false,\"ACL6Entries\":0,"
 			"\"Counters\":false,\"SFP\":false,\"Breakout\":false,"
 			"\"VXLAN\":false}}\n",
-			NOSAIC_QUERY_DRIVER, fm_pipeline_nosaic ? "true" : "false");
+			NOSAIC_QUERY_DRIVER, fm_pipeline_nosaic ? "true" : "false",
+			fm_pipeline_nosaic ? "true" : "false", fm_pipeline_nosaic ? FM_FDB_ENTRIES : 0u);
 		return;
 	}
 
