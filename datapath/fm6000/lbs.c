@@ -27,11 +27,9 @@
  * produces -- the 55th being the host port, whose sentinel is the rule
  * above rather than an exception to it.
  *
- * ⚠ WHAT IS NOT WRITTEN. LBS_PROFILE_TABLE at 0x014080 has twelve entries
- * holding 0 or 2, in a pattern (0,2,2,2,2,0,2,2,0,0,0,0) that nothing here
- * explains. Twelve unexplained values are still twelve unexplained values,
- * and writing them because a reference has them is the thing this port does
- * not do. It is left alone until someone can say what a profile is.
+ * LBS_PROFILE_TABLE (0x014080), which says for each DMASK command profile
+ * whether this suppression applies, is written by dmask.c with the other
+ * per-profile transformers (5.15.6: "indexed by DMASK_CMD_PROFILE").
  */
 #include "lbs.h"
 #include "pci.h"

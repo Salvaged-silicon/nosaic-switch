@@ -70,6 +70,7 @@
 #include "dmask.h"
 #include "pci.h"
 #include "portmap.h"
+#include "replay.h"
 
 #define GLORT_CAM(i)		(0x00e000u + (i))
 #define GLORT_RAM(i)		(0x00e800u + 2u * (i))
@@ -78,6 +79,8 @@
 #define L2F_PROFILE(st, p)	(0x1a1000u + 0x10u * (st) + (p))
 #define LAG_PROFILE(p)		(0x007080u + (p))
 #define LAG_FILTERING_CAM	0x007200u			/* 76 x 4 words */
+#define EACL_PROFILE(p)		(0x006800u + (p))
+#define LBS_PROFILE(p)		(0x014080u + (p))
 #define L2F_PROFILE_DEST_ONLY	5u	/* l3ar.h FM_DMASK_DEST_ONLY: no filter stage */
 
 #define CPU_PORT		0u
@@ -261,13 +264,28 @@ int fm_dmask_init(struct fm6000 *d, unsigned *written)
 	 * port is pruned. This board has no LAGs; when it does, a member's
 	 * entry is where its share of the hash goes.
 	 */
+	if (!fm_pipeline_nosaic)
+		goto profiles;		/* the capture's L3AR: its tables (replay.c) */
 	for (p = 0; p < 16; p++, n++)
 		if ((rv = fm_wr(d, LAG_PROFILE(p), p == L2F_PROFILE_DEST_ONLY ? 0u : 0x12u)) != FM_OK)
+			return rv;
+	/*
+	 * The EACL permit mask (5.15.4) and loopback suppression (5.15.6) are
+	 * applied the same way, by the transformer their profile tables give
+	 * each DMASK profile: A &= M (2) for every profile but the
+	 * destination-only one. LBS_CAM (lbs.c) gives each port its canonical
+	 * GLORT, so a frame does not go back out of the port it came in on;
+	 * the EACLs permit everything (inert.c, porttab.c).
+	 */
+	for (p = 0; p < 16; p++, n += 2)
+		if ((rv = fm_wr(d, EACL_PROFILE(p), p == L2F_PROFILE_DEST_ONLY ? 0u : 2u)) != FM_OK ||
+		    (rv = fm_wr(d, LBS_PROFILE(p), p == L2F_PROFILE_DEST_ONLY ? 0u : 2u)) != FM_OK)
 			return rv;
 	for (p = 0; p < 4u * 76u; p++, n++)
 		if ((rv = fm_wr(d, LAG_FILTERING_CAM + p, 0xffffffffu)) != FM_OK)
 			return rv;
 
+profiles:
 	for (st = 0; st < 12; st++)
 		for (p = 0; p < 16; p++, n++)
 			if ((rv = fm_wr(d, L2F_PROFILE(st, p),

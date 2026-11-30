@@ -87,8 +87,6 @@ static const struct {
 } owned[] = {
 	{ 0x006000u, 0x006100u, "inert" },	/* EACL_CAM1 */
 	{ 0x006100u, 0x006198u, "porttab" },	/* EACL_CAM2 */
-	{ 0x007080u, 0x007090u, "dmask" },	/* LAG_PROFILE_TABLE */
-	{ 0x007200u, 0x007330u, "dmask" },	/* LAG_FILTERING_CAM (rev B+) */
 	{ 0x00b000u, 0x00b07du, "tables" },	/* HASH_LAYER2_KEY_PROFILE */
 	{ 0x00b400u, 0x00bc00u, "tables" },	/* HASH_LAYER2_ROTA/ROTB_PTABLE */
 	{ 0x00e000u, 0x00e400u, "dmask" },	/* GLORT_CAM */
@@ -178,26 +176,43 @@ static const struct {
 	{ 0x002080u, 0x0020ccu, "esched" },	/* ESCHED_CFG_2 */
 	{ 0x003000u, 0x0034c0u, "esched" },	/* ESCHED_DRR_Q */
 	{ 0x003800u, 0x00384cu, "esched" },	/* ESCHED_DRR_CFG */
+	/* the per-DMASK-profile transformers (dmask.c): the profiles are our
+	 * L3AR's, so with the capture's L3AR the capture's tables play */
+	{ 0x006800u, 0x006810u, "dmask" },	/* EACL_PROFILE_TABLE */
+	{ 0x007080u, 0x007090u, "dmask" },	/* LAG_PROFILE_TABLE */
+	{ 0x007200u, 0x007330u, "dmask" },	/* LAG_FILTERING_CAM (rev B+) */
 	{ 0x00d000u, 0x00d004u, "aging" },	/* L2L_SWEEPER_TIMER_CFG */
 	{ 0x00d080u, 0x00d140u, "aging" },	/* L2L_SWEEPER_CAM, _RAM */
+	/* the capture's write of one MAC entry through the sweeper's
+	 * management port, and that port's FIFO and interrupts: NOSaic
+	 * installs its entries itself (vlan.c) */
+	{ 0x00d400u, 0x00d40cu, "aging" },	/* L2L_SWEEPER_FIFO_HEAD .. WRITE_DATA */
 	{ 0x010000u, 0x010a00u, "l3ar" },	/* L3AR_CAM */
 	{ 0x011000u, 0x01100du, "l3ar" },	/* L3AR_SLICE_CFG, KEY_CFG, ACTION_CFG */
 	{ 0x011200u, 0x011b40u, "l3ar" },	/* L3AR_RAM1..5 */
 	{ 0x011c00u, 0x012100u, "l3ar" },	/* L3AR_*_PROFILE_TABLE */
+	{ 0x014080u, 0x014090u, "dmask" },	/* LBS_PROFILE_TABLE */
 	{ 0x030010u, 0x030020u, "l3ar" },	/* L2L_CMD_PROFILE_TABLE */
+	{ 0x123e00u, 0x123e04u, "ffu" },	/* MAPPER_SCENARIO_FLAGS_CFG (ffu_own.c) */
 	{ 0x140000u, 0x143800u, "l2ar" },	/* L2AR_CAM, sets 0..6 */
 	{ 0x144000u, 0x144e00u, "l2ar" },	/* L2AR_CAM_DMASK, sets 0..6 */
 	{ 0x145000u, 0x145001u, "l2ar" },	/* L2AR_SLICE_CFG */
 	{ 0x145400u, 0x145780u, "l2ar" },	/* L2AR_RAM, sets 0..6 */
-	{ 0x145800u, 0x14580bu, "l2ar" },	/* L2AR_FLAGS_CAM_POLARITY, _VALUE */
+	{ 0x145800u, 0x14580fu, "l2ar" },	/* L2AR_FLAGS_CAM_POLARITY, _VALUE (both CAMs) */
 	{ 0x145c00u, 0x146000u, "l2ar" },	/* L2AR_FLAGS_CAM */
 	{ 0x146000u, 0x146180u, "l2ar" },	/* L2AR_ACTION_DMT */
-	{ 0x146200u, 0x146280u, "l2ar" },	/* L2AR_ACTION_CPU_CODE */
+	{ 0x146200u, 0x146300u, "l2ar" },	/* L2AR_ACTION_CPU_CODE, _TRAP_HEADER */
 	{ 0x146600u, 0x146a80u, "l2ar" },	/* L2AR_ACTION_QOS .. DMASK_IDX */
-	{ 0x146d80u, 0x147080u, "l2ar" },	/* L2AR_*_PROFILE_TABLE */
+	/* (STATS_IDX5AB and 16A are inert.c's) no rule of ours selects a
+	 * statistics index or a trap header */
+	{ 0x146b00u, 0x146c80u, "l2ar" },	/* L2AR_ACTION_STATS_IDX5C, 12A, 12B */
+	{ 0x146d00u, 0x146d80u, "l2ar" },	/* L2AR_ACTION_STATS_IDX16B */
+	{ 0x146d80u, 0x147130u, "l2ar" },	/* L2AR_*_PROFILE_TABLE, TRAP_HEADER_RULE/_DATA */
 	/* The FFU, around the FIB's BST partitions (owned above): ours is only
 	 * what ffu_own.c and routed.c write; memfill.c leaves the rest zero,
 	 * which never matches. */
+	{ 0x160002u, 0x16000eu, "ffu" },	/* NEXTHOP 1-6: the capture's, cleared */
+	{ 0x160010u, 0x160016u, "ffu" },	/* NEXTHOP 8-10 */
 	{ 0x300000u, 0x327000u, "ffu" },	/* BST 0-1, BST 2 actions part 0-13 */
 	{ 0x328000u, 0x32b800u, "ffu" },	/* BST 2 keys part 0-13 */
 	{ 0x32c000u, 0x337000u, "ffu" },	/* BST 2 scenarios ..; BST 3 actions part 0-13 */
