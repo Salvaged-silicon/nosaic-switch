@@ -57,7 +57,7 @@ building (on a build host)
   docs index                   regenerate the board index
 
 on a running switch
-  show ports | routes | vlans | lags | stp | mac | mlag | gateways | lldp | vxlan | acl | caps
+  show ports | counters | cpu | routes | vlans | lags | stp | mac | mlag | gateways | lldp | vxlan | acl | caps
                                what the datapath is doing
   interface <name> up|down     administrative state
   interface <name> mtu <n>     set the MTU
@@ -1105,6 +1105,43 @@ func showCmd(c *nosdclient.Client, what string, rest []string) error {
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\n",
 				st.Name, updown(st.AdminUp), updown(st.OperUp), st.SpeedMbps, st.MTU)
+		}
+		return nil
+
+	case "counters":
+		ports, err := c.Ports()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(w, "PORT\tRXPKT\tTXPKT\tRXBYTES\tTXBYTES\tRXERR\tTXERR\tRXDROP\tTXDROP")
+		for _, p := range ports {
+			ctr, err := c.PortCounters(p.Name)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+				p.Name, ctr.RxPackets, ctr.TxPackets, ctr.RxBytes, ctr.TxBytes,
+				ctr.RxErrors, ctr.TxErrors, ctr.RxDrops, ctr.TxDrops)
+		}
+		return nil
+
+	// CPU counters, switchapi 1.14: traffic to and from the control plane,
+	// per port -- read straight off each port's own tap device, so they are
+	// exact counts, not a sample.
+	case "cpu":
+		ports, err := c.Ports()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(w, "PORT\tTOCPU-PKT\tTOCPU-BYTES\tFROMCPU-PKT\tFROMCPU-BYTES\tTOCPU-DROP\tFROMCPU-ERR")
+		for _, p := range ports {
+			ctr, err := c.PortCPUCounters(p.Name)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\n",
+				p.Name, ctr.ToCPUPackets, ctr.ToCPUBytes, ctr.FromCPUPackets,
+				ctr.FromCPUBytes, ctr.ToCPUDrops, ctr.FromCPUErrors)
 		}
 		return nil
 
