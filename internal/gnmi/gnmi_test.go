@@ -168,9 +168,9 @@ func (f *fakeStream) Send(r *gnmipb.SubscribeResponse) error {
 	return nil
 }
 
-func (f *fakeStream) Context() context.Context          { return f.ctx }
-func (f *fakeStream) SetHeader(metadata.MD) error        { return nil }
-func (f *fakeStream) SendHeader(metadata.MD) error       { return nil }
-func (f *fakeStream) SetTrailer(metadata.MD)             {}
-func (f *fakeStream) SendMsg(m any) error                { return nil }
-func (f *fakeStream) RecvMsg(m any) error                { return nil }
+func (f *fakeStream) Context() context.Context     { return f.ctx }
+func (f *fakeStream) SetHeader(metadata.MD) error  { return nil }
+func (f *fakeStream) SendHeader(metadata.MD) error { return nil }
+func (f *fakeStream) SetTrailer(metadata.MD)       {}
+func (f *fakeStream) SendMsg(m any) error          { return nil }
+func (f *fakeStream) RecvMsg(m any) error          { return nil }
