@@ -107,7 +107,7 @@ static const struct ptab ptab[P_N] = {
 #define DIP_LINK_MCAST	3
 
 /* ---- profiles ---- */
-enum { DG_PASS, DG_FLOOD, DG_CPU };
+enum { DG_PASS, DG_FLOOD, DG_CPU, DG_FLOOD_ALL };
 enum { VID_PASS, VID_NEXTHOP };
 enum { W16DEF_DMAC, W16DEF_NEXTHOP };
 
@@ -245,6 +245,11 @@ static void profiles(struct fm_l3ar_image *img)
 		profile(img, P_DGLORT, DG_PASS, pass);
 		profile(img, P_DGLORT, DG_FLOOD, flood);
 		profile(img, P_DGLORT, DG_CPU, cpu);
+		{
+			const uint32_t all[2] = { FM_GLORT_FLOOD_ALL, 0 };
+
+			profile(img, P_DGLORT, DG_FLOOD_ALL, all);
+		}
 	}
 	{
 		/* SGLORT, CSGLORT: the source as it came, mask all ones */
@@ -336,6 +341,12 @@ int fm_l3ar_build(struct fm_l3ar_image *img)
 	for (r = 0; r < P_N; r++)
 		if (r != P_ALU13 && r != P_ALU46 && r != P_HASHROT && r != P_POL1 && r != P_POL2 && r != P_POL3)
 			a.mux[r] = 0;
+	/* Unknown destinations flood: the L2 lookup replaces the DGLORT on a
+	 * hit and leaves this on a miss. Every front port and the CPU; VLAN
+	 * membership leaves the VLAN's (the CPU only where there is an SVI,
+	 * and alone in a routed port's VLAN -- so a routed port's broadcast,
+	 * ARP among it, reaches the CPU by flooding). */
+	a.mux[P_DGLORT] = DG_FLOOD_ALL;
 	a.l2l = FM_L2L_SWITCH;
 	a.dmask = FM_DMASK_FULL;
 	RULE(0);
@@ -406,6 +417,7 @@ int fm_l3ar_build(struct fm_l3ar_image *img)
 	RULE(4);
 	NEW(); FLAG(&c, F_ISL, 1); FLAG(&c, F_DGLORT, 1);
 	act_init(&a, keep_all_but_disp, DISP(FM_DISP_CPU_DIRECTED, 0));
+	a.mux[P_DGLORT] = DG_PASS;	/* the tag's own */
 	a.l2l = FM_L2L_NONE;
 	RULE(4);
 

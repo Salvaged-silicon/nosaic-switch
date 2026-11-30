@@ -38,7 +38,8 @@ enum { FM_DMASK_FULL = 2, FM_DMASK_DEST_ONLY = 5 };
 
 /* The CPU's receive GLORT (routed.c's receive next hop holds it too). */
 #define FM_GLORT_CPU		0xff15u
-#define FM_GLORT_FLOOD		0xfffeu
+#define FM_GLORT_FLOOD		0xfffeu	/* every front port */
+#define FM_GLORT_FLOOD_ALL	0xffffu	/* every front port and the CPU */
 
 /* SRC_PORT_ID4 bit 0: a routed port (written by fm_routed_port()). */
 #define FM_SRC_ID4_ROUTED	0x01u

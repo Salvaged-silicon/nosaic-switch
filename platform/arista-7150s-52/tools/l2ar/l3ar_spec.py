@@ -20,7 +20,8 @@ DIP_LINK_MCAST = 3
 SWITCH, ROUTE, RECEIVE, EXCEPTION, CONTROL, DROP, CPU_DIRECTED, CPU_SWITCHED = range(8)
 L2L_SWITCH, L2L_NONE = 0, 1
 DMASK_FULL, DMASK_DEST = 2, 5
-CPU, FLOOD = 0xff15, 0xfffe
+CPU, FLOOD, ALL = 0xff15, 0xfffe, 0xffff
+PASS = 'pass'
 
 
 def key(flags=(), routed_port=False, nh_tag=0, dip3=0):
@@ -47,16 +48,16 @@ CASES = [
     ('v4 TTL 1', key(R(IP, TTL_LOW), True, 0), EXCEPTION, 1, CPU, L2L_NONE, DMASK_DEST, (), (14, 16, 17)),
     ('for the switch', key(R(IP), True, 4), RECEIVE, 0, CPU, L2L_NONE, DMASK_DEST, (), (14, 16, 17)),
     ('OSPF 224.0.0.5, routed port', key((IP, MCIP, MCAST), True, dip3=DIP_LINK_MCAST), CONTROL, 3, CPU, L2L_NONE, DMASK_DEST, (), ()),
-    ('224.0.0.5 on a switch port', key((IP, MCIP, MCAST), False, dip3=DIP_LINK_MCAST), SWITCH, 0, None, L2L_SWITCH, DMASK_FULL, (), ()),
+    ('224.0.0.5 on a switch port', key((IP, MCIP, MCAST), False, dip3=DIP_LINK_MCAST), SWITCH, 0, ALL, L2L_SWITCH, DMASK_FULL, (), ()),
     ('239.1.1.1, routed port', key((IP, MCIP, MCAST), True), DROP, 0, None, L2L_NONE, None, (), ()),
     ('IPv6 ND multicast, routed port', key((IP, IPV6, MCIP, MCAST), True), CONTROL, 3, CPU, L2L_NONE, DMASK_DEST, (), ()),
     ('bad IPv4 checksum', key((IP, CSUM), False), DROP, 2, None, L2L_NONE, None, (), ()),
     ('foreign unicast DMAC, routed port', key((IP,), True), DROP, 0, None, L2L_NONE, None, (), ()),
-    ('broadcast ARP, routed port', key((BCAST, ARP), True), SWITCH, 0, None, L2L_SWITCH, DMASK_FULL, (26,), ()),
-    ('switched IP, parser 14/16/20 set', key((IP, HEADFRAG, TCP_CTL, PRIO, MCAST), False), SWITCH, 0, None, L2L_SWITCH, DMASK_FULL, (8, 11), (14, 16, 17, 20)),
-    ('from the CPU, directed', key((ISL, DGLORT, IP), False), CPU_DIRECTED, 0, None, L2L_NONE, DMASK_FULL, (3,), ()),
-    ('from the CPU, OSPF to 224.0.0.5', key((ISL, DGLORT, IP, MCIP, MCAST), True, dip3=DIP_LINK_MCAST), CPU_DIRECTED, 0, None, L2L_NONE, DMASK_FULL, (3,), ()),
-    ('from the CPU, through the pipeline', key((ISL, IP), False), CPU_SWITCHED, 0, None, L2L_SWITCH, DMASK_FULL, (3,), ()),
+    ('broadcast ARP, routed port', key((BCAST, ARP), True), SWITCH, 0, ALL, L2L_SWITCH, DMASK_FULL, (26,), ()),
+    ('switched IP, parser 14/16/20 set', key((IP, HEADFRAG, TCP_CTL, PRIO, MCAST), False), SWITCH, 0, ALL, L2L_SWITCH, DMASK_FULL, (8, 11), (14, 16, 17, 20)),
+    ('from the CPU, directed', key((ISL, DGLORT, IP), False), CPU_DIRECTED, 0, PASS, L2L_NONE, DMASK_FULL, (3,), ()),
+    ('from the CPU, OSPF to 224.0.0.5', key((ISL, DGLORT, IP, MCIP, MCAST), True, dip3=DIP_LINK_MCAST), CPU_DIRECTED, 0, PASS, L2L_NONE, DMASK_FULL, (3,), ()),
+    ('from the CPU, through the pipeline', key((ISL, IP), False), CPU_SWITCHED, 0, ALL, L2L_SWITCH, DMASK_FULL, (3,), ()),
 ]
 
 
@@ -71,10 +72,11 @@ def main():
         if (f >> 44) & 15 != cls: errs.append(f'class {(f >> 44) & 15} want {cls}')
         if (f >> 48) & 15 != why: errs.append(f'reason {(f >> 48) & 15} want {why}')
         d = prof(o, 'DGLORT')
-        if dg is not None and (d.get('Select_DGLORT', 0), d.get('Mask_DGLORT', 0), d.get('Value_DGLORT', 0)) != (0, 0, dg):
+        if dg == PASS:
+            if d.get('Mask_DGLORT') != 0xffff or d.get('Select_DGLORT', 0) != 0:
+                errs.append(f'DGLORT {d} want the tag\'s own')
+        elif dg is not None and (d.get('Select_DGLORT', 0), d.get('Mask_DGLORT', 0), d.get('Value_DGLORT', 0)) != (0, 0, dg):
             errs.append(f'DGLORT {d} want constant {dg:#x}')
-        if dg is None and d.get('Mask_DGLORT') != 0xffff:
-            errs.append(f'DGLORT {d} want passed through')
         if o.get('L2L_CMD', (None,))[0] != l2l: errs.append(f"L2L {o.get('L2L_CMD')} want {l2l}")
         if dmask is not None and o.get('DMASK_CMD', (None,))[0] != dmask: errs.append(f"DMASK {o.get('DMASK_CMD')} want {dmask}")
         for b in on:
