@@ -57,10 +57,17 @@ Read this first; the two statuses below are kept for the record.
 
 ### Not done
 
-- **The remaining captured blocks** (about 3,000 of the capture's 92,711
-  addresses): ESCHED's DRR and port configuration (~800), policer QoS
-  maps, ALU tables, and the cold boot. MAC aging is ours (`aging.c`); an
-  FDB listing (`l2.fdb`) is not offered yet.
+- **What is still captured** (install413): the cold boot (BIST, PLLs,
+  SBus, the scheduler ring), and in the main capture 25 writes to two
+  groups of chip timers with undocumented fields -- SWEEPER_CFG words 1-4
+  (words 3 and 4 are known hazards: ring init, the CM monitor tick) and the
+  FC_MRL rate limiter (token limits, sweep, FC_TOKEN_LIMIT, RATE_LIMITER).
+  Everything else in the pipeline is generated: MAC aging (`aging.c`), the
+  FDB listing (`l2.fdb`), ESCHED, policer QoS maps, the ALU tables (the
+  routed MTU check), and the single registers in `glob_own.c`.
+- **L2L_MAC_TABLE_CFG.LookupThreshold** is undocumented and left at its
+  reset value, 12 (the capture set 2). The pipeline suite passes, but it is
+  low-rate: whether 12 costs MA2 lookups under load is not tested.
 - **Ports 5-52**: the SerDes table (`serdes.c`) knows eight ports.
 - **et4 receives with code errors** that follow the 7150S port, not the
   optics (EPL 16 lane 1).

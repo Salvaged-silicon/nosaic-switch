@@ -67,6 +67,7 @@
 #include "esched_own.h"
 #include "ffu_own.h"
 #include "inert.h"
+#include "glob_own.h"
 #include "mod.h"
 #include "l2ar.h"
 #include "l3ar.h"
@@ -99,11 +100,14 @@ static const struct {
 	{ 0x018a00u, 0x018d68u, "inert" },	/* STATS_AR_FLAGS_CAM1, _CAM2 */
 	{ 0x018e00u, 0x018e08u, "inert" },	/* STATS_AR_FLAGS_CAM2_POLARITY, _VALUE */
 	{ 0x018f80u, 0x018fc0u, "inert" },	/* STATS_AR_RX/TX_LENGTH_COMPARE, BANK_CFG1/2 */
+	{ 0x01c01fu, 0x01c020u, "glob" },	/* FRAME_TIME_OUT */
+	{ 0x01c038u, 0x01c039u, "glob" },	/* LED_CFG */
 	{ 0x01f080u, 0x01f240u, "inert" },	/* CRM_COMMAND/REGISTER/PERIOD/PARAM */
 	{ 0x020800u, 0x020cfcu, "tables" },	/* CM_PORT_TXMP_IP_WM */
 	{ 0x022080u, 0x0220b0u, "inert" },	/* CM_PORT_TXMP_ABOVE_IM */
 	{ 0x0220c0u, 0x0220f0u, "inert" },	/* CM_PORT_TXMP_BELOW_IM */
 	{ 0x028000u, 0x028010u, "tables" },	/* FC_MRL_MGMT_CYCLES */
+	{ 0x030000u, 0x030001u, "glob" },	/* L2L_MAC_TABLE_CFG */
 	{ 0x032000u, 0x038000u, "vidtab" },	/* L2L_EVID1/IVID1/EVID2/IVID2 */
 	{ 0x0a0000u, 0x0a0200u, "saf" },	/* SAF_MATRIX and its tail */
 	{ 0x100000u, 0x107000u, "ucode" },	/* PARSER_CAM, PARSER_RAM */
@@ -153,6 +157,7 @@ static const struct {
 	{ 0x15f600u, 0x15f64cu, "porttab" },	/* MOD_TX_PAUSE_QUANTA */
 	{ 0x15f680u, 0x15f6ccu, "porttab" },	/* MOD_MIN_LENGTH */
 	{ 0x15f700u, 0x15f74cu, "porttab" },	/* MCAST_LOOPBACK_SUPPRESS */
+	{ 0x15f800u, 0x15f801u, "glob" },	/* MOD_MAP_DATA_CTRL */
 	{ 0x16000eu, 0x160010u, "fib" },	/* NEXTHOP 7: CPU receive */
 	{ 0x180000u, 0x1a0000u, "dmask" },	/* L2F_TABLE_4K */
 	{ 0x1a0000u, 0x1a1000u, "dmask" },	/* L2F_TABLE_256 */
@@ -198,6 +203,7 @@ static const struct {
 	{ 0x011200u, 0x011b40u, "l3ar" },	/* L3AR_RAM1..5 */
 	{ 0x011c00u, 0x012100u, "l3ar" },	/* L3AR_*_PROFILE_TABLE */
 	{ 0x014080u, 0x014090u, "dmask" },	/* LBS_PROFILE_TABLE */
+	{ 0x01c048u, 0x01c049u, "aging" },	/* SWEEPER_CFG word 0: the MAC sweep rate */
 	{ 0x030010u, 0x030020u, "l3ar" },	/* L2L_CMD_PROFILE_TABLE */
 	{ 0x123e00u, 0x123e04u, "ffu" },	/* MAPPER_SCENARIO_FLAGS_CFG (ffu_own.c) */
 	{ 0x13c400u, 0x13c410u, "qos" },	/* POLICER_QOS_MAP1 */
@@ -375,6 +381,9 @@ int fm_replay_generate(struct fm6000 *d, unsigned *written)
 			"%02x:%02x:%02x:%02x:%02x:%02x, the same on every switch\n",
 			mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 	if ((rv = fm_mapper_init(d, mac, &n)) != FM_OK)
+		return rv;
+	total += n;
+	if ((rv = fm_glob_own_init(d, &n)) != FM_OK)
 		return rv;
 	total += n;
 	if (fm_pipeline_nosaic) {

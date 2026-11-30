@@ -10,6 +10,7 @@
 #include "replay.h"
 
 /* The generators are not under test here; only the table is. */
+int fm_glob_own_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 int fm_saf_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 int fm_lbs_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }
 int fm_cmrest_init(struct fm6000 *d, unsigned *w) { (void)d; *w = 0; return FM_OK; }

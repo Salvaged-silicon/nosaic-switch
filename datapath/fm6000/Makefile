@@ -30,7 +30,7 @@ CFLAGS  += -DNOSAIC_QUERY_DRIVER=\"fm6000\"
 LDLIBS  += -lpthread
 
 COMMON_OBJS       = pci.o sbus.o spico.o serdes.o bist.o saf.o esched.o ssched.o cmwm.o cmrest.o parser.o lbs.o mrl.o crm.o memfill.o
-DAEMON_OBJS       = main.o boot.o pcie_init.o sock.o glort.o l2f.o ffu.o dma.o tap.o routed.o vlan.o replay.o vidtab.o tables.o porttab.o ucode.o inert.o mod.o dmask.o mapper.o l3ar.o l2ar.o ffu_own.o aging.o fdb.o esched_own.o qos_own.o mtu.o $(COMMON_OBJS)
+DAEMON_OBJS       = main.o boot.o pcie_init.o sock.o glort.o l2f.o ffu.o dma.o tap.o routed.o vlan.o replay.o vidtab.o tables.o porttab.o ucode.o inert.o mod.o dmask.o mapper.o l3ar.o l2ar.o ffu_own.o aging.o fdb.o esched_own.o qos_own.o mtu.o glob_own.o $(COMMON_OBJS)
 PROBE_OBJS        = probe.o boot.o pcie_init.o $(COMMON_OBJS)
 MEMFILL_OBJS      = memfill_main.o boot.o pcie_init.o $(COMMON_OBJS)
 PCIE_INIT_OBJS    = pcie_init_main.o pcie_init.o boot.o $(COMMON_OBJS)
@@ -60,7 +60,7 @@ l2f.o: l2f.c l2f.h pci.h
 dma.o: dma.c dma.h pci.h regs.h
 tap.o: tap.c tap.h
 routed.o: routed.c routed.h l2ar.h l3ar.h replay.h portmap.h pci.h
-replay.o: replay.c replay.h saf.h lbs.h cmrest.h cmwm.h parser.h vidtab.h tables.h porttab.h routed.h ucode.h inert.h mod.h dmask.h mapper.h l3ar.h l2ar.h pci.h
+replay.o: replay.c replay.h glob_own.h saf.h lbs.h cmrest.h cmwm.h parser.h vidtab.h tables.h porttab.h routed.h ucode.h inert.h mod.h dmask.h mapper.h l3ar.h l2ar.h pci.h
 vidtab.o: vidtab.c vidtab.h pci.h
 tables.o: tables.c tables.h portmap.h pci.h
 porttab.o: porttab.c porttab.h portmap.h pci.h
@@ -73,6 +73,7 @@ aging.o: aging.c aging.h pci.h
 fdb.o: fdb.c fdb.h pci.h portmap.h
 esched_own.o: esched_own.c esched_own.h pci.h
 qos_own.o: qos_own.c qos_own.h pci.h
+glob_own.o: glob_own.c glob_own.h pci.h
 mtu.o: mtu.c mtu.h l3ar.h pci.h regs.h serdes.h
 l2ar.o: l2ar.c l2ar.h l3ar.h pci.h
 ucode.o: ucode.c ucode.h portmap.h pci.h
