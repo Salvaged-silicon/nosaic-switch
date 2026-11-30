@@ -7,9 +7,12 @@ wired (decoded 2026-11-29 with `tools/`), and the conventions NOSaic chooses.
 
 ## The acceptance test
 
-`tools/lab/pipeline_suite.py` and `tools/lab/baseline.json`: 22 traffic cases
-and where each must go. A pipeline of ours is done when it matches the
-baseline -- encodings and register contents are free.
+`tools/lab/pipeline_suite.py` and `tools/lab/baseline.json`: 26 traffic cases
+(routed, switched in a VLAN, and through an SVI) and where each must go. A
+pipeline of ours is done when it matches the baseline -- encodings and
+register contents are free. It waits for the transit next hops to resolve
+first; before their host routes exist, transit is punted (a glean), which
+would read as a difference that is only timing.
 
 ## How the pipeline is wired
 
@@ -22,7 +25,7 @@ handful of **class IDs**:
 |---|---|---|---|
 | parser (ours, `ucode.c`) | frame bytes | FIELDS, flags 0..39 | done |
 | mapper | FIELDS | class IDs: DMAC_ID1 (router MACs: system MAC, VRRP ranges), DMAC_ID3 (15 reserved-multicast classes: BPDU, pause, slow, LLDP, GARP/GVRP, PVST, IS-IS, 01:00:5e), protocol, L4 port ranges, DIP classes (224/4, 224.0.0.x ...), VID tables, source-port IDs, QoS | to design |
-| FFU | mapper keys + scenario | slices 0-2: a control-plane classifier (39 rules, a traffic-class code in W8C, a few direct switches to GLORT 0xfffe/0x83000); BST 2-3 and CAM 12-15: the FIB (**ours**, `routed.c`); 16-19: IPv6 default/receive routes; 21-23: interface-subnet rules | FIB done; the rest to design |
+| FFU | mapper keys + scenario | slices 0-2: a control-plane classifier (39 rules, a traffic-class code in W8C, a few direct switches to GLORT 0xfffe/0x83000); BST 2-3 and CAM 12-15: the FIB (**ours**, `routed.c`); 16-19: IPv6 default/receive routes; 21-23: interface-subnet rules | FIB done; under our L3AR only the FIB runs, scenario stage ours (`ffu_own.c`) |
 | next hop | FFU route | DMAC, VLAN, ECMP | ours (`routed.c`) |
 | L3AR | flags, FFU data/tags, NEXTHOP_TAG, mapper classes, VIDs, source port | **rewrites the flags wholesale** (every rule masks most of bits 0..51 and sets its own); MAC table lookup profiles, VID, GLORTs, QoS, hash | to design |
 | L2 lookup, L2 filter, GLORT map | VLAN, MACs, DGLORT | MA1/MA2 hit and tags, ingress/egress VLAN filtering, destination masks; GLORT plan: front ports 0x00-0x7f, CPU/receive 0xe000, 0xff00-0xffff, multicast ranges from 0x3000 | to design |
@@ -49,8 +52,10 @@ ECMP, VLANs/SVIs, learning) and the suite's cases:
 - **Routed ports**: unicast v4/v6 routed by the FIB with TTL/hop-limit
   decrement and MAC rewrite; frames for the switch (its addresses, connected
   subnets' unresolved hosts) to the CPU; TTL <= 1 to the CPU; bad checksum
-  and incomplete headers dropped; frames to a foreign DMAC dropped; IPv4
-  multicast outside 224.0.0.0/24 dropped.
+  and incomplete headers dropped; frames to a foreign DMAC dropped. IPv4
+  multicast on a routed port goes to the CPU whatever the group, as IPv6's
+  does (the mapper's DIP classes cannot pick out 224.0.0.0/24 at L3AR; see
+  "On hardware" below).
 - **Control plane to the CPU**: ARP, ND/RA (ICMPv6 to ff02::/16 and to the
   switch), OSPF (224.0.0.5/6, ff02::5/6), IS-IS, LLDP, broadcast on a routed
   port. BPDUs dropped until STP is offered.
@@ -132,8 +137,8 @@ Dispositions (class in 47..44):
 | 1 | route: FFU_Route, next-hop tag 0, TTL > 1 | forward as L3AR set it (the routed VLAN) |
 | 2 | receive: for the switch (next-hop tag 4, or a local address) | to the CPU, reason in 51..48 |
 | 3 | IP exception: TTL <= 1 on a routed frame, bad checksum, options | TTL: to the CPU; checksum: drop |
-| 4 | IP control plane: OSPF 224.0.0.5/6 and ff02::5/6, ND/RA, IGMP | to the CPU |
-| 5 | drop: foreign DMAC on a routed port, IPv4 multicast outside 224.0.0.0/24 | drop |
+| 4 | IP control plane: IPv4 and IPv6 multicast on a routed port (OSPF, ND/RA, IGMP ...) | to the CPU |
+| 5 | drop: foreign DMAC on a routed port | drop |
 | 6 | from the CPU, directed (F64 DGLORT set) | to that DGLORT, no lookup |
 | 7 | from the CPU, through the pipeline (SVI) | as class 0 in the frame's VLAN |
 
@@ -162,8 +167,72 @@ their neighbours, and learn nothing.
    the capture's flag vocabulary.
 4. `l2ar.c` against the same vocabulary; then both together, behind
    `/mnt/flash/pipeline-nosaic`, on hardware with the suite.
-5. FFU slices 0-2 inert; the remaining captured blocks (ESCHED, policers,
-   sweeper) last.
+5. ~~FFU: only NOSaic's slices~~ (fc33d36, scenario stage in `ffu_own.c`);
+   the remaining captured blocks (ESCHED, policers, sweeper) last.
+
+## On hardware (2026-11-30): what the documents did not say
+
+Found getting our own L3AR, L2AR and FFU to pass the suite (21 of 22 cases
+as the default boot; the one difference is routed-port IPv4 multicast to
+the CPU, by design). Each was measured on the chip.
+
+- **L3AR_KEY_CFG must be 0xf.** EnableKeySet[3:0] decides which of the
+  key's four 64-bit sets the CAMs compare. With 0 (read back as 1) only
+  bits 0..63 were compared: every condition above bit 63 was silently
+  ignored, and ISL_SGLORT reached the actions as 0, so the CPU saw source
+  GLORT 0 for every port. The capture holds 0 here; EOS sets 0xf at run
+  time. Found by loading EOS's blocks into our mode one by one, then
+  diffing the whole register state of both modes. `l3arsim.py` now
+  models it (a disabled set's bits match anything) and `l3ar_spec.py`
+  fails on anything but 0xf.
+- **L3_DIP_ID3 reads 0** for 224.0.0.5, measured bit by bit: the mapper's
+  DIP classes do not reach that key field. EOS never uses it.
+- **NEXTHOP_TAG is compared on the low nibble**, the next hop's TAG[3:0];
+  EOS tests single bits there, and the upper nibble carries other
+  content.
+- **EVID1 Select 3 is NEXTHOP_DATA.W12A**, the next hop's VLAN. Our
+  extraction of Table 5-37 is misaligned there and reads as Select 2;
+  with 2 the routed frame's egress VID was 0, so the egress-VLAN (L2F
+  stage 4) and egress-STP (stage 10) stages each dropped every routed
+  frame. Found by turning the DMASK profile's stages off live
+  (L2F_PROFILE(st, p) at 0x1a1000 + 0x10 st + p), then trying every
+  select value on routed transit.
+- **A live CAM edit writes both words of each 64-bit field, low word
+  first.** Writing the high word alone zeroes the low one; single-word
+  writes to the low word do not stick. Write a whole rule, in order.
+- **FFU slice enables and scenario registers are shadowed**: a write
+  takes effect on the FFU_ATOMIC_APPLY strobe (0x3f0000 = 1) and reads
+  back unchanged until then. CAM and action entries are not shadowed.
+
+### The FFU under our L3AR
+
+Only the FIB runs in the FFU (`replay.c`, `ffu_own.c`): the IPv4 FIB in
+BST slice 3 (root key 15) and the IPv6 FIB in CAM slices 12..15, whose
+rules carry case 2. Every other CAM slice the capture filled -- trap rules
+written for EOS's L3AR, and routes EOS had when it was captured, which
+forwarded prefixes the kernel has no route for -- is switched off, and the
+next hops they pointed at (1-6, 8-10) are cleared.
+
+The scenario stage is ours too. The scenario key (Table 5-12) is
+`[15:0] SCENARIO_FLAGS, [23:16] SRC_PORT_ID3, [27:24] L2_DMAC_ID1,
+[29:28] VID1_TAG, [31:30] VID2_TAG`. NOSaic selects six flags:
+
+| SCENARIO_FLAGS bit | ACTION_FLAGS bit | Meaning |
+|---|---|---|
+| 0 | 8 | IP |
+| 1 | 9 | IPv6 |
+| 2 | 13 | IP multicast destination |
+| 3 | 40 | SRC_PORT_Flag1: a front port (clear for the CPU's) |
+| 4 | 42 | L2_DMAC_Flag: the router MAC |
+| 5 | 43 | L2_VID1_Flag: a VLAN NOSaic configured |
+
+Each FIB lookup has one scenario: unicast IP of its family, from a front
+port, to the router MAC, on a configured VLAN. Every other scenario entry
+never matches, so no other frame is looked up. The IPv6 slices key on DIP
+chunks through byte-mux groups 0, 2, 32 and 34 (DIP[31:0] ... [127:96]),
+Top4Mux 1 on slice 12; the BST on group 0 with Top4Mux 23.
+`tools/l2ar/ffu_dump.py` lists an image's slices, rules and actions;
+`ffu_scenarios.py` its scenario stage by meaning.
 
 ## L3AR SetFlags, measured (2026-11-30)
 

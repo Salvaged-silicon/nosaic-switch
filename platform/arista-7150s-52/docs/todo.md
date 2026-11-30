@@ -34,9 +34,47 @@ Knowledge is not an artifact. Reading Intel's datasheet and implementing what it
 documents is how every driver is written; a datasheet is fetched rather than
 committed, as on every other board.
 
-## STATUS — 2026-11-29 (install368, commit 021ba3d)
+## STATUS — 2026-11-30 (install401, commit ec3e542)
 
-Read this first. The 2026-09-28 status below it is kept for the record and is
+Read this first; the two statuses below are kept for the record.
+
+### Working, verified on hardware
+
+- **Forwarding in hardware**: IPv4 and IPv6 routed by the FIB with TTL and
+  MAC rewrite (ECMP included), VLAN switching with learning, flooding and
+  known unicast, SVIs (routed into and out of a VLAN), control traffic to
+  the CPU. et1/et2 to the AS5610, et3 to the 7050SX2; MTU 1600 on et1-et4.
+- **NOSaic's own pipeline** behind `/mnt/flash/pipeline-nosaic`: our L3AR
+  (`l3ar.c`), L2AR (`l2ar.c`) and the FFU's scenario stage (`ffu_own.c`),
+  with only the FIB left in the FFU. The pipeline suite (26 cases,
+  `tools/lab/pipeline_suite.py`) gives what the default boot gives but
+  two cases, both by design: IPv4 multicast on a routed port goes to the
+  CPU whatever the group, and a destination with no route reaches the CPU
+  instead of leaving on the capture's stale routes. What it took is in
+  [pipeline.md](pipeline.md#on-hardware-2026-11-30-what-the-documents-did-not-say).
+  **The switch boots this mode**; renaming the flag file to
+  `pipeline-nosaic.off` returns to the capture's L3AR/L2AR/FFU.
+
+### Not done
+
+- **Make the own pipeline the default** and take the capture's L3AR,
+  L2AR and FFU writes out of the replay.
+- **The remaining captured blocks**: ESCHED, policers, the MAC-table
+  sweeper (so no MAC aging yet, `l2.fdb`), and the cold boot.
+- **Ports 5-52**: the SerDes table (`serdes.c`) knows eight ports.
+- **et4 receives with code errors** that follow the 7150S port, not the
+  optics (EPL 16 lane 1).
+- **Unicast ARP from the CPU on et1 was lost** for several hours on
+  2026-11-30 in both modes (et2 fine), then worked again with nothing
+  identified as the fix. If it recurs: test first, then dump the register
+  state (`statedump.sh`) and diff it against a working one.
+- Link lights; nosd keeping a port's MTU across an admin toggle; unicast
+  lookup for an SVI's hosts; a FIB beyond 500 routes; switch-api socket
+  parity.
+
+## STATUS — 2026-11-29 (install368, commit 021ba3d) — superseded
+
+The 2026-09-28 status below it is kept for the record and is
 superseded: ports receive, the ring question was overtaken, and one port talks.
 
 ### Working, verified on hardware

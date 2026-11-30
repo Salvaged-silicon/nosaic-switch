@@ -124,6 +124,8 @@ refs/
 /datapath/fm6000/scaffold/fm6000_[a-z]*[!.]
 
 datapath/*/*-test
+datapath/fm6000/l2ar-dump
+datapath/fm6000/l3ar-dump
 # Local tooling configuration, per developer and per machine. Nothing here is
 # a property of the project, and a committed one silently changes how someone
 # else's tools behave.

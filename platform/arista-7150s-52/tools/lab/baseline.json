@@ -36,6 +36,23 @@
  "ospf6-hello": {
   "cpu-et2": 3
  },
+ "svi-arp": {
+  "cpu-vlan100": 3,
+  "cpu-vlan100-reply": 3,
+  "out-et2": 3
+ },
+ "svi-routed-in": {
+  "cpu-et1": 3,
+  "cpu-et1-reply": 3,
+  "out-et1": 3
+ },
+ "svi-routed-out": {
+  "cpu-et1": 3,
+  "out-et1": 3
+ },
+ "svi-to-me": {
+  "cpu-vlan100": 3
+ },
  "v4-badck": {},
  "v4-bcast": {
   "cpu-et2": 3

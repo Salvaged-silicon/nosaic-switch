@@ -24,6 +24,7 @@ ET1, ET2 = '10.101.101.26', '10.101.101.34'
 PEER1, PEER2 = '10.101.101.25', '10.101.101.33'          # swp6, swp7
 PMAC1, PMAC2 = '023581caae54', '023581caae55'
 PEER1_V6 = '2001:470:882d:1024::2'
+SVI_ADDR, SVI_HOST = '10.200.0.1', '10.200.0.2'   # the svi cases' VLAN 100
 SSH = ['ssh', '-o', 'ConnectTimeout=8', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no',
        '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR']
 
@@ -93,9 +94,17 @@ def cases():
     f = eth('02dddddd0014', '02eeeeee0014', '0800', ip4('10.200.0.3', '10.200.0.4', 17, udp(1, 2), 0x5204)); add('l2-learn-a', 'vlan', 'swp6', f, f[18:20])
     f = eth('02eeeeee0014', '02dddddd0014', '0800', ip4('10.200.0.4', '10.200.0.3', 17, udp(1, 2), 0x5205)); add('l2-known-uc', 'vlan', 'swp7', f, f[18:20])
     f = eth('0180c2000000', '02bbbbbb0016', '0027', b'\x42\x42\x03\x00\x00\x02\x02\x52\x06'); add('l2-bpdu', 'vlan', 'swp7', f, f[14:23])
+    # svi: et2 an access port of VLAN 100, whose SVI vlan100 is 10.200.0.1/24;
+    # et1 stays routed. A host behind et2 talks to the SVI and is routed out
+    # of et1; traffic routed in from et1 towards an unknown host gleans.
+    f = eth(RMAC, '02bbbbbb0021', '0800', ip4(SVI_HOST, SVI_ADDR, 1, icmp_echo(0x5301, 1), 0x5301)); add('svi-to-me', 'svi', 'swp7', f, f[18:20])
+    f = eth('ffffffffffff', '02bbbbbb0022', '0806', arp_req('02bbbbbb0022', '10.200.0.3', SVI_ADDR)); add('svi-arp', 'svi', 'swp7', f, f[28:32])
+    f = eth(RMAC, '02bbbbbb0023', '0800', ip4(SVI_HOST, PEER1, 17, udp(40000, 40001), 0x5303)); add('svi-routed-out', 'svi', 'swp7', f, f[18:20])
+    f = eth(RMAC, PMAC1, '0800', ip4(PEER1, '10.200.0.99', 17, udp(40000, 40001), 0x5304)); add('svi-routed-in', 'svi', 'swp6', f, f[18:20])
     return C
 
 POINTS = [('cpu-et1', SW, 'et1'), ('cpu-et2', SW, 'et2'), ('out-et1', AS, 'swp6'), ('out-et2', AS, 'swp7')]
+SVI_POINTS = POINTS + [('cpu-vlan100', SW, 'vlan100')]
 
 def capture(points, secs):
     res = {}
@@ -123,12 +132,34 @@ def classify(cs, res):
         out[c['name']] = o
     return out
 
+def settle():
+    """Wait until both of the AS5610's addresses on et1 are resolved and the
+    FIB has had time to install their host routes: until then transit to them
+    is punted (a glean), which reads as a difference that is only timing."""
+    for _ in range(20):
+        sh(SW, f'ping -c 1 -W 1 {PEER1} >/dev/null; ping6 -c 1 -W 1 {PEER1_V6} >/dev/null', timeout=30)
+        n4 = sh(SW, f'ip neigh show {PEER1}'); n6 = sh(SW, f'ip -6 neigh show {PEER1_V6}')
+        if 'lladdr' in n4 and 'lladdr' in n6:
+            time.sleep(3)           # the FIB reprograms within a second or two
+            return True
+        time.sleep(2)
+    print('settle: neighbours not resolved -- transit cases may read as punts')
+    return False
+
 def run(cs, mode):
+    points = POINTS
     if mode == 'vlan':
         sh(SW, 'nosaic vlan add 100; nosaic switchport et1 access 100; nosaic switchport et2 access 100')
         time.sleep(3)
+    elif mode == 'svi':
+        sh(SW, f'nosaic vlan add 100; nosaic switchport et2 access 100; nosaic svi add 100; '
+               f'sleep 2; ip addr add {SVI_ADDR}/24 dev vlan100; ip link set vlan100 up')
+        time.sleep(5)
+        points = SVI_POINTS
+    elif mode == 'routed':
+        settle()
     secs = 8 + 3 * len(cs)
-    th, res = capture(POINTS, secs)
+    th, res = capture(points, secs)
     time.sleep(3)
     for c in cs:
         sh(AS, f"/tmp/sendraw {c['ing']} 3 {c['frame']} >/dev/null")
@@ -136,6 +167,9 @@ def run(cs, mode):
     for t in th: t.join()
     if mode == 'vlan':
         sh(SW, 'nosaic switchport et1 none; nosaic switchport et2 none; nosaic vlan del 100')
+        time.sleep(10)
+    elif mode == 'svi':
+        sh(SW, 'nosaic svi del 100; nosaic switchport et2 none; nosaic vlan del 100')
         time.sleep(10)
     return classify(cs, res)
 
@@ -149,12 +183,8 @@ def main():
     for host, tools in ((SW, '/tmp/sniff'), (AS, '/tmp/sniff /tmp/sendraw')):
         if 'missing' in sh(host, f'for t in {tools}; do [ -x $t ] || echo missing $t; done'):
             sys.exit(f'{host}: {tools} needed -- copy them first (see the docstring)')
-    # Resolve the transit next hops first: on a fresh boot an unresolved
-    # IPv6 neighbour sends the first transit frames to the CPU (a glean),
-    # which reads as a difference that is only timing.
-    sh(SW, f'ping -c 2 -W 1 {PEER1} >/dev/null; ping6 -c 2 -W 1 {PEER1_V6} >/dev/null', timeout=30)
     got = {}
-    for mode in ('routed', 'vlan'):
+    for mode in ('routed', 'vlan', 'svi'):
         m = [c for c in cs if c['mode'] == mode]
         if m: got.update(run(m, mode))
     for c in cs:
