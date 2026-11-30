@@ -102,11 +102,13 @@ static const struct {
 	{ 0x018f80u, 0x018fc0u, "inert" },	/* STATS_AR_RX/TX_LENGTH_COMPARE, BANK_CFG1/2 */
 	{ 0x01c01fu, 0x01c020u, "glob" },	/* FRAME_TIME_OUT */
 	{ 0x01c038u, 0x01c039u, "glob" },	/* LED_CFG */
+	{ 0x01c049u, 0x01c04du, "glob" },	/* SWEEPER_CFG words 1-4 (word 0: aging) */
 	{ 0x01f080u, 0x01f240u, "inert" },	/* CRM_COMMAND/REGISTER/PERIOD/PARAM */
 	{ 0x020800u, 0x020cfcu, "tables" },	/* CM_PORT_TXMP_IP_WM */
 	{ 0x022080u, 0x0220b0u, "inert" },	/* CM_PORT_TXMP_ABOVE_IM */
 	{ 0x0220c0u, 0x0220f0u, "inert" },	/* CM_PORT_TXMP_BELOW_IM */
 	{ 0x028000u, 0x028010u, "tables" },	/* FC_MRL_MGMT_CYCLES */
+	{ 0x028010u, 0x028023u, "glob" },	/* FC_MRL sweep .. RATE_LIMITER: the cold boot's stand */
 	{ 0x030000u, 0x030001u, "glob" },	/* L2L_MAC_TABLE_CFG */
 	{ 0x032000u, 0x038000u, "vidtab" },	/* L2L_EVID1/IVID1/EVID2/IVID2 */
 	{ 0x0a0000u, 0x0a0200u, "saf" },	/* SAF_MATRIX and its tail */

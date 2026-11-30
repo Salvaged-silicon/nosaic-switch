@@ -699,10 +699,9 @@ static int g_player348;
 static int g_wd_fwd_hb;
 static int g_late2000;
 static int g_p3;
-#define COLD_NOP3	0x2u
-#define COLD_NOP2T	0x4u
-#define COLD_OWNBOOT	0x8u
+
 static unsigned g_cold_trial;
+#define COLD_OWNTAIL	0x1u
 static int g_epl354;	/* install354: also play EOS EPL writes */	/* install353: also play EOS trace 661176-end */	/* install352: EOS final SWEEPER_CFG_4=0x2000 after DMA init */	/* install351: heartbeats left before the watchdog is disarmed */
 
 static void restore_bar_cmd(void);
@@ -3598,12 +3597,31 @@ static int start_forwarding(struct fm6000 *d)
 						 * the same without it (cold-trial nosbus, install414). */
 						if (e[1] >= 0x00f000u && e[1] <= 0x00f002u)
 							continue;
-						/* cold-trial ownboot: entries 2752..2839 are boot_own.c's */
-						if ((g_cold_trial & COLD_OWNBOOT) && k >= 2752u && k <= 2839u) {
+						/* cold-trial owntail */
+						if ((g_cold_trial & COLD_OWNTAIL) && ((k >= 3017u && k <= 3026u) || (k >= 4188u && k <= 4193u))) {
+							if (k == 3017u) {
+								unsigned q;
+
+								for (q = 0; q < 4u; q++)
+									(void)fm_wr(d, 0x01c048u + q, 0);
+								(void)fm_wr(d, 0x01c04cu, 8u);		/* SchedPeriod 8 */
+								(void)fm_wr(d, 0x008062u, 0);		/* RX_REPLACE_TOKEN */
+								(void)fm_wr(d, 0x008022u, 0);		/* TX_REPLACE_TOKEN */
+								(void)fm_wr(d, FM6000_SOFT_RESET, 0);	/* every module out of reset */
+								snprintf(b343, sizeof b343, "nosd-fm6000: cold-trial owntail: tail written fc=0x%x",
+									 fc_read_safe(d));
+								kmsg(b343);
+							}
+							continue;
+						}
+						/* The reset, boot-command and PLL steps between the SBus and
+						 * the ring (entries 2752..2839) are boot_own.c's
+						 * (cold-trial ownboot, install418) */
+						if (k >= 2752u && k <= 2839u) {
 							if (k == 2752u) {
 								int st = 0, brv = fm_cold_boot_steps(d, &st);
 
-								snprintf(b343, sizeof b343, "nosd-fm6000: cold-trial ownboot: rv=%d step %d fc=0x%x",
+								snprintf(b343, sizeof b343, "nosd-fm6000: boot steps: rv=%d step %d fc=0x%x",
 									 brv, st, fc_read_safe(d));
 								kmsg(b343);
 							}
@@ -4275,11 +4293,7 @@ static int start_forwarding(struct fm6000 *d)
 						kmsg(b348);
 						for (k = rlo[r]; k < rhi[r]; k++) {
 							const uint32_t *e = fm_eos_player2[k];
-							if (e[0] == 0 && (g_cold_trial & COLD_NOP2T) &&
-							    ((e[1] >= 0x01c049u && e[1] <= 0x01c04cu) ||
-							     (e[1] >= 0x028010u && e[1] <= 0x028022u)))
-								own_skipped++;	/* cold-trial nop2t */
-							else if (e[0] == 0 && !(g_own && fm_replay_owned(e[1])))
+							if (e[0] == 0 && !(g_own && fm_replay_owned(e[1])))
 								(void)fm_wr(d, e[1], e[2]);
 							else if (e[0] == 0)
 								own_skipped++;
@@ -4294,9 +4308,13 @@ static int start_forwarding(struct fm6000 *d)
 							}
 						}
 					}
-					if (g_p3 && (g_cold_trial & COLD_NOP3))
-						kmsg("nosd-fm6000: cold-trial nop3: player3 not played");
-					if (g_p3 && !(g_cold_trial & COLD_NOP3)) {
+					/* player3 is not played: what the ownership table still let
+					 * through of it was EOS's run-time state -- semaphores, its
+					 * own VLANs' tagging, lock entries, slow-port flags,
+					 * interrupt masks, MSB_CFG (cold-trial nop3, install417/418) */
+					if (g_p3)
+						kmsg("nosd-fm6000: player3 not played (p3 ignored)");
+					if (0) {
 						size_t n3 = sizeof fm_eos_player3 / sizeof fm_eos_player3[0], j;
 						for (j = 0; j < n3; j++) {
 							const uint32_t *e = fm_eos_player3[j];
@@ -4719,15 +4737,13 @@ static void usage(void)
  * captured cold boot to replace with NOSaic's own (or drop). It is read and
  * DELETED before the chip is touched, so a trial that hangs the box costs one
  * power cycle: the next boot is the normal one.
- *	nop3	player3 not played: what our ownership table still let through
- *		of it is EOS's run-time state (semaphores, its VLANs' tagging,
- *		lock entries, slow-port flags, interrupt masks, MSB_CFG)
- *	ownboot	the reset, boot-command and PLL steps between the SBus and the
- *		ring from boot_own.c in place of the capture's (player
- *		entries 2752..2839), MGMT_SCRATCH and PCI_CFG_CMD dropped
- *	nop2t	player2's SWEEPER_CFG words 1-4 and FC_MRL writes not played:
- *		the timers stay as the cold boot set them
- * (nosbus, ownfill and ownring passed and are now the defaults -- below)
+ *	owntail	after the ring (player entries 3017..3026): SWEEPER_CFG with
+ *		only SchedPeriod set (8), the ring's replace tokens cleared,
+ *		SOFT_RESET released -- FC_MRL left as the chip resets it --
+ *		and CM_PAUSE_CFG (4188..4193) not written: pause cannot fire
+ *		with the RXMP pause watermarks at "never" (sram.c)
+ * (nosbus, ownfill, ownring, ownboot, nop3 and nop2t passed and
+ * are the defaults -- below, and replay.c / glob_own.c for nop2t)
  */
 
 static void cold_trial_load(void)
@@ -4738,12 +4754,10 @@ static void cold_trial_load(void)
 	if (f == NULL)
 		return;
 	while (fscanf(f, "%31s", tok) == 1)
-		if (strcmp(tok, "ownboot") == 0)
-			g_cold_trial |= COLD_OWNBOOT;
-		else if (strcmp(tok, "nop3") == 0)
-			g_cold_trial |= COLD_NOP3;
-		else if (strcmp(tok, "nop2t") == 0)
-			g_cold_trial |= COLD_NOP2T;
+		if (strcmp(tok, "owntail") == 0)
+			g_cold_trial |= COLD_OWNTAIL;
+		else
+			fprintf(stderr, "nosd-fm6000: cold-trial: unknown token %s\n", tok);
 	fclose(f);
 	(void)unlink("/mnt/flash/cold-trial");
 	sync();

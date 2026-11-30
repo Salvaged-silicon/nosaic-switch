@@ -65,6 +65,13 @@ Read this first; the two statuses below are kept for the record.
   Everything else in the pipeline is generated: MAC aging (`aging.c`), the
   FDB listing (`l2.fdb`), ESCHED, policer QoS maps, the ALU tables (the
   routed MTU check), and the single registers in `glob_own.c`.
+- **The first routed-MTU test straight after the pipeline suite** loses
+  the punted frames' answers -- no ICMP for 1500-byte DF frames, one of two
+  non-DF frames fragmented -- and every later run is clean (install412 and
+  install419, both right after the suite). Suspect: the suite's last mode
+  change (its restore) not settled when the first oversize punt arrives.
+- **One nop3+nop2t boot hung the box** (install416, console silent); the
+  same pair, and each alone, booted clean three times since. Not explained.
 - **L2L_MAC_TABLE_CFG.LookupThreshold** is undocumented and left at its
   reset value, 12 (the capture set 2). The pipeline suite passes, but it is
   low-rate: whether 12 costs MA2 lookups under load is not tested.
