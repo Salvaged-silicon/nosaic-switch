@@ -6,7 +6,7 @@
 
 struct fm6000;
 
-/* NOSaic's FFU scenario stage (pipeline-nosaic), as a list of writes. */
+/* NOSaic's FFU scenario stage (the default; not with pipeline-capture), as a list of writes. */
 struct fm_ffu_image {
 	uint32_t addr[2048];
 	uint32_t val[2048];

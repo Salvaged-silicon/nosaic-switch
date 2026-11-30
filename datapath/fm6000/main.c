@@ -4184,9 +4184,14 @@ static int start_forwarding(struct fm6000 *d)
 						}
 					}
 					int g_own = access("/mnt/flash/replay-full", F_OK) != 0;
-					fm_pipeline_nosaic = g_own && access("/mnt/flash/pipeline-nosaic", F_OK) == 0;
-					if (fm_pipeline_nosaic)
-						kmsg("nosd-fm6000: pipeline: /mnt/flash/pipeline-nosaic -- NOSaic's own L3AR and L2AR");
+					/* NOSaic's own L3AR, L2AR and FFU scenario stage are the
+					 * default (pipeline suite: as the capture's but two cases,
+					 * both by design -- pipeline.md). /mnt/flash/pipeline-capture
+					 * puts the capture's back, for an A/B boot. */
+					fm_pipeline_nosaic = g_own && access("/mnt/flash/pipeline-capture", F_OK) != 0;
+					kmsg(fm_pipeline_nosaic ?
+					     "nosd-fm6000: pipeline: NOSaic's own L3AR, L2AR and FFU scenarios" :
+					     "nosd-fm6000: pipeline: the capture's L3AR, L2AR and FFU (/mnt/flash/pipeline-capture or replay-full)");
 					size_t own_skipped = 0;
 
 					for (int r = 0; r < nr; r++) {

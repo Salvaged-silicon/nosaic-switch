@@ -82,11 +82,12 @@ ECMP, VLANs/SVIs, learning) and the suite's cases:
 3. Write down NOSaic's conventions -- flag vocabulary after L3AR, class IDs,
    CPU codes, MAC-table tags, GLORT plan -- in this file.
 4. Generate mapper, L3AR, L2AR, flags CAM, L2F and GLORT tables from them,
-   behind `/mnt/flash/pipeline-nosaic` so the default boot is untouched, and
-   iterate on hardware with the suite (configuration can be rewritten live
-   with `fm6000-probe` between boots).
-5. When the suite matches the baseline, make it the default and take the
-   capture's writes out of the replay.
+   behind a flag so the default boot is untouched, and iterate on hardware
+   with the suite (configuration can be rewritten live with `fm6000-probe`
+   between boots).
+5. ~~When the suite matches the baseline, make it the default~~ (2026-11-30):
+   the capture's L3AR, L2AR and FFU writes are skipped on every boot;
+   `/mnt/flash/pipeline-capture` plays them again, for an A/B comparison.
 
 ## NOSaic's L3AR and L2AR: the design (draft, 2026-11-30)
 
@@ -165,8 +166,8 @@ their neighbours, and learn nothing.
 3. `l3ar.c`: our L3AR, the disposition classes above -- with EOS's L2AR
    still in place it cannot be deployed alone, since that L2AR keys on
    the capture's flag vocabulary.
-4. `l2ar.c` against the same vocabulary; then both together, behind
-   `/mnt/flash/pipeline-nosaic`, on hardware with the suite.
+4. ~~`l2ar.c` against the same vocabulary; then both together, on hardware
+   with the suite~~ -- the default since 2026-11-30.
 5. ~~FFU: only NOSaic's slices~~ (fc33d36, scenario stage in `ffu_own.c`);
    the remaining captured blocks (ESCHED, policers, sweeper) last.
 

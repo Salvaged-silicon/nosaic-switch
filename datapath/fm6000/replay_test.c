@@ -76,7 +76,7 @@ int main(void)
 				break;
 		}
 	}
-	/* The pipeline-nosaic ranges: sorted, disjoint, clear of the ranges
+	/* Our own pipeline's ranges: sorted, disjoint, clear of the ranges
 	 * always owned (inert.c's L2AR set 7 among them), and owned exactly
 	 * when the mode is on. */
 	{
@@ -115,7 +115,7 @@ int main(void)
 		printf("replay: %u checks failed\n", bad);
 		return 1;
 	}
-	printf("replay: %u owned ranges, sorted and disjoint; %u more with pipeline-nosaic -- ok\n",
+	printf("replay: %u owned ranges, sorted and disjoint; %u more with our own pipeline -- ok\n",
 	       n, fm_replay_npipeline());
 	return 0;
 }

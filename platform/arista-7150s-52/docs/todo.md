@@ -44,7 +44,7 @@ Read this first; the two statuses below are kept for the record.
   MAC rewrite (ECMP included), VLAN switching with learning, flooding and
   known unicast, SVIs (routed into and out of a VLAN), control traffic to
   the CPU. et1/et2 to the AS5610, et3 to the 7050SX2; MTU 1600 on et1-et4.
-- **NOSaic's own pipeline** behind `/mnt/flash/pipeline-nosaic`: our L3AR
+- **NOSaic's own pipeline, the default boot**: our L3AR
   (`l3ar.c`), L2AR (`l2ar.c`) and the FFU's scenario stage (`ffu_own.c`),
   with only the FIB left in the FFU. The pipeline suite (26 cases,
   `tools/lab/pipeline_suite.py`) gives what the default boot gives but
@@ -52,13 +52,11 @@ Read this first; the two statuses below are kept for the record.
   CPU whatever the group, and a destination with no route reaches the CPU
   instead of leaving on the capture's stale routes. What it took is in
   [pipeline.md](pipeline.md#on-hardware-2026-11-30-what-the-documents-did-not-say).
-  **The switch boots this mode**; renaming the flag file to
-  `pipeline-nosaic.off` returns to the capture's L3AR/L2AR/FFU.
+  `/mnt/flash/pipeline-capture` plays the capture's L3AR/L2AR/FFU again,
+  for an A/B boot.
 
 ### Not done
 
-- **Make the own pipeline the default** and take the capture's L3AR,
-  L2AR and FFU writes out of the replay.
 - **The remaining captured blocks**: ESCHED, policers, the MAC-table
   sweeper (so no MAC aging yet, `l2.fdb`), and the cold boot.
 - **Ports 5-52**: the SerDes table (`serdes.c`) knows eight ports.
