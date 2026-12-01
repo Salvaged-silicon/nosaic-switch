@@ -100,9 +100,17 @@ func (c Colour) String() string {
 type lampMap struct {
 	order  []Lamp // health lamps, in panel order; the beacon is not among them
 	beacon int    // register of the blue locator, -1 if the board has none
-	green  uint
-	red    uint
-	blue   uint
+
+	// beaconCleared: on an SCD board the beacon comes up LIT from reset (the
+	// 7150S-52 shows blue on its status lamp from power-on, before anything
+	// has run), and blue wins over green on that lamp. HealthLamps clears it
+	// once, the first time it takes the panel -- at boot, before an operator
+	// could have lit it -- and never again, so a beacon lit later to find the
+	// box stays lit.
+	beaconCleared bool
+	green         uint
+	red           uint
+	blue          uint
 
 	// ⚠ SOME BOARDS DO NOT PUT THEIR LAMPS ON THE FAN CPLD AT ALL.
 	//
@@ -415,7 +423,15 @@ func (s *SCD) SetBeacon(on bool) error {
 		// established -- the colour palette here covers off, green and red,
 		// and the beacon is known to ignore the bit the modern encoding uses.
 		// Saying so beats writing a guess at the FPGA that owns every reset
-		// line on the machine.
+		// line on the machine. Clearing it is the exception: off is the
+		// palette's off word, seen dark on the 7150S-52's panel.
+		if !on {
+			if m.beacon+4 > len(s.bar) {
+				return fmt.Errorf("beacon: register %#x is past the mapped BAR", m.beacon)
+			}
+			s.write32(m.beacon, m.word[LampOff])
+			return nil
+		}
 		return fmt.Errorf("%w: this board's locator beacon is at %#x but the "+
 			"value that lights it has not been established",
 			platformhal.ErrUnsupported, m.beacon)
@@ -544,6 +560,12 @@ func (s *SCD) HealthLamps(fans []platformhal.Fan, hottestC, maxC int, fanErr err
 		status = LampAmber // nothing readable: not green, not a fault either
 	case hottestC >= maxC:
 		status = LampRed
+	}
+
+	if m.scd && m.beacon >= 0 && !m.beaconCleared {
+		if err := s.SetBeacon(false); err == nil {
+			m.beaconCleared = true
+		}
 	}
 
 	want := map[string]Colour{"fan": fan, "status": status}
