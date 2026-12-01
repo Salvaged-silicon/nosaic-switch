@@ -97,15 +97,15 @@ gateway need a chip to steer, and a Linux bridge is either 802.1Q or 802.1ad
 for every port at once, so it cannot tunnel on some ports and trunk on others.
 
 The Edgecore AS4610 (Helix4) has a datapath that compiles but has not run. The
-Arista 7150S (Intel FM6000) is being brought up on its own branch, with no
+Arista 7150S (Intel FM6000) is in NOSaic's own bring-up, with no
 vendor SDK: two front-panel ports so far, routing IPv4 and IPv6 in silicon
 from the kernel's FIB, VLANs and SVIs through the contract, MAC learning
 and aging, and the routed MTU check (a routed packet longer than the egress
 port's MTU goes to the kernel, which answers it with ICMP "fragmentation
 needed" / "packet too big" or fragments it). NOSaic configures the whole
 forwarding pipeline itself, cold boot included: no captured vendor value is
-written to the chip, and the build carries no capture. It is still on its own
-branch: two working ports, the SerDes firmware read at boot from the EOS image
+written to the chip, and the build carries no capture. It is still bring-up:
+two working ports, the SerDes firmware read at boot from the EOS image
 left on the switch's flash, and a bring-up history in `main.c` to clear out.
 [What works, and what replaced the replay](platform/arista-7150s-52/docs/status.md).
 
