@@ -1,0 +1,95 @@
+{
+ "arp-req": {
+  "cpu-et2": 3,
+  "cpu-et2-reply": 3,
+  "out-et2": 3
+ },
+ "foreign-dmac": {},
+ "isis-l1": {
+  "cpu-et2": 3
+ },
+ "l2-bcast": {
+  "out-et1": 3
+ },
+ "l2-bpdu": {},
+ "l2-known-uc": {
+  "out-et1": 3
+ },
+ "l2-learn-a": {
+  "out-et2": 3
+ },
+ "l2-mcast": {
+  "out-et1": 3
+ },
+ "l2-unknown-uc": {
+  "out-et1": 3
+ },
+ "learn-known-uc": {
+  "out-et1": 3
+ },
+ "learn-src": {
+  "cpu-vlan100": 3,
+  "out-et2": 3
+ },
+ "learn-unknown-uc": {
+  "out-et1": 3
+ },
+ "lldp": {
+  "cpu-et2": 3
+ },
+ "nd-ns-mcast": {
+  "cpu-et2": 3
+ },
+ "ospf-hello": {
+  "cpu-et2": 3
+ },
+ "ospf6-hello": {
+  "cpu-et2": 3
+ },
+ "svi-arp": {
+  "cpu-vlan100": 3,
+  "cpu-vlan100-reply": 3,
+  "out-et2": 3
+ },
+ "svi-routed-in": {
+  "cpu-et1": 3,
+  "cpu-et1-reply": 3,
+  "out-et1": 3
+ },
+ "svi-routed-out": {
+  "cpu-et1": 3,
+  "out-et1": 3
+ },
+ "svi-to-me": {
+  "cpu-vlan100": 3
+ },
+ "v4-badck": {},
+ "v4-bcast": {
+  "cpu-et2": 3
+ },
+ "v4-mcast-239": {},
+ "v4-no-route": {
+  "out-et1": 3
+ },
+ "v4-to-me": {
+  "cpu-et2": 3,
+  "cpu-et2-reply": 3,
+  "out-et2": 3
+ },
+ "v4-to-other-if": {
+  "cpu-et2": 3,
+  "cpu-et2-reply": 3,
+  "out-et2": 3
+ },
+ "v4-transit": {
+  "out-et1": 3
+ },
+ "v4-ttl1": {
+  "cpu-et2": 3,
+  "cpu-et2-reply": 3,
+  "out-et2": 3
+ },
+ "v6-transit": {
+  "out-et1": 3
+ }
+}

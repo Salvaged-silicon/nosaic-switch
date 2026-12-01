@@ -43,6 +43,7 @@ hand-maintained list of hardware on the front page is the first thing to go stal
 |---|---|---|---|---|
 | [arista 7050sx2-72q](platform/arista-7050sx2-72q/) | td2p | x86_64 | aboot | experimental |
 | [arista 7050tx-64](platform/arista-7050tx-64/) | td2 | x86_64 | aboot | experimental |
+| [arista 7150s-52](platform/arista-7150s-52/) | fm6000 | x86_64 | aboot | bringup |
 | [cisco n3172tq](platform/cisco-n3172tq/) | td2 | x86_64 | uefi | bringup |
 | [dell s6000-on](platform/dell-s6000-on/) | td2 | x86_64 | onie-sfx | bringup |
 | [edgecore as4610-54t](platform/edgecore-as4610-54t/) | helix4 | armhf | onie-sfx | planned |
@@ -72,22 +73,22 @@ Tridents 2 and 2+, and never to the AS5610's Trident+, which predates it.
 **What NOSaic does today**, by datapath. Every switch reports its own with
 `nosaic show caps`.
 
-| Feature | Trident2+<br>7050SX2 | Trident2<br>7050TX, Nexus 3172 | Trident+<br>AS5610 | virtual board |
-|---|---|---|---|---|
-| Routing, OSPF, ECMP in silicon | ✅ | ✅ | ✅ | ✅ kernel |
-| VLANs, trunks, SVIs | ✅ | ✅ | ✅ | ✅ bridge |
-| QinQ (802.1ad tunnels) | ✅ | ✅ | ✅ | not supported |
-| LAG, static and LACP | ✅ | ✅ | ✅ | ✅ bonds |
-| Rapid spanning tree | ✅ | ✅ | ✅ | ✅ bridge, 802.1D |
-| BPDU guard, root guard | ✅ | 🔧 | ✅ | ✅ bridge |
-| MLAG | ✅ | ✅ | ✅ | not supported |
-| Virtual gateway, IPv4 | ✅ | ✅ | ✅ | not supported |
-| Virtual gateway, IPv6 | ✅ | ✅ | 🔧 | not supported |
-| MAC aging, settable | ✅ | ✅ | ✅ | ✅ bridge |
-| Access lists, IPv4 and IPv6 | ✅ | ✅ | ✅ | host nftables |
-| IS-IS (FRR isisd) | ✅ | ✅ | ✅ | 🔧 |
-| Management VRF | ✅ | ✅ | ✅ | not used |
-| `verify ports`, `verify routes` | ✅ | ✅ | ✅ | not used |
+| Feature | Trident2+<br>7050SX2 | Trident2<br>7050TX, Nexus 3172 | Trident+<br>AS5610 | virtual board | FM6000<br>7150S-52 |
+|---|---|---|---|---|---|
+| Routing, OSPF, ECMP in silicon | ✅ | ✅ | ✅ | ✅ kernel | ✅ IPv4/IPv6, ECMP |
+| VLANs, trunks, SVIs | ✅ | ✅ | ✅ | ✅ bridge | ✅ |
+| QinQ (802.1ad tunnels) | ✅ | ✅ | ✅ | not supported | not supported |
+| LAG, static and LACP | ✅ | ✅ | ✅ | ✅ bonds | not supported |
+| Rapid spanning tree | ✅ | ✅ | ✅ | ✅ bridge, 802.1D | not supported |
+| BPDU guard, root guard | ✅ | 🔧 | ✅ | ✅ bridge | not supported |
+| MLAG | ✅ | ✅ | ✅ | not supported | not supported |
+| Virtual gateway, IPv4 | ✅ | ✅ | ✅ | not supported | not supported |
+| Virtual gateway, IPv6 | ✅ | ✅ | 🔧 | not supported | not supported |
+| MAC aging, settable | ✅ | ✅ | ✅ | ✅ bridge | ✅ |
+| Access lists, IPv4 and IPv6 | ✅ | ✅ | ✅ | host nftables | not supported |
+| IS-IS (FRR isisd) | ✅ | ✅ | ✅ | 🔧 | 🔧 |
+| Management VRF | ✅ | ✅ | ✅ | not used | 🔧 |
+| `verify ports`, `verify routes` | ✅ | ✅ | ✅ | not used | not supported |
 
 ✅ proven on the hardware with traffic · 🔧 built and in the daemon, not yet
 run on that chip · *not supported*: the board says so in `show caps` and
@@ -96,8 +97,17 @@ gateway need a chip to steer, and a Linux bridge is either 802.1Q or 802.1ad
 for every port at once, so it cannot tunnel on some ports and trunk on others.
 
 The Edgecore AS4610 (Helix4) has a datapath that compiles but has not run. The
-Arista 7150S (Intel FM6000) is being brought up on its own branch. Neither
-does any of this yet.
+Arista 7150S (Intel FM6000) is being brought up on its own branch, with no
+vendor SDK: two front-panel ports so far, routing IPv4 and IPv6 in silicon
+from the kernel's FIB, VLANs and SVIs through the contract, MAC learning
+and aging, and the routed MTU check (a routed packet longer than the egress
+port's MTU goes to the kernel, which answers it with ICMP "fragmentation
+needed" / "packet too big" or fragments it). NOSaic configures the whole
+forwarding pipeline itself, cold boot included: no captured vendor value is
+written to the chip, and the build carries no capture. It is still on its own
+branch: two working ports, the SerDes firmware read at boot from the EOS image
+left on the switch's flash, and a bring-up history in `main.c` to clear out.
+[What works, and what replaced the replay](platform/arista-7150s-52/docs/status.md).
 
 **What the silicon can do**, for what NOSaic has not built yet. This comes
 from Broadcom's own feature tables in OpenBCM 6.5.24 (`src/soc/common/feature.c`),
@@ -107,7 +117,7 @@ off, so a family name is not enough. "Yes" means the silicon has it, not that
 it is worth building: TRILL, for one, is a dead end.
 
 | Silicon feature | Trident2+<br>BCM56860 | Trident2<br>BCM56854/55 | Trident+<br>BCM56846 | Helix4<br>BCM56340 |
-|---|---|---|---|---|
+|---|---|---|---|---|---|
 | VXLAN | yes | yes | **no** | **no** |
 | VXLAN routing in one pass (RIOT) | yes | **no**, needs two passes | no | no |
 | MPLS | yes | yes | yes | yes |
@@ -458,6 +468,20 @@ also requires that **every distributed copy reproduce all proprietary notices**,
 so those ship in the image's NOTICE. No SDK source is copied into this
 repository; it is referenced by `file:line`.
 
+### Silicon with no usable SDK
+
+Not every chip has one that may be shipped, and the answer is not to skip the
+chip. The [7150S-52](platform/arista-7150s-52/)'s Intel FM6000 has exactly one
+SDK — `libFocalpointSDK.so`, which is proprietary and will not be linked,
+shipped or copied here — so that board's datapath is **register-level code
+written against the published datasheet**, with no SDK underneath it at all.
+
+That turns out to be less of a handicap than it sounds, because Intel documented
+the parts that matter: the parser's microcode encoding, the ordered cold-boot
+sequence, the packet DMA engine and its descriptor format. It also makes that
+board the only one whose datapath a contributor can build in full with nothing
+fetched. Where a chip is microcoded and the vendor's microcode is not
+redistributable, NOSaic generates its own rather than shipping theirs.
 OpenBCM 6.5.24 is built with two patches, in `recipes/openbcm/patches/`: one to
 build with a current toolchain, and one that sizes the L2 table walk's buffer
 to the table. Without the second, every entry visited cleared 532 bytes of

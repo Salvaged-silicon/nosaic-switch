@@ -1,0 +1,388 @@
+# Arista DCS-7150S-52 — Intel/Fulcrum FM6000 "Alta" (SID "SantaRosa", platform "raven").
+#
+# The first board in this tree that is not Broadcom. Nothing in datapath/ applies
+# to it: there is no CMIC, no BDE, no openbcm SDK, and no SDK of any kind that
+# may be linked -- libFocalpointSDK.so is proprietary and stays out of this
+# repository. The datapath for this chip is register-level code we write.
+#
+# STATUS: bringup. Cold boot, full pipeline init (SAF, parser, CM, SSCHED, ESCHED),
+# and PCIe enumeration are confirmed on hardware. The chip forwards with zero
+# scheduling policy. Register map derived from libFocalpointSDK.so and EdgeNOS
+# reference (GPL-2.0, docs/hardware.md for what is measured vs assumed).
+
+id: arista-7150s-52
+vendor: arista
+model: 7150s-52
+
+arch: x86_64
+asic: fm6000
+boot: aboot
+
+# Read off this chassis's own prefdl on 2026-09-22: HwEpoch 01.00.
+aboot_max_hwepoch: "1"
+
+# Console. 9600 is what Aboot and EOS use here (CONSOLESPEED=9600 console=ttyS0
+# on the live kernel command line), and a getty at any other speed makes
+# everything after it unreadable.
+console: ttyS0
+console_baud: 9600
+
+# minimal, matching the sibling Arista board: s6 rather than systemd. Not yet
+# built for this board, so this is the intent and not a measurement.
+profile: minimal
+kernel: ""
+
+# Flash layout. /dev/sda1 is 1.5 GB with 511 MB free as of 2026-09-22, after
+# twenty-five old EdgeNOS builds came off it. EOS-4.16.8M.swi is 416 MB of what
+# remains and stays: it is the only way back and the last EOS that supports this
+# platform.
+#
+# The sibling 7050SX2 gives each A/B slot 768 MiB, which does not fit here even
+# once. These were left unset until an image had been built for this board and
+# measured, because choosing them from an estimate is how the sibling ended up
+# declaring a profile it was not running.
+#
+# Measured 2026-09-25, minimal x86_64, from out/images/arista-7150s-52:
+#
+#     vmlinuz              13.6 MiB
+#     rootfs.sqsh          43.4 MiB   <- what a slot actually costs
+#     initramfs.cpio.gz    44.5 MiB   (RAM-boot only; not installed)
+#     the RAM-boot SWI     58.2 MiB
+#
+# So a slot's content is 57 MiB today. 128 MiB gives it room to roughly double
+# before anyone has to think about this again, and the whole layout still fits:
+#
+#     boot 64  +  slot 128 x2  +  data 128  =  448 MiB, against 511 MiB free
+#
+# ⚠ Like the sibling, this board boots through Aboot from a filesystem rather
+# than from partitions, so these are not partition sizes here and nothing
+# currently reads them -- a slot costs exactly its squashfs. They are stated so
+# that the numbers are measured ones if the partitioned layout is ever used,
+# and so the defaults (slot 96 MiB) cannot silently apply: 96 would leave this
+# board 39 MiB of headroom on a 57 MiB image.
+#
+# There is about another 530 MB reclaimable from reverse-engineering traces if
+# a bigger layout is ever wanted. EOS-4.16.8M.swi is 416 MB of the rest and
+# stays: it is the only way back and the last EOS that supports this platform.
+boot_mib: 64
+slot_mib: 128
+data_mib: 128
+
+# mem=3G caps the kernel's usable RAM at 3 GB (physical 0x100000-0xbffeffff,
+# the DMA32 zone).  The FM6000 DMA engine is 32-bit: without this the kernel
+# allocates DMA ring buffers in the Normal zone (physical 0x100000000+, >4 GB),
+# which the chip cannot reach.  Measured: /proc/iomem on this board shows
+# System RAM 0x100000-0xbffeffff (~3 GB) and 0x100000000-0x13fffffff (1 GB).
+# The kernel image itself kexec-loads into the >4 GB range before mem= takes
+# effect, so it continues executing there; mem=3G only prevents new allocations
+# from landing above 4 GB.  1 GB of RAM is unused, which is fine for a switch.
+#
+# EOS uses dmamem=48M + memmap= instead (reserving a 48 MB pool for the FP SDK
+# DMA engine).  That approach would also work but requires a fixed physical
+# address for the reservation, and picking the wrong one produces a kernel that
+# dies before the console is up.  mem=3G is simpler and equally effective.
+#
+# pci=noaer disables PCIe Advanced Error Reporting.  When the SCD releases the
+# FM6000 from PCIe reset, link training on 0000:00:04.0 generates correctable
+# errors that fire the AER recovery handler.  The AER handler calls
+# pci_lock_rescan_remove() to protect the bus while doing recovery; pciehp is
+# simultaneously calling pci_lock_rescan_remove() to add the newly-appeared
+# FM6000.  Neither can proceed: a kernel deadlock, console goes silent.
+#
+# The I354 igb issue (patch 0004) stopped igb_probe from calling
+# pci_enable_device_mem() during that same window, but the higher-level lock
+# contention between pciehp and the AER handler remains.  Disabling AER
+# eliminates the handler entirely; correctable link-training errors on a device
+# we control via /dev/mem are not actionable anyway.
+#
+# pcie_ports=native (previously =compat) activates pciehp, the PCIe hotplug
+# driver.  With it active, when the FM6000's PCIe block comes online after
+# pcie_init, pciehp detects the link-up and enumerates 0000:02:00.0
+# automatically.  The fm6000_kdrv kernel module binds at that moment
+# (pcim_enable_device + pci_set_master + pci_save_state) and pciehp calls
+# pci_restore_state() on every subsequent link-up event — keeping Memory Space
+# and Bus Master enabled across the ~245 SPICO/NEXT_CHAIN self-resets.
+#
+# The previous pciehp/uio_pci_generic deadlock is gone: we use fm6000_kdrv
+# (a dedicated driver) instead of uio_pci_generic.  With a dedicated driver,
+# its probe() is called synchronously by pciehp's own enumeration pass, not
+# from a competing context that tries to acquire pci_lock_rescan_remove while
+# pciehp holds it.  The lock cycle no longer exists.
+#
+# pci=noaer is kept: it suppresses the AER recovery handler that races with
+# pciehp during initial link training (correctable errors from SCD reset
+# release).  With AER disabled there is no competing lock holder.
+#
+# iommu=pt puts all devices in IOMMU passthrough (identity) mode: DMA
+# addresses equal physical addresses.  Without this the AMD IOMMU runs in
+# Translated mode (log: "Default domain type: Translated"); the FM6000 DMA
+# engine writes to raw physical addresses obtained from /proc/self/pagemap,
+# which the IOMMU has no mapping for.  The resulting IOMMU fault fires an
+# interrupt whose handler calls printk, deadlocking with the nosd-fm6000
+# kmsg write in progress and freezing the kernel (install87/88, 2026-10-22).
+kernel_params: "mem=3G pci=noaer pcie_ports=compat iommu=pt panic=10 reboot=p"
+
+# 2026-10-18: ASIC bring-up now runs on every boot (datapath_no_boot removed).
+# Root-cause of the earlier failures:
+#   1. CFG_2 writes for front-panel ports (addr ≥ 0x002094) via PCIe BAR0
+#      caused a full-chip reset → PCIe endpoint bounce → kernel PCIe error
+#      handler deadlock (install35/36/37).
+#   2. Skipping ALL CFG_2 writes left ring-internal ports (1-3, 12-19) with
+#      ECC-bad entries; ring engine read them on every pass → ~2 0xc5 watchdog
+#      resets/s × 80 s = 154 resets, probe timeout (install38).
+#   Fix: write CFG_2=0 ONLY for ring-internal ports (esched.c, install39+).
+#   Verified: no PCIe deadlock, ring-internal ports ECC-valid, FOUND expected.
+
+# thermal: sensors declared (lm90 x2) but no fan controller found on this
+# board.  The cooling loop tracks temperature but regulates nothing.
+
+# The board's own hardware is behind Arista's SCD, an FPGA on the PCI bus. It
+# holds the FM6000 in reset from power-on, which is why the ASIC's address is
+# stated: until the SCD lets go, 02:00.0 is not on the bus to be discovered.
+#
+# Only the three axes that are measured are stated. Deliberately absent:
+#
+#   smbus:   the sensor and cage layout. Not known for this board, and the
+#            sibling boards' is not transferable -- theirs was transcribed from
+#            what was already running, and nothing is running here yet.
+#
+# ⚠ The reset-bit polarity here is the OPPOSITE of the sibling 7050SX2.
+# Unimplemented bits read as ZERO on this board: cold, 0x4000 reads 0x00000106,
+# so bits 1, 2 and 8 are the ones held. That board reads 0xfffffffc with its
+# ASIC running, and its driver warns that taking another platform's bit number
+# would be silently fatal. The warning applies here in reverse.
+#
+# What this unlocks today is the SMBus: the Alta's voltage controller and its
+# sequencer are behind the SCD's accelerators, at /scd/1/1/0x70 (CHL8228G) and
+# /scd/0/1/0x4e (UCD90160), and `nosaic platform smbus read` can reach them
+# once the board declares it has an SCD at all.
+platform_hal:
+  driver: scd
+  pci: "0000:04:00.0"
+  asic_pci: "0000:02:00.0"
+
+  # The bits in the SCD's reset block that hold the switch chip, released in
+  # this order. Read out of the vendor's own register description, where the
+  # fields are named: alta = 1, sol = 2, rpt = 8. A cold 0x4000 reads 0x106,
+  # which is exactly those three.
+  #
+  # ⚠ STATED BECAUSE THE DRIVER'S DEFAULT IS THE SIBLING BOARD'S AND IS WRONG
+  # HERE. That default is bits 0 and 1, from the 7050SX2. On this board bit 0
+  # does not exist and bits 2 and 8 do, so the default writes a bit that goes
+  # nowhere and never touches two lines that matter -- silently, because an
+  # unimplemented bit accepts the write and reports success. The sibling's own
+  # comment warns about exactly this and then hard-codes its numbers for
+  # everyone.
+  switch_reset_bits: [1, 2, 8]
+
+  # ⚠ THE FM6000 NEEDS THE RESET EDGE, NOT MERELY TO BE FOUND RELEASED.
+  # Measured 2026-09-25: with these bits clear from boot, every register reads
+  # 0 -- including PIN_STRAP, which is a hardware strap and cannot be 0 on a
+  # live part. Drive them and let go and it reads 0x208 within a second, every
+  # time. Without this the release is a no-op and the chip is silent, which
+  # looks exactly like a chip that was never there.
+  # See docs/hardware.md, "It takes a reset PULSE, not a release".
+  switch_reset_always_pulse: true
+
+  # ⚠ THE CHIP IS NOT ON THE PCI BUS WHEN ITS RESET IS RELEASED, AND THAT IS
+  # CORRECT. The FM6000's PCIe block is brought up as part of chip
+  # initialisation; until then the host reaches its registers through the SCD's
+  # BAR1 local-bus window. Waiting for the endpoint here times out after a
+  # perfectly successful release and reports a working board as broken, which
+  # is what `release-asic` did until 2026-09-25.
+  switch_pcie_after_config: true
+
+  # The board identity EEPROM, carrying model, serial, hardware revision and
+  # the base MAC.
+  #
+  # ⚠ NOT ON THE SCD. Everything else here is behind the SCD's SMBus
+  # accelerators; this is address 0x52 on **host** i2c bus 1 -- the PIIX4
+  # southbridge bus that also carries the board CPLD at 0x23. Sweeping the
+  # SCD's accelerators for it found the 52 cages and the two PSU FRU EEPROMs
+  # and never could have found this.
+  #
+  # Located 2026-09-26 by loop-mounting the EOS image off our own flash and
+  # reading `GenprefdlPlugin/Raven.py`, which names `idseeprom --device=1.0x52`.
+  # Confirmed by the MAC matching the one this board's config has been
+  # asserting by hand.
+  prefdl: {bus: 1, addr: 0x52}
+
+  # The board's SMBus, recovered by scanning it 2026-09-25 with NOSaic's own
+  # scdsmbus -- accelerators 0..9 exist, 10 and up answer "no response".
+  #
+  # ⚠ STILL NO FAN CONTROLLER, and the search is now a real one.
+  #
+  # The earlier note here recorded a scan of 0x58..0x68 on accelerators 0 and
+  # 1. That scan was too narrow in range and too trusting in method: this bus
+  # times out often enough that a device answers one read and not the next, so
+  # a single-shot probe reports present parts as missing.
+  #
+  # `nosaic platform smbus scan` now sweeps 0x08..0x77 on every bus of both
+  # accelerators, retries three times before calling an address silent, and
+  # treats an all-ones read as silence rather than as a device -- without that
+  # last rule it reports 1120 "devices", every one of them an unpulled line.
+  # It finds sixteen parts, none of which answers as a fan controller:
+  #
+  #   accel 0 bus 0  0x4c  LM90-compatible, mfr 0x01 dev 0x11   -- declared
+  #   accel 0 bus 0  0x50  reg0 0x0d, unidentified
+  #   accel 0 bus 1  0x0c  SMBus Alert Response, returns 0x9c = 0x4e << 1
+  #   accel 0 bus 1  0x48  NOT a temperature sensor -- see below
+  #   accel 0 bus 1  0x4e  sparse map, asserting SMBALERT#
+  #   accel 0 bus 2  0x40  reg0 0x00, unidentified
+  #   accel 0 bus 2  0x4c  LM90-compatible, mfr 0x01 dev 0x11   -- declared
+  #   accel 0 bus 3  0x30  reg0 0x23, unidentified
+  #   accel 0 bus 4  0x50 + 0x58   PSU: FRU EEPROM and its controller
+  #   accel 0 bus 5  0x0c  Alert Response again, also 0x4e
+  #   accel 0 bus 5  0x4e  same sparse map as bus 1
+  #   accel 0 bus 6  0x73  reg0 0x00, unidentified
+  #   accel 1 bus 0  0x50 + 0x58   the second PSU
+  #   accel 1 bus 1  0x70  reg0 0x09, unidentified
+  #
+  # The pair at 0x4e was the best candidate and does not fit: read against the
+  # crow CPLD map its "fans present" register is 0x00 and its tachometers read
+  # zero, while a fan ID register is set -- which is not a fan controller with
+  # fans on it. Its stable registers are 0x00..0x02, 0x19, 0x20, 0x21, 0x25,
+  # 0x26, 0x2a, and it is the part pulling SMBALERT# on two buses.
+  #
+  # Nor is it on accelerator 9 (which holds no cages and is empty), nor in
+  # the board controller: `nosaic platform scd diff` finds exactly four
+  # moving words in the whole 64 KB BAR, 0x3810..0x381c, and they are four
+  # aliases of one free-running counter advancing ~3.6e8/second. Four fans
+  # would be four different small numbers.
+  #
+  # ⚠ 0x48 LOOKS LIKE A THIRD SENSOR AND IS NOT ONE. It sits in the LM75
+  # address range and its register 0 reads 0x11, which is a believable 17 °C.
+  # It is not: an LM75's register space wraps every four registers and this
+  # one does not (0x00..0x0f read 11 40 7f 80 09 09 09 01 01 01 01 01 01 01
+  # 01 01), its hysteresis and overtemperature registers would be +127 and
+  # -128, and register 0 does not move while the two real sensors drift.
+  #
+  # Declaring it would give the cooling loop a reading that never rises,
+  # which is worse than one sensor fewer: a stuck sensor does not fail, it
+  # under-reports for ever.
+  #
+  # ⚠ DO NOT GO LOOKING BY WRITING. Two earlier attempts to find a fan CPLD's
+  # PWM register by sweeping it powered a switch off. Everything above is
+  # reads only.
+  #
+  # So no controller is declared and no cooling loop starts: this board
+  # reports temperature and regulates nothing. Declaring a controller we have
+  # not read would be worse than declaring none.
+  smbus:
+    sensors:
+      # Local and remote diodes of one LM90-compatible part at accel 0 bus 0.
+      # Read 0x1c (28 °C) and 0x19 (25 °C) on a warm board.
+      #
+      # The part is named for its register layout, not a part number: it
+      # answers manufacturer ID (0xfe) 0x01 and device ID (0xff) 0x11, which is
+      # not Maxim and so not the max6658 whose two registers are identical.
+      #
+      # ⚠ What the REMOTE diode is wired to is not established. It reads
+      # *cooler* than the local one, which argues against it being the FM6000
+      # die, so it is named for what it is rather than for a guess.
+      - {name: board,  part: lm90,        accel: 0, bus: 0, addr: 0x4c}
+      - {name: remote, part: lm90-remote, accel: 0, bus: 0, addr: 0x4c}
+
+      # A SECOND part of the same kind, at accel 0 bus 2, found 2026-09-27.
+      # It answers the same manufacturer 0x01 and device 0x11, and both its
+      # diodes read sensibly: local 30-31 °C, remote 34 °C.
+      #
+      # Its remote diode is the hottest thing measured on this board, and it
+      # is the only one that reads hotter than its own local diode -- which is
+      # what a sensor wired to a switch die looks like, and is the opposite of
+      # the first part's remote. That makes it the best candidate for the
+      # FM6000, and a candidate is not a measurement, so it is named for where
+      # it is rather than for what it might be watching.
+      #
+      # Worth having regardless of what it is on: the cooling loop tracks the
+      # hottest sensor, and this board was running one that could not see the
+      # hottest place on it.
+      - {name: board2,  part: lm90,        accel: 0, bus: 2, addr: 0x4c}
+      - {name: remote2, part: lm90-remote, accel: 0, bus: 2, addr: 0x4c}
+
+    # The four fan trays are NOT on the SMBus: they are on the AMD SB800
+    # southbridge's own fan controller, in its ACPI MMIO page at 0xfed80000
+    # (internal/platformhal/scd/sb800.go has the register map). That is why
+    # a scan of the SMBus for a fan CPLD found nothing. It sits under smbus:
+    # because that is where a board names its fan controller; the part says
+    # how it is reached, and there is no address because there is no bus.
+    #
+    # Measured 2026-12-01: all four trays present, 10,800-11,500 rpm at duty
+    # 0x60 -- the duty the board's firmware leaves them at from power-on.
+    # That is the floor: never quieter than the vendor's own firmware runs
+    # them.
+    fans:
+      part: sb800
+      count: 4
+      max_pwm: 255
+      floor_percent: 38
+
+  # The 52 front-panel SFP+ cages.
+  #
+  # Triangulated three ways on 2026-09-25 rather than taken from a table:
+  #
+  #   1. scanning 0x50 across accelerators 0..9 and buses 0..7 found exactly
+  #      two SFF-8472 identifiers (0x03), at accel 2 bus 0 and accel 2 bus 1;
+  #   2. the SCD's own per-cage registers read 0x1E0 at 0x5010 and 0x5020 and
+  #      0x1DF at the other fifty -- the same two cages and no others;
+  #   3. those two are Ethernet1 and Ethernet2, the only ports EOS has up.
+  #
+  # So panel port N is SCD 0x5010 + (N-1)*0x10, and SMBus accelerator
+  # 2 + (N-1)/8 bus (N-1)%8. Accelerators 2..8 give 56 buses for 52 cages.
+  #
+  # No QSFP on this board: 52 SFP+ and nothing else.
+  cages:
+    base: 0x5010
+    stride: 0x10
+    count: 52
+    sfp_count: 52
+    sfp_eeprom: {accel_base: 2, buses_per_accel: 8}
+
+  # Per-port front-panel lamps. 0x60d0..0x64c0 is the "portLinkLed[1..64]"
+  # block from the SCD register map (see nosaic-7150s-status.txt section 3) --
+  # ADDRESSES ONLY. This board has 52 ports, not 64; the extra sixteen slots
+  # in that block are presumably for a QSFP/breakout variant of this family
+  # and are not declared here.
+  #
+  # ⚠ What value lights a lamp green, amber or off is NOT stated here and
+  # deliberately not guessed at from the sibling 7050SX2/7050TX-64 boards'
+  # bit28/bit27 encoding on the same SCD family -- see
+  # internal/platformhal/scd/portled.go for why. Run
+  # `nosaic platform ledshow probe <port> <word>` against this board and
+  # record the result in /etc/nosaic/portleds.conf before trusting this.
+  port_leds:
+    base: 0x60d0
+    stride: 0x10
+    count: 52
+
+status: bringup
+
+notes: >
+  The FM6000 is held in reset by the SCD from power-on and does not enumerate on
+  a bare kernel. Until the SCD is told to release it, 02:00.0 is not on the bus
+  to be found -- a kernel that sees no ASIC here is the expected state, not a
+  fault.
+
+  The chip is 8086:155b (Fulcrum 1823:1770) behind the RS780's PCIe port 0, with
+  its own BAR0; the packet DMA block is at BAR0 byte offset 0x5000. The SCD is
+  a separate endpoint at 04:00.0, BAR0 at 0xe1000000, 256 KiB, word-addressed.
+
+  This board reboots badly. EOS does not use the hardware reset at all -- it
+  kexecs, and its halt script says so in as many words. Every hardware reset
+  path tried from a bare kernel on this box hangs. Plan on the power controller
+  for recovery and treat a working software reboot as an open question rather
+  than a given.
+
+  The management NIC is a BCM5785 southbridge function (14e4:1699, tg3) behind
+  a BCM50610 PHY on RGMII. Arista's own boot0 carries a bug note that ma1 loses
+  its MAC mailbox across a kexec from EOS, so a MAC read after one is not the
+  board's. The real one is in prefdl, and on this chassis it reads
+  MacAddrBase 44:4c:a8:31:5d:aa.
+
+  prefdl also carries FdlVariables {'AltaVdd':1.01,'AltaVdds':1.0} -- the
+  ASIC's core supply voltages, which are per-board data and not a constant.
+  Whatever sets the Alta rails has to read them from here rather than assume.
+
+  The front panel is 52 SFP+ cages, all 10G, numbered 1..52. There are no
+  QSFP cages and no external PHYs to load firmware into: every port is direct
+  serdes off the FM6000.

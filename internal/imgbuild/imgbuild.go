@@ -935,7 +935,22 @@ poweroff -f
 	// out, so a crash leaves the box cool and noisy rather than cool and
 	// unmanaged -- but noisy-forever is a bad resting state, and something has
 	// to bring regulation back.
-	if haveCLI && o.Board.PlatformHAL.Driver != "" {
+	// ⚠ AND ONLY ON A BOARD THAT HAS SOMETHING TO REGULATE.
+	//
+	// Declaring a platform HAL is not the same as having sensors. A board can
+	// have an SCD -- and want it, for the SMBus and the resets -- while
+	// declaring no `smbus:` sensor map and no `thermal:` curve because nobody
+	// has measured them yet. Starting a cooling loop there gives a service
+	// that exits "this board has no fan control" the moment it runs, and
+	// `restart: always` then respawns it several times a second, for ever.
+	//
+	// That is not a tidiness problem. On the 7150S-52 it printed a line per
+	// restart at 9600 baud and twice destroyed the output of the command
+	// somebody was running on the console at the time -- the same console that
+	// is the only way into a board whose datapath is not up yet. The bug is
+	// starting a regulator for a board with nothing to regulate, so the fix is
+	// not to start one.
+	if haveCLI && o.Board.PlatformHAL.Driver != "" && wantsThermalService(o.Board) {
 		// ⚠ NOT ON THE CONSOLE. This prints a line per sensor sweep, for ever,
 		// on a board whose console is 9600 baud. It buries everything else,
 		// it makes a serial session unusable at exactly the moment somebody
@@ -983,10 +998,17 @@ poweroff -f
 	// it and wrong when a unit file does, so the unit is not written at all
 	// where the command cannot work.
 	if haveGoCLI && o.Board.PlatformHAL.Driver != "" && datapathInstalled(o, packages) {
+		// Through a script, not an exec line: it has to report a failed
+		// release without BEING a failure. See releaseASIC for why that is
+		// right and why it does not weaken A/B rollback.
+		if err := writeFile(rootfs, "/etc/nosaic/release-asic.sh", releaseASIC, 0o755); err != nil {
+			return err
+		}
 		services = append(services, svcgen.Service{
 			Name:    "asic-release",
-			Exec:    "/usr/bin/nosaic platform release-asic",
+			Exec:    "/etc/nosaic/release-asic.sh",
 			Restart: "never",
+			Verbose: true,
 		})
 	}
 
@@ -1187,9 +1209,13 @@ poweroff -f
 		} else if o.Board.FrontPanelInit != "" {
 			after = append(after, "transceivers")
 		}
+		nosdExec := "/usr/sbin/nosd"
+		if o.Board.DatapathNoBoot {
+			nosdExec += " --no-boot"
+		}
 		services = append(services, svcgen.Service{
 			Name:    "nosd",
-			Exec:    "/usr/sbin/nosd",
+			Exec:    nosdExec,
 			After:   after,
 			Restart: "always",
 			// The SDK writes tens of thousands of lines bringing the chip up.
@@ -1738,6 +1764,28 @@ func newestSource(dir string, skip map[string]bool) (time.Time, string) {
 // executable, and with no extension. Building in the tree is how these recipes
 // work, and counting a build's own output as a source change would make every
 // package look stale the moment it was built.
+// wantsThermalService reports whether this board should run a cooling loop.
+//
+// It needs something to measure AND something to regulate with. Sensors alone
+// are not enough, and the 7150S-52 is the board that shows why: its temperature
+// sensor was found and declared before its fan controller was, and a cooling
+// loop with readings but no fans exits "no fan control" on its first pass --
+// the same restart storm described at the call site, reached from the other
+// side. A board with sensors and no fans still reports temperature through
+// `nosaic platform status`; what it does not get is a regulator, because there
+// is nothing for one to drive.
+//
+// An I2C board states no fan controller in its map -- its cooling comes from a
+// driver the kernel binds -- so the fan requirement applies only to the SMBus
+// shape, and an I2C board with sensors keeps the behaviour it had.
+func wantsThermalService(b *board.Board) bool {
+	smb, i2c := b.PlatformHAL.SMBus, b.PlatformHAL.I2C
+	hasSensors := (smb != nil && len(smb.Sensors) > 0) ||
+		(i2c != nil && len(i2c.Sensors) > 0)
+	hasFans := smb == nil || smb.Fans != nil
+	return hasSensors && hasFans
+}
+
 func isBuildOutput(p string, fi os.FileInfo) bool {
 	switch filepath.Ext(p) {
 	case ".o", ".a", ".d", ".so", ".lo", ".gch":

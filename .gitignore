@@ -61,6 +61,16 @@ local.mk
 datapath/*/*.o
 datapath/*/nosd-*
 datapath/*/tdp-probe
+datapath/*/fm6000-probe
+datapath/fm6000/fm6000-esched-init
+datapath/fm6000/fm6000-memfill
+datapath/fm6000/fm6000-pcie-init
+datapath/fm6000/fm6000-si5338
+
+# Tables generated from a vendor-OS trace on your own switch: like the port
+# map, they are the vendor's numbers and are not ours to publish.
+datapath/fm6000/*_eos.h
+datapath/fm6000/crm_regions.h
 
 # The C CLI, for the same reason: it builds in its own directory and the
 # package builder copies the tree. This was missing while the datapath's
@@ -103,6 +113,19 @@ refs/
 # SerDes transmit equalisation: per-trace tuning from the board description.
 /platform/*/config/serdes.conf
 
+# The FM6000 scaffold: relocated vendor capture, fetched on demand by
+# datapath/fm6000/scaffold/fetch.sh and deleted block by block as real
+# generators replace it. Deliberately not in the repository -- an image that
+# can be redistributed is the whole reason this board is being ported, and a
+# tree carrying 130,000 lines of somebody else's captured boot is not one,
+# however the directory is labelled. See that directory's README.
+/datapath/fm6000/scaffold/fm6000_*.c
+/datapath/fm6000/scaffold/fm6000_*.h
+/datapath/fm6000/scaffold/fm6000_[a-z]*[!.]
+
+datapath/*/*-test
+datapath/fm6000/l2ar-dump
+datapath/fm6000/l3ar-dump
 # Local tooling configuration, per developer and per machine. Nothing here is
 # a property of the project, and a committed one silently changes how someone
 # else's tools behave.

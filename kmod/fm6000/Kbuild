@@ -1,0 +1,1 @@
+obj-m := fm6000_kdrv.o

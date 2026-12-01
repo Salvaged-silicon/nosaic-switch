@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -36,7 +37,15 @@ const platformUsage = `usage: nosaic platform <command>
                        run the cooling loop: fans track the hottest sensor,
                        fail to full cooling, and are left at full on exit
   beacon [on|off]      the blue locator, for finding this box in a rack
+  ledshow probe <port> <word>
+                       write a candidate colour word to one port lamp
+  ledshow run <pattern> [options]
+                       run a light-show pattern across the front panel
   linkmap              which ports the chip will actually egress to
+  scd diff <start> <end>
+                       which controller registers are moving (read-only)
+  smbus scan [accel] [bus]
+                       which addresses answer on the board controller's bus
   i2c <bus> <addr> <reg> [count]
                        read raw i2c registers
   i2c write <bus> <addr> <reg> <value>
@@ -78,8 +87,10 @@ func platformCmd(args []string) error {
 	switch rest[0] {
 	case "status":
 		return platformStatus(hal, b)
+	case "mac":
+		return boardMAC(hal)
 	case "release-asic":
-		return releaseASIC(hal)
+		return releaseASIC(hal, b)
 	case "asic":
 		return probeASIC(hal)
 	case "smbus":
@@ -88,21 +99,12 @@ func platformCmd(args []string) error {
 		return linkmapCmd(b, args[1:])
 	case "schan":
 		return schanCmd(b, rest[1:])
-	case "mac":
-		// The board's own base address, one line and nothing else, because
-		// apply-network.sh substitutes it into `mac auto`. Exits non-zero
-		// when the board cannot say, so the caller can tell "no MAC" from
-		// "the empty string".
-		id, err := hal.Board()
-		if err != nil {
-			return fmt.Errorf("this board cannot report its identity: %w", err)
+	case "scd":
+		// Read-only. See scddiff.go for why watching beats probing here.
+		if len(rest) > 1 && rest[1] == "diff" {
+			return scdDiff(hal, rest[2:])
 		}
-		if len(id.MAC) == 0 {
-			return fmt.Errorf("this board's identity carries no MAC address")
-		}
-		fmt.Println(id.MAC)
-		return nil
-
+		return fmt.Errorf("usage: nosaic platform scd diff <start> <end>")
 	case "i2c":
 		// Read-only, and deliberately not part of any board's driver: it
 		// is the instrument the cage-expander map is derived WITH, not a
@@ -145,6 +147,8 @@ func platformCmd(args []string) error {
 		return watchdogCmd(hal, rest[1:])
 	case "beacon":
 		return beaconCmd(hal, rest[1:])
+	case "ledshow":
+		return ledshowCmd(hal, rest[1:])
 	}
 	return fmt.Errorf("unknown platform command %q", rest[0])
 }
@@ -185,12 +189,19 @@ var installedBoardFile = "/etc/nosaic/board.yml"
 
 func openFor(b *board.Board) (platformhal.HAL, *board.Board, error) {
 	hal, err := platformhal.Open(b.PlatformHAL.Driver, platformhal.Config{
-		PCI:       b.PlatformHAL.PCI,
-		ASICPCI:   b.PlatformHAL.ASICPCI,
-		SMBus:     b.PlatformHAL.SMBus,
-		Cages:     b.PlatformHAL.Cages,
-		Resets:    b.PlatformHAL.Resets,
-		BoardData: b.PlatformHAL.N3172TQ,
+		PCI:      b.PlatformHAL.PCI,
+		ASICPCI:  b.PlatformHAL.ASICPCI,
+		SMBus:    b.PlatformHAL.SMBus,
+		Cages:    b.PlatformHAL.Cages,
+		PortLEDs: b.PlatformHAL.PortLEDs,
+		Resets:   b.PlatformHAL.Resets,
+		// The board's own switch-chip reset bits, not the driver's default
+		// pair. Silent when wrong: an unimplemented bit takes the write.
+		SwitchResetBits:        b.PlatformHAL.SwitchResetBits,
+		SwitchResetAlwaysPulse: b.PlatformHAL.SwitchResetAlwaysPulse,
+		SwitchPCIeAfterConfig:  b.PlatformHAL.SwitchPCIeAfterConfig,
+		Prefdl:                 b.PlatformHAL.Prefdl,
+		BoardData:              b.PlatformHAL.N3172TQ,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -311,12 +322,33 @@ func platformStatus(hal platformhal.HAL, b *board.Board) error {
 	return w.Flush()
 }
 
+// boardMAC prints the base MAC the board was manufactured with, and nothing
+// else -- no label, no newline decoration -- because its caller is a shell
+// script substituting it into `ip link set address`.
+//
+// Exists as its own command rather than as a field of `platform status`
+// because parsing a status table in a boot script is how a formatting change
+// becomes an outage.
+func boardMAC(hal platformhal.HAL) error {
+	h, ok := hal.(interface{ BoardMAC() (string, error) })
+	if !ok {
+		return fmt.Errorf("%w: this board cannot read its own MAC",
+			platformhal.ErrUnsupported)
+	}
+	mac, err := h.BoardMAC()
+	if err != nil {
+		return err
+	}
+	fmt.Println(mac)
+	return nil
+}
+
 // releaseASIC brings the switch chip onto the bus.
 //
 // The watchdog is checked first and the answer is only a warning: releasing a
 // reset is not itself dangerous, but everything that follows it is, and a
 // switch with no automatic recovery is a switch that gets recovered by hand.
-func releaseASIC(hal platformhal.HAL) error {
+func releaseASIC(hal platformhal.HAL, b *board.Board) error {
 	if wd, err := hal.Watchdog(); err == nil {
 		if armed, _, err := wd.Armed(); err == nil && !armed {
 			fmt.Fprintln(os.Stderr,
@@ -351,6 +383,15 @@ func releaseASIC(hal platformhal.HAL) error {
 			return nil
 		}
 		return err
+	}
+	// Not "on the bus" on every board. Where the chip enumerates only after
+	// the datapath has configured it, saying so here would be false at the
+	// moment it is printed, and it is the one line an operator reads to decide
+	// whether a board is healthy.
+	if b != nil && b.PlatformHAL.SwitchPCIeAfterConfig {
+		fmt.Println("the switch chip is out of reset. It is not on the PCI bus " +
+			"yet, and will not be until the datapath has configured it.")
+		return nil
 	}
 	fmt.Println("the switch chip is on the bus.")
 	return nil
@@ -543,12 +584,14 @@ func showTransceivers(hal platformhal.HAL, args []string) error {
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "cage\ttype\tstate\traw")
-	var populated, empty, unknown int
+	var populated, empty, unknown, unpowered int
 	for _, c := range cages {
 		switch c.State {
 		case scd.PresenceEmpty:
 			empty++
 			continue
+		case scd.PresenceUnconfigured:
+			unpowered++
 		case scd.PresenceUnknown:
 			unknown++
 		default:
@@ -558,8 +601,17 @@ func showTransceivers(hal platformhal.HAL, args []string) error {
 	}
 	w.Flush()
 
-	fmt.Printf("\n%d populated, %d empty, %d undetermined, of %d cages.\n",
-		populated, empty, unknown, len(cages))
+	fmt.Printf("\n%d populated, %d empty, %d not powered, %d undetermined, of %d cages.\n",
+		populated, empty, unpowered, unknown, len(cages))
+
+	if unpowered > 0 {
+		// Not a decoding gap -- a real one. Worth stating as a thing this
+		// switch is not doing rather than as a thing it cannot read.
+		fmt.Println("\nThe cages that are not powered cannot be read at all: a module in\n" +
+			"one answers no EEPROM and reports no presence, so it is invisible\n" +
+			"rather than absent. Powering them is a step the vendor OS performs\n" +
+			"at boot and NOSaic does not yet.")
+	}
 
 	if unknown > 0 {
 		// Worth saying plainly rather than leaving the reader to notice.
@@ -785,6 +837,119 @@ func dumpModule(hal platformhal.HAL, cage int) error {
 	return nil
 }
 
+// smbusScan reports which addresses answer on the board controller's SMBus.
+//
+// A driver is written against a part the board is known to have. This is for
+// the step before that, when the question is what is on the bus at all --
+// which is exactly where this board is for its fans: the chassis has them,
+// nothing has been found that controls them, and a scan of one address range
+// on two accelerators came back empty. A scan that covers the whole range and
+// prints what it finds is a better answer than a narrower one that finds
+// nothing.
+//
+// ⚠ READS ONLY, and it reads register 0. Probing by writing is how an
+// unmapped device on a live switch gets reconfigured by a diagnostic, and
+// every part on this bus is a sensor, a power controller or a signal
+// conditioner on a box that may be forwarding.
+//
+// A scan is evidence about this board in this state, not a datasheet. An
+// address that does not answer may be a part held in reset by something that
+// has not run yet -- which is the same trap the transceiver cages set, where
+// an unpowered cage reports exactly as an empty one.
+type smbusReader interface {
+	SMBusReadReg(accel, bus, addr, reg int) (byte, error)
+}
+
+func smbusScan(r smbusReader, args []string) error {
+	return smbusScanTo(os.Stdout, r, args)
+}
+
+func smbusScanTo(out io.Writer, r smbusReader, args []string) error {
+	accels := []int{0, 1}
+	buses := []int{0, 1, 2, 3, 4, 5, 6, 7}
+	atoi := func(s string) (int, error) {
+		v, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X"), 0, 32)
+		if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+			v, err = strconv.ParseInt(s[2:], 16, 32)
+		}
+		return int(v), err
+	}
+	if len(args) > 0 {
+		a, err := atoi(args[0])
+		if err != nil {
+			return fmt.Errorf("accelerator %q: %w", args[0], err)
+		}
+		accels = []int{a}
+	}
+	if len(args) > 1 {
+		b, err := atoi(args[1])
+		if err != nil {
+			return fmt.Errorf("bus %q: %w", args[1], err)
+		}
+		buses = []int{b}
+	}
+
+	// ⚠ A SUCCESSFUL READ IS NOT A DEVICE.
+	//
+	// This master reports success whether or not anything acknowledged, and
+	// an unpulled line reads back as all ones. Scanning two accelerators
+	// here returns 1120 "answers", every one of them 0xff, which is a bus
+	// with nothing on it rather than 1120 parts. The transceiver cages say
+	// the same thing in the same way: an absent module reads identifier
+	// 0xff.
+	//
+	// So all-ones is treated as silence. A part whose register 0 genuinely
+	// reads 0xff would be missed, and that is the right trade: a scan that
+	// reports every address on the board is not a scan.
+	// ⚠ AND A REFUSAL IS NOT AN ABSENCE EITHER.
+	//
+	// This bus times out often enough that a device answers one read and not
+	// the next -- dumping 48 registers from a part that is definitely there
+	// returns a mix of values and timeouts, repeatably. A single-shot scan
+	// therefore reports some present devices as missing, and "no fan
+	// controller on this board" was concluded from exactly that kind of
+	// scan.
+	//
+	// So every address is asked more than once, and only an address that
+	// never answers is called silent.
+	const tries = 3
+	probe := func(a, b, addr int) (byte, bool) {
+		for i := 0; i < tries; i++ {
+			if v, err := r.SMBusReadReg(a, b, addr, 0); err == nil {
+				return v, true
+			}
+		}
+		return 0, false
+	}
+
+	found, floated, refused := 0, 0, 0
+	for _, a := range accels {
+		for _, b := range buses {
+			for addr := 0x08; addr <= 0x77; addr++ {
+				v, ok := probe(a, b, addr)
+				switch {
+				case !ok:
+					refused++
+				case v == 0xff:
+					floated++
+				default:
+					fmt.Fprintf(out, "accel %d bus %d  %#02x  reg0 = %#02x\n", a, b, addr, v)
+					found++
+				}
+			}
+		}
+	}
+	fmt.Fprintf(out, "\n%d device(s); %d addresses read all-ones, %d never answered in %d tries.\n",
+		found, floated, refused, tries)
+	if found == 0 {
+		fmt.Fprintln(out, "Nothing answered with anything but all-ones. That is a statement\n"+
+			"about this board in this state, not about the board: a part held in\n"+
+			"reset by a step that has not run answers exactly like a part that is\n"+
+			"not fitted.")
+	}
+	return nil
+}
+
 // smbusCmd reads one register off the board controller's SMBus.
 //
 // Reads only. There is no write here on purpose: the devices on this bus are
@@ -798,8 +963,12 @@ func smbusCmd(hal platformhal.HAL, args []string) error {
 	if !ok {
 		return fmt.Errorf("%w: this board has no SMBus to read", platformhal.ErrUnsupported)
 	}
+	if len(args) > 0 && args[0] == "scan" {
+		return smbusScan(r, args[1:])
+	}
 	if len(args) < 4 || args[0] != "read" {
 		return fmt.Errorf("usage: nosaic platform smbus read <accel> <bus> <addr> <reg> [count]\n" +
+			"         nosaic platform smbus scan [accel] [bus]\n" +
 			"  addr and reg are hex; count defaults to 1\n" +
 			"  e.g. smbus read 1 7 0x58 0x00 8")
 	}

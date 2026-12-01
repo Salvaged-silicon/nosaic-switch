@@ -20,9 +20,32 @@ type Config struct {
 	// Cages is the board's front-panel transceiver table. Optional in the
 	// same way and for the same reason: a board with no cages states none.
 	Cages *CageTable
+	// PortLEDs is where the board's per-port front-panel LEDs are. Optional;
+	// see PortLEDTable for why this is addresses only, not colours.
+	PortLEDs *PortLEDTable
 	// Resets are board reset lines released during bring-up, beyond the
 	// switch chip's own.
 	Resets []ResetLine
+	// SwitchResetBits are the bit positions in the controller's reset block
+	// that hold the switch chip down, in the order they should be released.
+	//
+	// Board data because it is not the same on two boards that share a
+	// controller, and getting it wrong is silent: an unimplemented bit
+	// accepts a write, changes nothing, and reports success. Empty means the
+	// driver's own default, which is whatever the first board to need it
+	// used.
+	SwitchResetBits []int
+	// SwitchResetAlwaysPulse makes the release sequence drive the switch
+	// chip's resets even when they already read clear, because on some
+	// chips a release is only meaningful as an edge. Board data; see
+	// board.SwitchResetAlwaysPulse for what it costs.
+	SwitchResetAlwaysPulse bool
+	// SwitchPCIeAfterConfig says the chip enumerates only after the datapath
+	// has configured it, so releasing reset must not wait for it to appear.
+	SwitchPCIeAfterConfig bool
+	// Prefdl locates the board identity EEPROM on a host i2c bus. Nil if the
+	// board has not stated one.
+	Prefdl *I2CAddr
 	// I2C is where the board's platform devices sit on its Linux i2c buses,
 	// for boards whose controller is not an SCD. Optional and mutually
 	// exclusive with SMBus in practice, though nothing enforces that: a
@@ -64,6 +87,9 @@ func Open(driver string, cfg Config) (HAL, error) {
 	}
 	if err := cfg.Cages.Validate(); err != nil {
 		return nil, fmt.Errorf("this board's cage table: %w", err)
+	}
+	if err := cfg.PortLEDs.Validate(); err != nil {
+		return nil, fmt.Errorf("this board's port LED table: %w", err)
 	}
 	if err := ValidateResets(cfg.Resets); err != nil {
 		return nil, fmt.Errorf("this board's reset lines: %w", err)

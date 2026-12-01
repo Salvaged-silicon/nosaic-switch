@@ -22,6 +22,27 @@ CONFIG_SERIAL_8250_CONSOLE=y
 #
 # The same bus reaches the fan CPLD, which is documented as unreachable without
 # this driver.
+# The BCM50610 in front of the 7150S-52's management NIC. Without this there is
+# no Broadcom PHY driver at all on x86_64 -- drivers/net/phy/broadcom.c is not
+# even built -- so the PHY gets no clock-delay handling and tg3 reports "No PHY
+# devices" and aborts. BCM_NET_PHYLIB comes with it and is not listed.
+# Native PCIe hotplug, so a device whose link comes up is enumerated without
+# being asked twice.
+#
+# This is not about hot-swapping anything. On the 7150S-52 the switch ASIC is
+# soldered down and absent from the bus until the board brings it up, and the
+# vendor's boot shows their own module watching the root port and enumerating
+# the chip the instant the link trains:
+#
+#     pcielw 0000:00:04.0:pcie04: link up
+#     pci 0000:02:00.0: [8086:155b] type 00 class 0x020000
+#
+# Without pciehp the same event produces nothing until somebody writes
+# /sys/bus/pci/rescan, which turns "did the chip come up?" into a question you
+# can only answer by asking again -- and makes a bring-up experiment depend on
+# polling at the right moment.
+CONFIG_HOTPLUG_PCI_PCIE=y
+CONFIG_BROADCOM_PHY=y
 CONFIG_I2C_PIIX4=y
 CONFIG_I2C_CHARDEV=y
 CONFIG_EEPROM_AT24=y
@@ -95,6 +116,18 @@ CONFIG_EFIVAR_FS=y
 # are 8086:0436, which is in no Intel driver's table in 6.12 -- see
 # platform/cisco-n3172tq/docs/hardware.md, because which of the four is the
 # management port is not yet established.
+#
+# ⚠ THE ARISTA 7150S-52'S SWITCH ASIC SHARES THIS VENDOR:DEVICE WITH THE I354.
+#
+# The FM6000's PCI ID is 8086:155b, which is also E1000_DEV_ID_I354_BACKPLANE_1GBPS
+# in igb's device table. The FM6000 is absent from the bus at boot; the SCD
+# releases it via pciehp at daemon startup. When igb claims the FM6000 it calls
+# pci_enable_device_mem(), which deadlocks with the AER handler racing against
+# the same PCIe link training that brought the chip up. Console goes silent.
+#
+# Patch 0004 removes the I354_BACKPLANE_1GBPS entry from igb's table. The I354
+# is not present on any board in this project, so the removal has no effect
+# beyond fixing the deadlock.
 CONFIG_IGB=y
 
 # --- environmentals: reaching the board's sensors, fans and PSUs -----------

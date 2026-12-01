@@ -64,10 +64,35 @@ const (
 // for releasing -- both end up cleared and only the 500 ms between them is
 // ordered -- and it is why ResetState's answer is honest about being a guess
 // while ReleaseSwitchChip's is not.
+//
+// ⚠ THESE ARE A DEFAULT, NOT A CONSTANT. A board states its own in
+// `platform_hal: switch_reset_bits:`, because they are not the same on two
+// boards that share this controller -- the 7150S-52's are 1, 2 and 8, and a
+// driver carrying the numbers below writes bit 0, which does not exist there,
+// and never touches two lines that do.
 const (
 	bitSwitchCore = 0
 	bitSwitchPCIe = 1
 )
+
+// switchResetBits is what this board actually uses: its own, or the pair
+// above when it has not said.
+func (s *SCD) switchResetBits() []int {
+	if len(s.resetBits) > 0 {
+		return s.resetBits
+	}
+	return []int{bitSwitchCore, bitSwitchPCIe}
+}
+
+// switchResetMask is those bits as one word, for the assert and for testing
+// whether the chip is held.
+func (s *SCD) switchResetMask() uint32 {
+	var m uint32
+	for _, b := range s.switchResetBits() {
+		m |= 1 << uint(b)
+	}
+	return m
+}
 
 // Watchdog register fields.
 //
@@ -151,15 +176,37 @@ type SCD struct {
 	// states none, which is an answer: this board has no cages to drive.
 	cages *platformhal.CageTable
 
+	// portLEDs is where the board's per-port front-panel LED registers are.
+	// Nil where the board states none.
+	portLEDs *platformhal.PortLEDTable
+
+	// portLEDColours is the board's port-LED colour encoding, loaded once
+	// from a generated file the first time it is needed. See portled.go.
+	portLEDColours *portLEDColourMap
+
 	// resets are the board's own reset lines, released during bring-up
 	// alongside the switch chip's.
 	resets []platformhal.ResetLine
+	// resetBits is this board's switch-chip reset bits; empty means the
+	// default pair. See switchResetBits().
+	resetBits []int
+	// alwaysPulse drives the switch resets even when they read clear.
+	alwaysPulse bool
+	// pcieAfterConfig means the chip enumerates only once configured, so
+	// releasing reset must not wait for it.
+	pcieAfterConfig bool
+	// prefdl locates the board identity EEPROM on a host i2c bus, or is nil.
+	prefdl *platformhal.I2CAddr
 
 	// lamps is the board's chassis-lamp map, loaded once on first use from a
 	// generated file. Cached including the failure: a board without the map
 	// should say so quickly every time rather than stat a missing file on
 	// every pass of the thermal loop.
 	lamps *lampMap
+
+	// sb is the southbridge's fan controller, mapped on first use, on a
+	// board whose fan part is "sb800" (sb800.go).
+	sb *sb800
 
 	// Trace is optional; nil means say nothing.
 	Trace Trace
@@ -202,8 +249,12 @@ func Open(cfg platformhal.Config) (*SCD, error) {
 	}
 	return &SCD{
 		bar: bar, pci: pciAddr, asic: asicAddr,
-		smbusMap: cfg.SMBus, cages: cfg.Cages, resets: cfg.Resets,
-		close: func() error { munmapFile(bar); return f.Close() },
+		smbusMap: cfg.SMBus, cages: cfg.Cages, portLEDs: cfg.PortLEDs, resets: cfg.Resets,
+		resetBits:       cfg.SwitchResetBits,
+		alwaysPulse:     cfg.SwitchResetAlwaysPulse,
+		pcieAfterConfig: cfg.SwitchPCIeAfterConfig,
+		prefdl:          cfg.Prefdl,
+		close:           func() error { munmapFile(bar); return f.Close() },
 	}, nil
 }
 
@@ -276,23 +327,75 @@ func (s *SCD) ReleaseSwitchChip(ctx context.Context) error {
 	// through the release sequence again: the writes would be no-ops, the
 	// register would not change, and the check below would report a mapping
 	// problem on hardware that is working. Skip to enabling it.
-	held := before & ((1 << bitSwitchCore) | (1 << bitSwitchPCIe))
-	if held == 0 {
+	held := before & s.switchResetMask()
+	if held == 0 && !s.alwaysPulse {
 		s.trace("both resets are already released; enabling only")
 		return s.enableAndWait(ctx)
 	}
+	if held == 0 {
+		// ⚠ MEASURED ON THE 7150S-52, 2026-09-25. Finding the bits clear
+		// does NOT mean the chip has been brought out of reset -- it reads
+		// the same whether the edge ever happened. On that board a chip
+		// whose resets merely read clear answers 0 to every register,
+		// including PIN_STRAP, which is a hardware strap that cannot be 0
+		// on a live part. Driving the bits and letting them go makes it
+		// answer 0x208, every time, within a second.
+		//
+		// So on a board that says so, the shortcut above is skipped and
+		// the full sequence runs. The write to the SET port below is what
+		// creates the edge; without it there is nothing to release.
+		s.trace("resets already read clear, but this board wants the edge anyway")
+	}
 
-	s.write32(resetClear, 1<<bitSwitchCore)
-	s.trace("after clearing core (bit %d): %#08x", bitSwitchCore, s.read32(resetBase))
+	// ⚠ ASSERT BEFORE RELEASING. The chip wants an EDGE, not an absence.
+	//
+	// This used to clear the held bits and stop, on the reasoning that a bit
+	// already set means the chip is already in reset and setting it again
+	// achieves nothing. The 7150S-52 says otherwise, and the evidence is in
+	// the vendor's own boot log: at the moment its chip appears, the root port
+	// logs a link DOWN and then a link UP 104 ms apart --
+	//
+	//     pcielw 0000:00:04.0:pcie04: link down
+	//     pcielw 0000:00:04.0:pcie04: link up
+	//     pci 0000:02:00.0: [8086:155b] type 00 class 0x020000
+	//
+	// -- and on a port with nothing attached there is no link to lose. That
+	// pair is the endpoint being taken down and brought back, not arriving.
+	// Arista's own board code does the same thing explicitly: it reads the SET
+	// port, sets every reset field, writes it, and only then reads the CLEAR
+	// port and releases them.
+	//
+	// Costs nothing where it was already right: this runs only in the branch
+	// where the chip is held, so on a board whose reset is genuinely asserted
+	// the write is a no-op and the release that follows is unchanged.
+	s.write32(resetSet, s.switchResetMask())
+	s.trace("asserted switch resets %#08x: %#08x", s.switchResetMask(), s.read32(resetBase))
 	if err := sleepCtx(ctx, pcieResetDelay); err != nil {
 		return err
 	}
-	s.write32(resetClear, 1<<bitSwitchPCIe)
+
+	// Released one at a time, in the order the board gave, with the same wait
+	// between them. The order is the board's to state: on the sibling it is
+	// core then PCIe and the gap is what that chip wants, and a board that
+	// needs a different order says so by listing its bits differently.
+	bits := s.switchResetBits()
+	for i, b := range bits {
+		s.write32(resetClear, 1<<uint(b))
+		s.trace("after clearing bit %d: %#08x", b, s.read32(resetBase))
+		if i != len(bits)-1 {
+			if err := sleepCtx(ctx, pcieResetDelay); err != nil {
+				return err
+			}
+		}
+	}
 	after := s.read32(resetBase)
-	s.trace("after clearing pcie (bit %d): %#08x", bitSwitchPCIe, after)
 	s.trace("status register: %#08x", s.read32(resetStatus))
 
-	if after == before {
+	// Only meaningful when something was actually held. On the always-pulse
+	// path the register starts clear and ends clear, and that is the correct
+	// outcome rather than evidence of a dead mapping -- the assert between
+	// them is traced above and is what proves the writes land.
+	if after == before && held != 0 {
 		return fmt.Errorf("the reset register did not change: it read %#08x before and "+
 			"after both writes, so the writes are not reaching the device. This is a "+
 			"mapping or addressing problem, not a chip problem", before)
@@ -310,6 +413,19 @@ func (s *SCD) enableAndWait(ctx context.Context) error {
 }
 
 func (s *SCD) enableAndWaitFrom(ctx context.Context, before uint32) error {
+	if s.pcieAfterConfig {
+		// Nothing to wait for. On this kind of board the chip's PCIe block
+		// is brought up by chip initialisation, not by the reset release, so
+		// the endpoint is legitimately absent at this point and will stay
+		// absent until the datapath has run. Waiting produces a timeout that
+		// reads as a hardware fault and is not one -- and the release has in
+		// fact succeeded, which the datapath can confirm for itself over the
+		// controller's local bus.
+		s.trace("not waiting for %s: this board's chip enumerates only after "+
+			"it has been configured", s.asic)
+		return nil
+	}
+
 	node := "/sys/bus/pci/devices/" + s.asic
 	if _, err := os.Stat(node); err != nil {
 		// The kernel enumerated while the device was in reset and found

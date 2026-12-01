@@ -115,6 +115,50 @@ func TestTrialConfirmationDetachesFromTheBoot(t *testing.T) {
 	}
 }
 
+// A RAM-booted switch must put its stored SSH host key back before dropbear
+// starts, and must record where it found the flash.
+//
+// dropbear's -R generates a host key the moment it starts, so restoring one
+// afterwards is a race that is sometimes lost and always silent. The only
+// place early enough is the init script, which is why this is asserted here
+// rather than left to the service that stores it.
+func TestRAMBootRestoresTheHostKey(t *testing.T) {
+	ram := initScript
+	if i := strings.Index(ram, "booting from RAM"); i >= 0 {
+		ram = ram[i:]
+	} else {
+		t.Fatal("the init script no longer has a RAM boot path to check")
+	}
+
+	for _, want := range []string{
+		// Put the key back where dropbear will look for it...
+		"/mnt/data/slot-ram/upper/etc/dropbear",
+		"dropbear_*_host_key",
+		// ...with permissions dropbear will accept.
+		"chmod 600",
+		// And leave a note saying which partition it came off, so the
+		// service that stores a newly generated key does not have to
+		// rediscover it -- or guess at one to mount read-write.
+		"/etc/nosaic/flash-device",
+	} {
+		if !strings.Contains(ram, want) {
+			t.Errorf("the RAM boot path no longer mentions %q, so a RAM-booted\n"+
+				"switch gets a new SSH host key on every reboot and shows its\n"+
+				"operators the warning a man in the middle would produce", want)
+		}
+	}
+}
+
+// The flash is searched for a nosaic directory, not specifically a config
+// one: a switch may have a stored host key and no site configuration, and
+// stopping at the narrower test would skip it.
+func TestRAMBootLooksForTheWholeNosaicDirectory(t *testing.T) {
+	if strings.Contains(initScript, `[ -d /mnt/flash/nosaic/config ]; then`) {
+		t.Error("the flash search stops unless nosaic/config exists, so a switch\n" +
+			"with a stored host key and no site configuration never finds it")
+	}
+}
+
 // The data partition is waited for, not probed once. On the AS5610 the disk is
 // a USB DOM that attaches a second or two into the boot; the one-shot lookup
 // lost that race and the switch came up stateless with its real configuration
@@ -201,5 +245,34 @@ mount_flash() {
 				t.Errorf("a flash with no data image waited anyway:\n%s", got)
 			}
 		})
+	}
+}
+
+// A board that boots stateless off its flash -- slots as files, no data image
+// -- must still read the site configuration kept on that flash. The RAM-boot
+// path always did; this one did not, and a 7150S came up on FRR's default
+// configuration with no adjacency because its own frr.conf was never read.
+func TestStatelessBootReadsSiteConfigFromFlash(t *testing.T) {
+	i := strings.Index(initScript, "booting stateless\"\n")
+	if i < 0 {
+		t.Fatal("the stateless fallback is gone from the init script")
+	}
+	j := strings.Index(initScript[i:], "break\n")
+	if j < 0 {
+		t.Fatal("the stateless fallback no longer ends the wait loop")
+	}
+	branch := initScript[i : i+j]
+	for _, want := range []string{
+		`mount -t tmpfs tmpfs /mnt/data`,
+		`"$FLASH/nosaic/config"`,
+		`/mnt/data/config/`,
+	} {
+		if !strings.Contains(branch, want) {
+			t.Errorf("the stateless fallback does not contain %q, so a switch "+
+				"with no data image ignores the configuration on its flash", want)
+		}
+	}
+	if strings.Index(branch, "tmpfs") > strings.Index(branch, "nosaic/config") {
+		t.Error("the site configuration must be copied after the tmpfs is mounted, not into the void beneath it")
 	}
 }

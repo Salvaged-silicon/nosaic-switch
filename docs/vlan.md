@@ -327,9 +327,11 @@ C daemons claim L3 but leave addresses to Linux and do not serve those ops.
 - **Access, trunk, native and QinQ tunnels only.** No private VLANs, no voice
   VLAN, and no per-VLAN MTU. An SVI's MTU is whatever `iface ... mtu` or
   `ip link` sets.
-- **No `l2.fdb`.** The chip learns, and `show mac` gives the aging time, but
-  the MAC table itself is not served over the contract, so `L2Learning` is
-  false.
+- **`l2.fdb` on the Arista 7150S only.** There the datapath serves the MAC
+  table (learned and installed unicast, by VLAN and port) and `show mac`
+  lists it under the aging time. The Broadcom boards learn too, but do not
+  serve the table over the contract yet, so their `L2Learning` is false
+  and `show mac` gives the aging time alone.
 
 Spanning tree, port channels and MLAG, once on this list, have their own
 pages: [stp.md](stp.md), [lag.md](lag.md), [mlag.md](mlag.md).

@@ -1,0 +1,35 @@
+# fm6000-kdrv — minimal PCI driver for the Intel FM6000 DMA endpoint.
+#
+# The FM6000 resets its PCIe command register on every chip self-reset.
+# With pcie_ports=native, pciehp restores Memory Space + Bus Master after each
+# link-up via pci_restore_state() — but only when a driver is bound.
+# This module is that driver.  pcim_enable_device + pci_set_master at probe;
+# pciehp does the rest across the ~245 SPICO/NEXT_CHAIN resets.
+#
+# nosd-fm6000's boot.c loads this module (modprobe) before calling pcie_init,
+# so the module is registered with the PCI subsystem before the FM6000's PCIe
+# block comes online and pciehp enumerates it.
+name: fm6000-kdrv
+version: "0.1.0"
+summary: Intel FM6000 DMA endpoint driver (Memory Space keeper)
+
+license: GPL-2.0-only
+redistributable: true
+
+source:
+  local: kmod
+
+build_depends:
+  - linux-headers
+
+build:
+  system: make
+  subdir: fm6000
+  env:
+    KDIR: "${STAGING}/usr/lib/modules/6.12.105/build"
+  targets:
+    - all
+
+  install_args:
+    - "DESTDIR=${DESTDIR}"
+    - install

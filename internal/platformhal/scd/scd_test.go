@@ -1,7 +1,10 @@
 package scd
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/salvaged-silicon/nosaic-switch/internal/platformhal"
 )
@@ -148,5 +151,101 @@ func TestRegisterAccessIsBoundsChecked(t *testing.T) {
 	}
 	if err := s.check(0x10); err != nil {
 		t.Errorf("a valid offset was rejected: %v", err)
+	}
+}
+
+// The 7150S-52's FM6000 wants a reset EDGE. Finding the bits clear tells you
+// nothing about whether that edge ever happened -- the register reads the same
+// either way -- and a chip that never got one is silent: every register reads
+// 0, including a hardware strap that cannot be 0 on a live part. Measured
+// 2026-09-25. So a board may ask for the resets to be driven regardless, and
+// the shortcut that skips straight to enabling must not run on those boards.
+func TestABoardThatAsksForAPulseGetsOneEvenWithTheResetsClear(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	// Cancelled up front: the assert happens before the first wait, so this
+	// stops the sequence right after the write under test without a 2.5s
+	// sleep and without reaching the sysfs enable, which has no hardware here.
+	cancel()
+
+	s := fake(0x8000)
+	s.resetBits = []int{1, 2, 8}
+	s.alwaysPulse = true
+	// The state that used to defeat the release: nothing held.
+	s.write32(resetBase, 0)
+
+	_ = s.ReleaseSwitchChip(ctx)
+
+	const want = uint32(1<<1 | 1<<2 | 1<<8)
+	if got := s.read32(resetSet); got != want {
+		t.Errorf("resets asserted = %#08x, want %#08x -- without this write "+
+			"there is no edge, and the release is a no-op that reports success",
+			got, want)
+	}
+}
+
+func TestWithoutThatFlagClearResetsAreLeftAlone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	s := fake(0x8000)
+	s.resetBits = []int{1, 2, 8}
+	s.alwaysPulse = false
+	s.write32(resetBase, 0)
+
+	_ = s.ReleaseSwitchChip(ctx)
+
+	// A chip that is already up must not be reset out from under whatever is
+	// using it, which is why the flag is opt-in per board rather than the
+	// default.
+	if got := s.read32(resetSet); got != 0 {
+		t.Errorf("resets asserted = %#08x on a board that did not ask for a "+
+			"pulse, want no write at all", got)
+	}
+}
+
+// A board whose chip enumerates only after the datapath has configured it must
+// not be made to wait for the endpoint here. The FM6000 on a 7150S-52 brings
+// its own PCIe block up during chip init, so at this point the device is
+// legitimately absent -- and waiting turns a successful release into a timeout
+// that reads as a hardware fault.
+func TestReleaseDoesNotWaitForAChipThatEnumeratesAfterConfiguration(t *testing.T) {
+	s := fake(0x8000)
+	s.resetBits = []int{1, 2, 8}
+	s.alwaysPulse = true
+	s.pcieAfterConfig = true
+	// An address that is certainly not on this host's PCI bus: without the
+	// flag the wait below would sit on it until the deadline.
+	s.asic = "9999:99:99.9"
+	s.write32(resetBase, 0)
+
+	done := make(chan error, 1)
+	go func() { done <- s.ReleaseSwitchChip(context.Background()) }()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("release: %v, want success -- an absent endpoint is the "+
+				"expected state on this kind of board", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("release is still waiting for a chip that cannot appear yet")
+	}
+}
+
+// A board that has not been told where its identity EEPROM is must say so,
+// not guess. Probing addresses on an SMBus that carries PSU controllers is
+// not a safe way to find one, and an identity taken from the build
+// configuration would report what the image was compiled for rather than what
+// the switch is -- which defeats the only reason to read the thing.
+func TestIdentityIsRefusedWhenTheBoardDoesNotSayWhereItIs(t *testing.T) {
+	s := fake(0x8000)
+	if _, err := s.Board(); err == nil {
+		t.Fatal("Board() succeeded with no prefdl location, want a refusal")
+	} else if !errors.Is(err, platformhal.ErrUnsupported) {
+		t.Errorf("Board() error = %v, want ErrUnsupported so the caller can "+
+			"tell 'this board cannot' from 'this read failed'", err)
+	}
+	if _, err := s.BoardMAC(); err == nil {
+		t.Error("BoardMAC() succeeded with no prefdl location, want a refusal")
 	}
 }

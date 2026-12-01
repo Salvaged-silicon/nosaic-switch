@@ -47,6 +47,32 @@ func TestApplyNetworkWaitsForTheDatapath(t *testing.T) {
 	}
 }
 
+// `mac board` is what makes an image chassis-independent: the MAC belongs to
+// the unit, not to the build. A literal in a config file means flashing the
+// same image onto two switches of a model gives them one address between them.
+func TestMACCanComeFromTheBoardRatherThanTheConfigFile(t *testing.T) {
+	for _, want := range []string{
+		`[ "$mac" = "board" ]`, // recognises the token
+		`nosaic platform mac`,  // and asks the hardware for it
+	} {
+		if !strings.Contains(applyNetwork, want) {
+			t.Errorf("the apply script does not contain %q", want)
+		}
+	}
+
+	// A failed lookup must not take the management interface away with it.
+	// That interface is the way back into a switch whose datapath is down.
+	i := strings.Index(applyNetwork, `nosaic platform mac`)
+	j := strings.Index(applyNetwork, `if [ -n "$mac" ] && [ "$have_mac" != "$mac" ]`)
+	if i < 0 || j < 0 || i > j {
+		t.Fatal("the board lookup should happen before the set, and both should exist")
+	}
+	if !strings.Contains(applyNetwork[i:j], "leaving the driver's own address") {
+		t.Error("a failed board lookup should say so and continue, not abort " +
+			"and leave the switch with no management network")
+	}
+}
+
 // The management VRF, run for real rather than grepped for.
 //
 // It needs a network namespace of its own and a kernel with VRF support, so it
@@ -199,6 +225,7 @@ func TestApplyNetworkVLANs(t *testing.T) {
 	// SVI the way a datapath would, as an interface appearing.
 	fake := `#!/bin/sh
 echo "$*" >> ` + filepath.Join(dir, "calls") + `
+echo "$# $*" >> ` + filepath.Join(dir, "argc") + `
 case "$1 $2" in
     "svi add") ip link show "vlan$3" >/dev/null 2>&1 || ip link add "vlan$3" type dummy ;;
 esac
@@ -224,6 +251,8 @@ mlag on peer-link po1 peer-address 192.0.2.2
 gateway vlan10 10.0.10.254/24
 gateway mac 00:00:5e:00:01:07
 lacp system-priority 100
+interface swp3 mtu 1600
+interface swp4 up
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -250,9 +279,20 @@ lacp system-priority 100
 		"switchport swp1 access 10\n",
 		"switchport swp2 trunk 10,20 native 1\n",
 		"svi add 10\n",
+		"interface swp3 mtu 1600\n", "interface swp4 up\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the CLI was never asked %q; it was asked:\n%s", strings.TrimSpace(want), got)
+		}
+	}
+	// "$*" hides how the words were split: "interface swp3 mtu 1600" must
+	// reach the CLI as four arguments, never with "mtu 1600" as one (the
+	// reconcile loop once read the rest of the line into one variable, and
+	// every pass failed with `unknown interface command "mtu 1600"`).
+	argc, _ := os.ReadFile(filepath.Join(dir, "argc"))
+	for _, l := range strings.Split(string(argc), "\n") {
+		if strings.HasPrefix(l, "3 interface ") && strings.Contains(l, " mtu ") {
+			t.Errorf("the CLI got an mtu line as three arguments: %q", l)
 		}
 	}
 	if strings.Index(got, "lag po1") > strings.Index(got, "vlan add 10") {

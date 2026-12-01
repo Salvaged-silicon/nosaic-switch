@@ -121,6 +121,15 @@ type Board struct {
 	// reads link state during bring-up and would see every port down.
 	FrontPanelInit string `yaml:"front_panel_init"`
 
+	// DatapathNoBoot passes --no-boot to the datapath daemon, holding the
+	// switch chip cold instead of running its ASIC bring-up sequence.
+	//
+	// For a board whose chip needs none of this board's other services --
+	// the SCD-driven port LEDs, for instance, which never touch the ASIC --
+	// and whose ASIC bring-up is not yet reliable enough to boot through.
+	// This is a workaround for that unreliability, not a feature: a board
+	// that wants to forward unsets it.
+	DatapathNoBoot bool `yaml:"datapath_no_boot"`
 	// BootRearm is a script under the board directory that re-arms whatever
 	// the firmware needs in order to boot NOSaic unattended next time.
 	//
@@ -348,6 +357,9 @@ func (b *Board) Validate(root string) []string {
 	if err := b.PlatformHAL.Cages.Validate(); err != nil {
 		bad("platform_hal.%s", err)
 	}
+	if err := b.PlatformHAL.PortLEDs.Validate(); err != nil {
+		bad("platform_hal.%s", err)
+	}
 	if err := b.PlatformHAL.I2C.Validate(); err != nil {
 		bad("platform_hal.i2c: %s", err)
 	}
@@ -443,6 +455,51 @@ type PlatformHAL struct {
 	// is absent from the bus until then, which is why it is stated here
 	// rather than discovered.
 	ASICPCI string `yaml:"asic_pci"`
+	// SwitchResetBits are the bits in the controller's reset block that hold
+	// the switch chip, released in the order given.
+	//
+	// ⚠ STATE THESE. They are NOT the same across boards that share an SCD.
+	// The 7050SX2 uses 0 and 1; the 7150S-52's are alta=1, sol=2, rpt=8, and
+	// a driver carrying the first board's numbers writes bit 0 -- which does
+	// not exist there -- and never touches two lines that do. Nothing reports
+	// that, because an unimplemented bit accepts the write.
+	SwitchResetBits []int `yaml:"switch_reset_bits"`
+	// SwitchResetAlwaysPulse makes the release sequence assert the switch
+	// chip's resets and then clear them even when they already read clear.
+	//
+	// ⚠ SET THIS ONLY ON A BOARD THAT HAS BEEN MEASURED TO NEED IT. The
+	// FM6000 on a 7150S-52 does: with its reset bits merely found clear, it
+	// is silent -- every register reads 0 -- and it starts answering only
+	// after the bits are driven and let go. It wants an edge, and "already
+	// released" is not one.
+	//
+	// The cost is that this disturbs a chip that is already running, because
+	// the reset bits cannot distinguish "never brought up" from "brought up
+	// and forwarding". The honest predicate is whether the chip answers, and
+	// that is the switch driver's question rather than the controller's, so
+	// it is not asked here.
+	SwitchResetAlwaysPulse bool `yaml:"switch_reset_always_pulse"`
+	// SwitchPCIeAfterConfig says the switch chip does not appear on the PCI
+	// bus when its reset is released, but only later, once the datapath has
+	// configured it.
+	//
+	// The FM6000 on a 7150S-52 is like this, and it is not a quirk: its PCIe
+	// block is brought up as part of chip initialisation, and the host
+	// reaches its registers over the controller's local bus until then. A
+	// release that waits for the endpoint to appear waits for something that
+	// cannot happen yet, times out, and reports a working board as broken.
+	SwitchPCIeAfterConfig bool `yaml:"switch_pcie_after_config"`
+	// Prefdl is where the board's identity EEPROM sits on a HOST i2c bus --
+	// not on the controller's SMBus accelerators, which is where everything
+	// else on an Arista board lives.
+	//
+	// Stated because it cannot be found by looking: an SMBus carrying PSU
+	// controllers and transceivers is not somewhere to probe addresses
+	// hopefully, and on this family the identity EEPROM is not even on that
+	// bus. Absent means the board does not know where its own is, which is
+	// the honest state for a board nobody has found it on.
+	Prefdl *platformhal.I2CAddr `yaml:"prefdl"`
+
 	// SMBus is where the board's sensors and fan controller sit on the
 	// controller's SMBus. Optional, because a board may have none -- but a
 	// driver that needs it refuses to guess, which is the point: the same
@@ -453,6 +510,10 @@ type PlatformHAL struct {
 	// control words are and how many there are. Also per-board, and also
 	// something a wrong value writes registers for rather than failing.
 	Cages *platformhal.CageTable `yaml:"cages"`
+	// PortLEDs is where the per-port front-panel LED registers are. Addresses
+	// only -- see platformhal.PortLEDTable for why the colour encoding is
+	// deliberately not board data.
+	PortLEDs *platformhal.PortLEDTable `yaml:"port_leds"`
 	// Resets are board reset lines released during bring-up beyond the switch
 	// chip's own -- a retimer in front of some cages, for instance.
 	Resets []platformhal.ResetLine `yaml:"resets"`
