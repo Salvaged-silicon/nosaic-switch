@@ -555,8 +555,12 @@ apply_routes
 apply_ports() {
 command -v nosaic >/dev/null 2>&1 || return 0
 grep -q '^interface[[:space:]]' "$CONF" || return 0
-while read -r kind name state; do
-    [ "$kind" = "interface" ] && [ -n "$name" ] && [ -n "$state" ] || continue
+while read -r kind name state _; do
+    [ "$kind" = "interface" ] && [ -n "$name" ] || continue
+    # admin state only: "interface <name> mtu <n>" is applied with the
+    # rest of the interface lines above, and read whole here it would be
+    # passed as the one argument "mtu <n>"
+    case "$state" in up|down) ;; *) continue ;; esac
     out=$(nosaic interface "$name" "$state" 2>&1) || say "interface $name $state FAILED: $out"
 done < "$CONF"
 }

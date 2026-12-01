@@ -225,6 +225,7 @@ func TestApplyNetworkVLANs(t *testing.T) {
 	// SVI the way a datapath would, as an interface appearing.
 	fake := `#!/bin/sh
 echo "$*" >> ` + filepath.Join(dir, "calls") + `
+echo "$# $*" >> ` + filepath.Join(dir, "argc") + `
 case "$1 $2" in
     "svi add") ip link show "vlan$3" >/dev/null 2>&1 || ip link add "vlan$3" type dummy ;;
 esac
@@ -282,6 +283,16 @@ interface swp4 up
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the CLI was never asked %q; it was asked:\n%s", strings.TrimSpace(want), got)
+		}
+	}
+	// "$*" hides how the words were split: "interface swp3 mtu 1600" must
+	// reach the CLI as four arguments, never with "mtu 1600" as one (the
+	// reconcile loop once read the rest of the line into one variable, and
+	// every pass failed with `unknown interface command "mtu 1600"`).
+	argc, _ := os.ReadFile(filepath.Join(dir, "argc"))
+	for _, l := range strings.Split(string(argc), "\n") {
+		if strings.HasPrefix(l, "3 interface ") && strings.Contains(l, " mtu ") {
+			t.Errorf("the CLI got an mtu line as three arguments: %q", l)
 		}
 	}
 	if strings.Index(got, "lag po1") > strings.Index(got, "vlan add 10") {
