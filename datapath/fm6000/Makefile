@@ -40,9 +40,8 @@ PROBE_OBJS        = probe.o boot.o pcie_init.o $(COMMON_OBJS)
 MEMFILL_OBJS      = memfill_main.o boot.o pcie_init.o $(COMMON_OBJS)
 PCIE_INIT_OBJS    = pcie_init_main.o pcie_init.o boot.o $(COMMON_OBJS)
 ESCHED_INIT_OBJS  = esched_init_main.o boot.o pcie_init.o $(COMMON_OBJS)
-SI5338_OBJS       = si5338_main.o
 
-all: nosd-fm6000 fm6000-probe fm6000-memfill fm6000-pcie-init fm6000-esched-init fm6000-si5338
+all: nosd-fm6000 fm6000-probe fm6000-memfill fm6000-pcie-init fm6000-esched-init
 
 nosd-fm6000: $(DAEMON_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $(DAEMON_OBJS) $(LDLIBS)
@@ -121,19 +120,16 @@ fm6000-pcie-init: $(PCIE_INIT_OBJS)
 fm6000-esched-init: $(ESCHED_INIT_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $(ESCHED_INIT_OBJS) $(LDLIBS)
 
-fm6000-si5338: $(SI5338_OBJS)
-	$(CC) $(LDFLAGS) -o $@ $(SI5338_OBJS) $(LDLIBS)
 
 esched_init_main.o: esched_init_main.c esched.h pci.h
 
-si5338_main.o: si5338_main.c
 
 pcie_init.o:      pcie_init.c pcie_init.h pci.h regs.h sbus.h
 pcie_init_main.o: pcie_init_main.c pcie_init.h boot.h pci.h
 
-strip: nosd-fm6000 fm6000-probe fm6000-memfill fm6000-pcie-init fm6000-esched-init fm6000-si5338
-	$(CROSS_COMPILE)strip nosd-fm6000 fm6000-probe fm6000-memfill fm6000-pcie-init fm6000-esched-init fm6000-si5338
-	@echo "    nosd-fm6000 $$(stat -c%s nosd-fm6000) bytes, fm6000-probe $$(stat -c%s fm6000-probe) bytes, fm6000-memfill $$(stat -c%s fm6000-memfill) bytes, fm6000-pcie-init $$(stat -c%s fm6000-pcie-init) bytes, fm6000-esched-init $$(stat -c%s fm6000-esched-init) bytes, fm6000-si5338 $$(stat -c%s fm6000-si5338) bytes"
+strip: nosd-fm6000 fm6000-probe fm6000-memfill fm6000-pcie-init fm6000-esched-init
+	$(CROSS_COMPILE)strip nosd-fm6000 fm6000-probe fm6000-memfill fm6000-pcie-init fm6000-esched-init
+	@echo "    nosd-fm6000 $$(stat -c%s nosd-fm6000) bytes, fm6000-probe $$(stat -c%s fm6000-probe) bytes, fm6000-memfill $$(stat -c%s fm6000-memfill) bytes, fm6000-pcie-init $$(stat -c%s fm6000-pcie-init) bytes, fm6000-esched-init $$(stat -c%s fm6000-esched-init) bytes"
 
 # Tests run on the build host, not the switch. Everything here that can be
 # checked without a chip should be, because the alternative is checking it on
@@ -197,6 +193,6 @@ test: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done
 
 clean:
-	rm -f nosd-fm6000 fm6000-probe fm6000-memfill fm6000-pcie-init fm6000-esched-init fm6000-si5338 $(TESTS) *.o ../common/*.o
+	rm -f nosd-fm6000 fm6000-probe fm6000-memfill fm6000-pcie-init fm6000-esched-init $(TESTS) *.o ../common/*.o
 
 .PHONY: all clean strip test

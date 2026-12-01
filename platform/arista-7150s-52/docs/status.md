@@ -226,11 +226,10 @@ These are honest gaps, not oversights.
   an EOS image.
 - **The clock chip (Si5338).** nosd does not program it. It runs from its own
   non-volatile memory, as EOS left it, and running a configuration over that
-  stopped the PLLs.
-
-  The image still installs `fm6000-si5338`, a tool whose register data is
-  derived from an EOS clock file and which is licensed GPL-2.0 unlike the rest
-  of the datapath. It is not run. It should come out of the image.
+  stopped the PLLs. The `fm6000-si5338` tool that could program it held
+  register data derived from an EOS clock file. It was never run, and it was
+  removed from the image and the repository on 2026-12-01, so a new switch whose
+  clock chip has never been programmed is not covered.
 - **Sweeper SchedPeriod (8) and the unnamed PLL bits** are values the chip has
   always run with. Their fields are named, but what 8 means is not documented.
   0 is known to stop the chip.
