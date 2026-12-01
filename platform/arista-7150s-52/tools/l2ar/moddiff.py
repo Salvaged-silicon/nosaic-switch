@@ -2,7 +2,7 @@
 """Compare two egress modify programs frame for frame.
 
 usage: moddiff.py IMAGE.pkl OURS.txt
-  IMAGE.pkl  a register image holding the other program (mkimage.py)
+  IMAGE.pkl  a register image holding the other program (oracle/mkimage.py)
   OURS.txt   ours, as datapath/fm6000 mod_dump prints it
 
 Every realistic key -- the MOD_FLAGS combinations L2 action resolution

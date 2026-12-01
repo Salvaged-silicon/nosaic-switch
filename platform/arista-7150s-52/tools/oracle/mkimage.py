@@ -9,7 +9,7 @@ The result is the chip's configured state as the capture leaves it, but for
 one word: MGMT 0x1c04c, which the boot writes differently on purpose."""
 import os, pickle, re, sys
 here = os.path.dirname(os.path.abspath(__file__))
-d = sys.argv[2] if len(sys.argv) > 2 else os.path.join(here, '../../../datapath/fm6000')
+d = sys.argv[2] if len(sys.argv) > 2 else os.path.join(here, '../../../../datapath/fm6000')
 img = {}
 for f in ('player_eos.h', 'player2_eos.h', 'player3_eos.h'):
     for op, a, v in re.findall(r'\{\s*(\d+),\s*(0x[0-9a-fA-F]+),\s*(0x[0-9a-fA-F]+)\s*\}',

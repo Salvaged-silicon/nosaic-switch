@@ -152,7 +152,9 @@ func writeGenerators(b *strings.Builder, boards []*board.Board) {
 		}
 		var names []string
 		for _, e := range ents {
-			if !e.IsDir() {
+			// a tool is a file to run: not a subdirectory, a dotfile or the
+			// directory's own README
+			if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") && e.Name() != "README.md" {
 				names = append(names, e.Name())
 			}
 		}

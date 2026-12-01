@@ -9,11 +9,11 @@ Inputs, both kept outside the tree:
 - `FM6000_REGS_H` -- the SDK's register header (`fm6000_api_regs_int.h`), for
   register addresses and field layouts.
 - `FM6000_IMAGE` -- a register image, `{word address: value}` pickled, made by
-  `mkimage.py` from the locally generated `datapath/fm6000/player*_eos.h`.
+  `oracle/mkimage.py` from the locally generated `datapath/fm6000/player*_eos.h`.
 
 ```
 export FM6000_REGS_H=/path/to/fm6000_api_regs_int.h
-python3 mkimage.py /tmp/image.pkl && export FM6000_IMAGE=/tmp/image.pkl
+python3 oracle/mkimage.py /tmp/image.pkl && export FM6000_IMAGE=/tmp/image.pkl
 ```
 
 ## `psim/` -- the parser
