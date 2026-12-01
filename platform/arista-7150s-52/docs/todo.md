@@ -200,7 +200,10 @@ open sub-items that were superseded rather than ticked).
   ten for ten against everything measured independently.
 - **Board-level pieces**: port map, cage presence and EEPROM for 52 cages, SFP
   laser enable, thermal sensors, the SCD register map.
-- **The SPICO question is settled** — fibre needs no Intel firmware.
+- ~~**The SPICO question is settled** — fibre needs no Intel firmware.~~
+  **Not on this boot sequence** (2026-12-01): nosd loads the SPICO firmware
+  from the EOS image on the flash, and without it the SerDes PLL did not lock
+  (nine installs; `main.c`, before `fm_spico_load`). See [status.md](status.md#not-nosaics-yet).
 - **Datapath blocks written and checked against a forwarding chip**: parser
   (303/304), loopback suppression (55/55), CM restore (701/701), watermarks,
   store-and-forward, egress scheduler config, and a ring init now byte-faithful

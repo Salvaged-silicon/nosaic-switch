@@ -10,9 +10,11 @@ every other board in this tree has a Broadcom chip.
 | Arch | x86_64 — AMD Family-10h embedded, RS780 + SB700/SB800 |
 | Boots via | Aboot 2.1.0 ("norcal2") from a USB DOM |
 | Front panel | 52 SFP+, 10G, no QSFP, no external PHYs |
-| Status | **bringup** — cold boot, pipeline init (SAF, parser, CM, SSCHED, ESCHED), and PCIe confirmed; chip forwards |
+| Status | **bringup** — NOSaic brings the chip up cold and configures every pipeline block itself, with no captured vendor write; IPv4/IPv6/ECMP routing, VLANs/SVIs, learning and aging, routed MTU, on two ports. [What works, and what replaced the replay](docs/status.md) |
 
-- [Installing](docs/install.md) · [Building](docs/build.md) ·
+- [**What works, and what replaced the replay**](docs/status.md) ·
+  [The pipeline design](docs/pipeline.md) ·
+  [Installing](docs/install.md) · [Building](docs/build.md) ·
   [Hardware reference](docs/hardware.md) · [What is left](docs/todo.md) ·
   [What the prior work established](docs/edgenos-prior-art.md)
 

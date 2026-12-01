@@ -103,9 +103,11 @@ from the kernel's FIB, VLANs and SVIs through the contract, MAC learning
 and aging, and the routed MTU check (a routed packet longer than the egress
 port's MTU goes to the kernel, which answers it with ICMP "fragmentation
 needed" / "packet too big" or fragments it). NOSaic configures the whole
-forwarding pipeline itself, but the cold boot (BIST, PLLs, SBus, the
-scheduler ring) and a few single registers still come from a captured vendor
-sequence, which is why it is not on main.
+forwarding pipeline itself, cold boot included: no captured vendor value is
+written to the chip, and the build carries no capture. It is still on its own
+branch: two working ports, the SerDes firmware read at boot from the EOS image
+left on the switch's flash, and a bring-up history in `main.c` to clear out.
+[What works, and what replaced the replay](platform/arista-7150s-52/docs/status.md).
 
 **What the silicon can do**, for what NOSaic has not built yet. This comes
 from Broadcom's own feature tables in OpenBCM 6.5.24 (`src/soc/common/feature.c`),
