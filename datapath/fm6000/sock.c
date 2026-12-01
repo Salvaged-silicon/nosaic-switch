@@ -110,6 +110,31 @@ static void read_port_hw(const struct fm_port *p,
 }
 
 /*
+ * A port is up when it is admin up and its EPL says so: PORT_STATUS's up bits
+ * and the lane's 0x940. The one definition, for `show ports` (port.status) and
+ * the panel's lamps (led.c). A port outside the SerDes table is never read --
+ * an EPL that was not brought up can take the chip off the bus -- and is down.
+ */
+static bool link_up(int port, const struct fm_port *p)
+{
+	uint32_t ps, ls;
+
+	read_port_hw(p, &ps, &ls);
+	return (ps & FM6000_PORT_STATUS_UP) == FM6000_PORT_STATUS_UP &&
+	       (ls & 0x940u) == 0x940u;
+}
+
+int fm_port_link_up(int port)
+{
+	const struct fm_port *p;
+
+	if (port < 1 || port >= (int)(sizeof port_admin_up / sizeof port_admin_up[0]) ||
+	    !port_admin_up[port] || (p = fm_port_lookup(port)) == NULL)
+		return 0;
+	return link_up(port, p) ? 1 : 0;
+}
+
+/*
  * A port's MTU is its EPL MAC's RxMaxFrameLength (MAC_CFG bits [79:64], word
  * 2 [15:0]) less 20: the 14-byte header, a 4-byte 802.1Q tag and... the
  * offset a forwarding chip uses -- every port it configured read 0x2414 =
@@ -348,8 +373,7 @@ static void answer(FILE *out, const char *req)
 		if (port_mtu(p, &mtu) != FM_OK)
 			mtu = 0;
 		admin_up = port_admin_up[port];
-		oper_up = (ps & FM6000_PORT_STATUS_UP) == FM6000_PORT_STATUS_UP &&
-			  (ls & 0x940u) == 0x940u;
+		oper_up = link_up(port, p);
 		fprintf(out,
 			"{\"ok\":true,\"result\":{"
 			"\"Name\":\"%s\","

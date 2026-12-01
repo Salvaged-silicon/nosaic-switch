@@ -73,6 +73,7 @@ static void kmsg(const char *msg)
 #include "sram.h"
 #include "ring_own.h"
 #include "boot_own.h"
+#include "led.h"
 #include "portmap.h"
 #include "regs.h"
 #include "saf.h"
@@ -1753,8 +1754,18 @@ static void *fwd_thread(void *arg)
 		{
 			time_t now = time(NULL);
 			if (now - last_log >= 1) {
+				static int led_state;	/* 0 untried, 1 on, -1 no SCD */
+
 				last_log = now;
 				fib_sync(fwd->dma.d, fwd);
+				/* the panel's port lamps follow link (led.c) */
+				if (led_state == 0) {
+					led_state = fm_led_open() == 0 ? 1 : -1;
+					kmsg(led_state > 0 ? "nosd-fm6000: port LEDs: driven from link state" :
+					     "nosd-fm6000: port LEDs: no SCD mapping, lamps left alone");
+				}
+				if (led_state > 0)
+					(void)fm_led_poll(fm_port_link_up);
 				/* Dump first 4 TX descriptor STATUS bytes for diagnosis */
 				{
 					const struct fm_dma_ring *r = &fwd->dma.tx;

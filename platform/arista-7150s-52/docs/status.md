@@ -35,6 +35,7 @@ NOSaic's image (see [Not NOSaic's yet](#not-nosaics-yet)):
 | ✅ Cold chip bring-up | every boot: no EOS run first, no warm inherit |
 | ✅ Optics | all 52 cages: presence, EEPROM, laser enable, DOM ([hardware.md](hardware.md#platform-features-work-optics-sensors-psus-2026-09-25)) |
 | ✅ Sensors, PSUs | board and remote temperature, PSU presence |
+| ✅ Port LEDs | a port's lamp is green while it is admin up with link, dark otherwise; follows changes within a second (`led.c`, on the SCD; encoding confirmed on the panel) |
 | ✅ Front ports | **et1, et2** link, forward, punt and learn (et3 forwarded in earlier tests, not re-run on these images). Ports 5-52: the SerDes table (`serdes.c`) knows eight ports |
 
 ### Forwarding, all in silicon, from the kernel

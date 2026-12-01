@@ -2131,6 +2131,14 @@ SCD BAR0.**
 | `0x6050` / `0x6060` / `0x6090` | `statusLed` / `fanLed` / `beaconLed` | |
 | `0x6070` / `0x6080` | `powerSupplyLed[1..2]` | |
 | `0x60d0`–`0x64c0` | `portLinkLed[1..64]` | stride `0x10` |
+
+**Port lamps, confirmed on the panel 2026-12-01.** Each `portLinkLed` word
+lights its port's lamp: bit 28 green, bit 27 amber (amber wins with both set),
+with `0x0006ff00` in every word as the SCD's LED driver writes it, and
+`0x0006ff00` alone is dark. Written values do **not** read back -- the
+register reads `0` whatever it holds -- so a driver must remember what it
+wrote rather than read-modify-write. Port N's lamp is at `0x60d0 + 0x10·(N-1)`;
+`datapath/fm6000/led.c` drives it from link state.
 | `0x7020` / `0x7030` | `usbPower` / `slaveError` | |
 | `0x7900` | `spiBlock` | |
 | `0x8000` + `0x80`·n | `smbusBlockV2[n]` | the SMBus accelerators — matching what `scdsmbus` already assumes |

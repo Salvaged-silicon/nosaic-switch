@@ -80,7 +80,7 @@ Read this first; the two statuses below are kept for the record.
   2026-11-30 in both modes (et2 fine), then worked again with nothing
   identified as the fix. If it recurs: test first, then dump the register
   state (`statedump.sh`) and diff it against a working one.
-- Link lights; nosd keeping a port's MTU across an admin toggle; unicast
+- ~~Link lights~~ (done 2026-12-01: `led.c`, green while up, confirmed on the panel); nosd keeping a port's MTU across an admin toggle; unicast
   lookup for an SVI's hosts; a FIB beyond 500 routes; switch-api socket
   parity.
 
