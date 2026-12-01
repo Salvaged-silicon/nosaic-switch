@@ -27,6 +27,11 @@ CFLAGS  += -Wall -Wextra -Wno-unused-parameter
 # and acl.c are all built on bcm_* calls and do not apply to this chip.
 CFLAGS  += -I../common
 CFLAGS  += -DNOSAIC_QUERY_DRIVER=\"fm6000\"
+# The capture oracle: a diagnostic nosd that can play the generated vendor
+# captures (player*_eos.h, not committed) for an A/B boot. Never shipped.
+ifeq ($(CAPTURE_ORACLE),1)
+CFLAGS  += -DFM_CAPTURE_ORACLE
+endif
 LDLIBS  += -lpthread
 
 COMMON_OBJS       = pci.o sbus.o spico.o serdes.o bist.o saf.o esched.o ssched.o cmwm.o cmrest.o parser.o lbs.o mrl.o crm.o memfill.o

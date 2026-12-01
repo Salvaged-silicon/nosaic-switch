@@ -524,172 +524,15 @@ static void fc_mark(struct fm6000 *d, const char *tag)
 }
 
 #include "crm.h"
-#include "crm_regions.h"
-#include "crm_eos.h"
-#include "bist_eos.h"
-#include "ring_eos.h"
-#include "player_eos.h"
+#ifdef FM_CAPTURE_ORACLE
+/* the capture oracle only (make CAPTURE_ORACLE=1): generated, not committed */
 #include "player2_eos.h"
 #include "player3_eos.h"
 #include "epl_eos.h"
+#endif
 
 #define INSTALL_BOOTCOLD 0
 
-/* Vendor memory init: every region at its own register width, in hardware.
- * Returns 0, or -1 if the chip left the bus (the region named last did it). */
-static int crm_init_regions_prefix(struct fm6000 *d, const char *prefix);
-static int crm_fill_one(struct fm6000 *d, const struct fm_crm_region *g);
-
-/* install338: EOS's own fill commands, verbatim, in order. Our generic
- * descriptor encoding got the size/shift geometry wrong for MCAST (SIZE_96
- * vs EOS SIZE_128, different block shifts), which hung the engine. */
-static int crm_init_eos(struct fm6000 *d)
-{
-	char b[160];
-	for (size_t k = 0; k < sizeof fm_crm_eos / sizeof fm_crm_eos[0]; k++) {
-		const uint32_t *e = fm_crm_eos[k];
-		uint32_t st = 1, ps = 0;
-		int ms;
-		(void)fm_wr(d, 0x01f080u, e[0]);
-		(void)fm_wr(d, 0x01f081u, e[1]);
-		(void)fm_wr(d, 0x01f100u, e[2]);
-		(void)fm_wr(d, 0x01f101u, e[3]);
-		(void)fm_wr(d, 0x01f200u, e[4]);
-		(void)fm_wr(d, 0x01f180u, e[5]);
-		(void)fm_wr(d, 0x01f181u, e[6]);
-		(void)fm_wr(d, FM6000_CRM_CTRL, FM6000_CRM_CTRL_RUN);
-		for (ms = 0; ms < 2000; ms++) {
-			if (fm_rd_hazardous(d, FM6000_CRM_STATUS, &st) == FM_OK &&
-			    !(st & FM6000_CRM_STATUS_RUNNING))
-				break;
-			nap_ms(1);
-		}
-		(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
-		if (ps != 0x208u || ms >= 2000) {
-			snprintf(b, sizeof b, "nosd-fm6000: install338: EOS fill #%zu base 0x%06x %s (status 0x%x ps 0x%x)",
-				 k, e[2] & 0x3fffffu, ps != 0x208u ? "TOOK CHIP OFF BUS" : "TIMED OUT", st, ps);
-			kmsg(b);
-			if (ps != 0x208u)
-				return -1;
-		}
-	}
-	(void)fm_wr(d, FM6000_CRM_CTRL, 0u);
-	snprintf(b, sizeof b, "nosd-fm6000: install338: all %zu EOS fills done", sizeof fm_crm_eos / sizeof fm_crm_eos[0]);
-	kmsg(b);
-	return 0;
-}
-
-/* install336: every region, in EOS's order, nothing skipped. */
-static int crm_init_regions(struct fm6000 *d)
-{
-	if (1)
-		return crm_init_eos(d);	/* install338 */
-	char b[160];
-	unsigned ok = 0, miss = 0;
-	for (size_t k = 0; k < sizeof fm_crm_eos_order / sizeof fm_crm_eos_order[0]; k++) {
-		const struct fm_crm_region *g = NULL;
-		for (size_t r = 0; r < sizeof fm_crm_regions / sizeof fm_crm_regions[0]; r++)
-			if (fm_crm_regions[r].base == fm_crm_eos_order[k]) { g = &fm_crm_regions[r]; break; }
-		if (!g) { miss++; continue; }
-		int rv = crm_fill_one(d, g);
-		if (rv < 0) {
-			snprintf(b, sizeof b, "nosd-fm6000: install336: EOS-order fill #%zu %s 0x%06x TOOK CHIP OFF BUS",
-				 k, g->name, g->base);
-			kmsg(b);
-			return -1;
-		}
-		ok++;
-	}
-	snprintf(b, sizeof b, "nosd-fm6000: install336: EOS-order fills ok=%u not-in-table=%u", ok, miss);
-	kmsg(b);
-	return 0;
-}
-
-static int crm_fill_one(struct fm6000 *d, const struct fm_crm_region *g)
-{
-	static const unsigned size_of_width[5] = { 0, FM_CRM_SIZE_32, FM_CRM_SIZE_64,
-						   FM_CRM_SIZE_96, FM_CRM_SIZE_128 };
-	static const unsigned stride_of_width[5] = { 0, 1, 2, 4, 4 };
-	uint32_t n0 = g->n0, n1 = g->n1, n2 = g->n2, s1 = g->s1, s2 = g->s2;
-	char b[160];
-	int rv = FM_OK;
-
-	if (g->width < 1 || g->width > 4 || stride_of_width[g->width] != g->es)
-		return 0;
-	if (n1 > 1 && s1 == n0 * g->es) { n0 *= n1; n1 = 1; s1 = 0; }
-	if (n1 == 1 && n2 > 1 && s2 == n0 * g->es) { n0 *= n2; n2 = 1; s2 = 0; }
-	for (uint32_t i2 = 0; i2 < n2 && rv == FM_OK; i2++)
-		for (uint32_t i1 = 0; i1 < n1 && rv == FM_OK; i1++)
-			rv = fm_crm_memset(d, 0, g->base + i2 * s2 + i1 * s1, n0,
-					   size_of_width[g->width], g->value);
-	if (rv != FM_OK) {
-		snprintf(b, sizeof b, "nosd-fm6000: install336: fill %s 0x%06x rv=%d fc=0x%x",
-			 g->name, g->base, rv, fc_read_safe(d));
-		kmsg(b);
-	}
-	{
-		uint32_t ps = 0;
-		(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
-		return ps == 0x208u ? 0 : -1;	/* a dead chip reads 0 here */
-	}
-}
-
-/* install317: only the regions whose name starts with prefix. */
-static int crm_init_regions_prefix(struct fm6000 *d, const char *prefix)
-{
-	static const unsigned size_of_width[5] = { 0, FM_CRM_SIZE_32, FM_CRM_SIZE_64,
-						   FM_CRM_SIZE_96, FM_CRM_SIZE_128 };
-	static const unsigned stride_of_width[5] = { 0, 1, 2, 4, 4 };
-	unsigned ok = 0, moved = 0, failed = 0;
-	char b[192];
-
-	for (size_t r = 0; r < sizeof fm_crm_regions / sizeof fm_crm_regions[0]; r++) {
-		const struct fm_crm_region *g = &fm_crm_regions[r];
-		if (strncmp(g->name, prefix, strlen(prefix)) != 0)
-			continue;
-		if (!*prefix && (strncmp(g->name, "ESCHED", 6) == 0 || strncmp(g->name, "MOD_", 4) == 0 || strncmp(g->name, "MCAST_", 6) == 0))
-			continue;	/* install320/321: ESCHED and MOD fills time out and kill the chip */
-		uint32_t n0 = g->n0, n1 = g->n1, n2 = g->n2, s1 = g->s1, s2 = g->s2;
-		uint32_t fc0, fc1;
-		int rv = FM_OK;
-
-		if (g->width < 1 || g->width > 4 || stride_of_width[g->width] != g->es) {
-			snprintf(b, sizeof b, "nosd-fm6000: install289: CRM %s SKIP width=%u es=%u",
-				 g->name, g->width, g->es);
-			kmsg(b);
-			continue;
-		}
-		if (n1 > 1 && s1 == n0 * g->es) { n0 *= n1; n1 = 1; s1 = 0; }
-		if (n1 == 1 && n2 > 1 && s2 == n0 * g->es) { n0 *= n2; n2 = 1; s2 = 0; }
-
-		snprintf(b, sizeof b, "nosd-fm6000: install289: CRM %s 0x%06x begin", g->name, g->base);
-		kmsg(b);
-		fc0 = fc_read_safe(d);
-		for (uint32_t i2 = 0; i2 < n2 && rv == FM_OK; i2++)
-			for (uint32_t i1 = 0; i1 < n1 && rv == FM_OK; i1++)
-				rv = fm_crm_memset(d, 0, g->base + i2 * s2 + i1 * s1, n0,
-						   size_of_width[g->width], g->value);
-		fc1 = fc_read_safe(d);
-		if (fc1 == 0xFFFFFFFFu) {
-			snprintf(b, sizeof b, "nosd-fm6000: install289: CRM %s TOOK CHIP OFF BUS rv=%d",
-				 g->name, rv);
-			kmsg(b);
-			return -1;
-		}
-		if (rv != FM_OK || fc1 != fc0) {
-			snprintf(b, sizeof b, "nosd-fm6000: install289: CRM %s rv=%d fc 0x%x->0x%x",
-				 g->name, rv, fc0, fc1);
-			kmsg(b);
-			if (rv != FM_OK) failed++; else moved++;
-		} else {
-			ok++;
-		}
-	}
-	snprintf(b, sizeof b, "nosd-fm6000: install289: CRM batch ok=%u fc_moved=%u failed=%u",
-		 ok, moved, failed);
-	kmsg(b);
-	return 0;
-}
 
 
 static int g_install286_ran;
@@ -3598,132 +3441,9 @@ static int start_forwarding(struct fm6000 *d)
 					g_eos_ring342 = 1;
 				}
 				bar0_mark(d, "343-player");
-				if (!g_player343) {
-				/* JSS-hold + PLL wait + ring_init (mirrors install283).
-				 * install297: only when the PLL is not already locked; the
-				 * cold boot locks it, and rewriting a locked PLL is not free. */
-				uint32_t pll297 = 0;
-				(void)fm_rd_hazardous(d, FM6000_PLL_STATUS, &pll297);
-				if ((pll297 & FM6000_PLL_STATUS_LOCKED_ALL) == FM6000_PLL_STATUS_LOCKED_ALL) {
-					char b297[96];
-					snprintf(b297, sizeof b297, "nosd-fm6000: install297: PLL already locked (0x%x), no rewrite", pll297);
-					kmsg(b297);
-					/* install337: stay at 0x16 (as pcie() left it) for the boot
-					 * commands, as EOS does. */
-				} else {
-					char spll286[128];
-					(void)fm_wr(d, FM6000_SOFT_RESET, FM6000_SOFT_RESET_JSS | FM6000_SOFT_RESET_MSB);
-					kmsg("nosd-fm6000: install304: JSS+MSB held in SOFT_RESET");
-
-					(void)fm_wr(d, FM6000_PLL_CTRL_0, FM6000_PLL_CTRL_0_GOLDEN);
-					(void)fm_wr(d, FM6000_PLL_CTRL_1, FM6000_PLL_CTRL_1_GOLDEN);
-					(void)fm_wr(d, FM6000_DLL_CTRL,   FM6000_DLL_CTRL_ENABLE);
-
-					{
-						uint32_t pll286 = 0;
-						unsigned w286;
-						for (w286 = 0;
-						     w286 < FM6000_PLL_LOCK_MAX_MS;
-						     w286++) {
-							if (fm_rd_hazardous(d,
-							    FM6000_PLL_STATUS,
-							    &pll286) == FM_OK &&
-							    (pll286 & FM6000_PLL_STATUS_LOCKED_ALL) ==
-							    FM6000_PLL_STATUS_LOCKED_ALL)
-								break;
-							usleep(1000);
-						}
-						snprintf(spll286, sizeof spll286,
-							"nosd-fm6000: install286: pre-ring PLL waited=%u pll=0x%08x [install286]",
-							w286, pll286);
-						kmsg(spll286);
-					}
-
-					(void)fm_wr(d, FM6000_SOFT_RESET, FM6000_SOFT_RESET_MSB);
-					kmsg("nosd-fm6000: install286: JSS released [install286]");
-				}
-				bar0_mark(d, "pll");
-				/* install304: the boot commands before the core fabric, as
-				 * Table 4-1 orders them; releasing MSB first leaves an
-				 * unconfigured fabric that hangs every BAR0 write. */
-				{
-					char b304[128];
-					/* install324: cmd 1 + 2 back, under the PCIe-first order. */
-					/* install340: fusebox repair descriptors. Log what the pulse
-					 * left, then load the values captured from this unit under
-					 * EOS (EdgeNOS fm6000_i2c_bringup.c), before bank repair. */
-					{
-						static const struct { uint32_t a; uint8_t v; } fb[] = {
-							{0x1D000,0x76},{0x1D001,0xeb},{0x1D002,0x02},{0x1D003,0xb8},{0x1D004,0x0d},
-							{0x1D005,0x54},{0x1D006,0x49},{0x1D007,0xba},{0x1D008,0x75},{0x1D009,0xc5},
-							{0x1D00a,0x24},{0x1D00b,0xb5},{0x1D00c,0xf7},{0x1D00d,0xbf},{0x1D00f,0x88},
-							{0x1D010,0xf7},{0x1D011,0x3f},{0x1D012,0xff},{0x1D013,0x61},{0x1D014,0xf7},
-							{0x1D015,0xbf},{0x1D016,0x02},{0x1D017,0x80},{0x1D018,0xf7},{0x1D019,0xbf},
-							{0x1D01a,0x2a},{0x1D01b,0x80},{0x1D01c,0x99},{0x1D01d,0x97},{0x1D01f,0x98},
-						};
-						char b340[200];
-						uint32_t v[32], sum = 0;
-						for (int k = 0; k < 32; k++)
-							(void)fm_rd_hazardous(d, 0x1D000u + k, &v[k]);
-						(void)fm_rd_hazardous(d, 0x1D08Bu, &sum);
-						snprintf(b340, sizeof b340, "nosd-fm6000: install340: fusebox after pulse: %02x %02x %02x %02x %02x %02x %02x %02x .. [12]=%02x [1f]=%02x summary=0x%x",
-							 v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[0x12], v[0x1f], sum);
-						kmsg(b340);
-						for (size_t k = 0; k < sizeof fb / sizeof fb[0]; k++)
-							(void)fm_wr(d, fb[k].a, fb[k].v);
-						(void)fm_rd_hazardous(d, 0x1D000u, &v[0]);
-						(void)fm_rd_hazardous(d, 0x1D01Fu, &v[1]);
-						snprintf(b340, sizeof b340, "nosd-fm6000: install340: fusebox loaded: [0]=0x%x [1f]=0x%x", v[0], v[1]);
-						kmsg(b340);
-					}
-					/* install337: EOS order 2, 1, 3, all under SOFT_RESET 0x16. */
-					(void)fm_wr(d, FM6000_SOFT_RESET, 0x16u);
-					int c2 = fm_boot_command(d, 2u);
-					/* install341: the BIST march EOS runs between cmd 2 and cmd 1
-					 * (scan setup, march table, memory-controller config, poll
-					 * BM_ENGINE_STATUS, normal-mode scan), then its PLL_CTRL tweak. */
-					{
-						struct timespec pace = { 0, 50000L };
-						uint32_t bm = 0xffffffffu, ps = 0, dummy;
-						int poll = 0;
-						char b341[160];
-						for (size_t k = 0; k < sizeof fm_eos_bist / sizeof fm_eos_bist[0]; k++) {
-							(void)fm_wr(d, fm_eos_bist[k][0], fm_eos_bist[k][1]);
-							nanosleep(&pace, NULL);
-							if (k == 0)
-								(void)fm_rd_hazardous(d, 0x01c03cu, &dummy);
-							if (fm_eos_bist[k][0] == 0x01d60bu) {
-								for (poll = 0; poll < 2000; poll++) {
-									(void)fm_rd_hazardous(d, 0x01d08eu, &bm);
-									if (bm == 0)
-										break;
-									nap_ms(1);
-								}
-							}
-						}
-						(void)fm_wr(d, 0x01c042u, 0x20841438u);
-						(void)fm_wr(d, 0x01c043u, 0x00005560u);
-						(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
-						snprintf(b341, sizeof b341, "nosd-fm6000: install341: EOS BIST march BM_ENGINE_STATUS=0x%x after %d ms, ps=0x%x",
-							 bm, poll, ps);
-						kmsg(b341);
-					}
-					int c1 = fm_boot_command(d, 1u);
-					int c3 = fm_boot_command(d, FM6000_BOOT_CMD_FREELISTS_ALL);
-					/* install342: EOS's own sequence after cmd 3 -- SSCHED ring at
-					 * SOFT_RESET 0x16, sweeper 0..0x8, tokens, MRL, then the
-					 * release -- in place of our ring_init (whose freelist step
-					 * master-resets the chip and wipes the BIST march). */
-					for (size_t k = 0; k < sizeof fm_eos_ring / sizeof fm_eos_ring[0]; k++)
-						(void)fm_wr(d, fm_eos_ring[k][0], fm_eos_ring[k][1]);
-					g_eos_ring342 = 1;
-					snprintf(b304, sizeof b304,
-						 "nosd-fm6000: install304: boot cmds rv=%d,%d,%d; MSB released", c1, c2, c3);
-					kmsg(b304);
-					fc_mark(d, "304-bootcmds");
-				bar0_mark(d, "bootcmds");
-				}
-				}	/* install343 */
+				/* (the captured cold-boot paths that ran when the player did not -- the
+				 * fusebox, BIST march, boot commands and ring of install337-342 -- are
+				 * gone: the cold boot above is boot_own.c) */
 
 
 				{
@@ -3902,7 +3622,7 @@ static int start_forwarding(struct fm6000 *d)
 					char b319[128];
 					uint32_t f0, f1;
 					int r;
-					r = g_player343 ? 0 : crm_init_regions(d);	/* install343: fills done by player */
+					r = g_player343 ? 0 : fm_sram_fill(d, NULL);	/* the cold boot did them (sram.c) */
 					snprintf(b319, sizeof b319, "nosd-fm6000: install320: CRM all-but-ESCHED rv=%d", r);
 					kmsg(b319);
 					bar0_mark(d, "crm-all");
@@ -3979,6 +3699,12 @@ static int start_forwarding(struct fm6000 *d)
 				 * place of our l2f/pipeline/FFU init, to learn whether frames flow. */
 				if (g_player343) {
 					char b348[160];
+#ifdef FM_CAPTURE_ORACLE
+					/* The capture oracle (make CAPTURE_ORACLE=1, a diagnostic
+					 * build): player2 played through the ownership table, and
+					 * the A/B switches /mnt/flash/pipeline-capture (the
+					 * capture's pipeline, how tools/lab/baseline.json was
+					 * recorded) and replay-full. */
 					size_t k = 0, nall = sizeof fm_eos_player2 / sizeof fm_eos_player2[0];
 					size_t rlo[8] = { 0 }, rhi[8] = { nall };
 					int nr = 1, ours350 = 0;
@@ -4090,6 +3816,15 @@ static int start_forwarding(struct fm6000 *d)
 						snprintf(b348, sizeof b348, "nosd-fm6000: install354: EOS EPL writes %zu done ps=0x%x", ne, ps);
 						kmsg(b348);
 					}
+#else
+					/* The normal build carries no capture: NOSaic configures
+					 * every block (replay.c), always with its own pipeline. */
+					size_t k = 0, own_skipped = 0;
+					int ours350 = 0, g_own = 1;
+
+					fm_pipeline_nosaic = 1;
+					kmsg("nosd-fm6000: pipeline: NOSaic's own (no capture in this build)");
+#endif
 					/*
 					 * The blocks NOSaic generates itself (replay.c): the
 					 * playback skipped them, and our code writes them now,
