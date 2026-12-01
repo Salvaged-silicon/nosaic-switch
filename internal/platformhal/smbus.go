@@ -131,7 +131,14 @@ func (m *SMBusMap) Validate() error {
 	if f == nil {
 		return nil
 	}
-	if err := f.SMBusAddr.validate("fan controller"); err != nil {
+	if f.Part == "sb800" {
+		// the southbridge's own fan controller (scd/sb800.go): memory
+		// mapped, not on the SMBus, so it has no address -- and one given
+		// would be a mistake, not something to ignore
+		if f.SMBusAddr != (SMBusAddr{}) {
+			return fmt.Errorf("fan controller: part sb800 is not on the SMBus and takes no accel/bus/addr")
+		}
+	} else if err := f.SMBusAddr.validate("fan controller"); err != nil {
 		return err
 	}
 	switch {

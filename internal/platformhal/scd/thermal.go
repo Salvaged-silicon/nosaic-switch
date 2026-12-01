@@ -102,6 +102,13 @@ func (s *SCD) Fans() ([]platformhal.Fan, error) {
 	if err != nil {
 		return nil, err
 	}
+	if fc.Part == "sb800" {
+		sb, err := s.southbridge()
+		if err != nil {
+			return nil, err
+		}
+		return sb.fans(fc.Count), nil
+	}
 	present, err := s.smb().ReadReg(fc.Accel, fc.Bus, fc.Addr, crowPresentReg)
 	if err != nil {
 		return nil, fmt.Errorf("fan controller (CPLD %#02x on a%d b%d): %w",
@@ -148,6 +155,12 @@ func (s *SCD) FanControllerRevision() (byte, error) {
 	if err != nil {
 		return 0, err
 	}
+	if fc.Part == "sb800" {
+		// a southbridge has no CPLD revision register, and fc carries no
+		// SMBus address: reading one would be a transaction to address 0
+		return 0, fmt.Errorf("%w: the sb800 fan controller has no revision register",
+			platformhal.ErrUnsupported)
+	}
 	return s.smb().ReadReg(fc.Accel, fc.Bus, fc.Addr, crowRevReg)
 }
 
@@ -175,6 +188,14 @@ func (s *SCD) setOneFanPercent(fan, pct int) (clamped bool, err error) {
 		pct, clamped = fc.FloorPercent, true
 	}
 	duty := byte(pct * fc.MaxPWM / 100)
+	if fc.Part == "sb800" {
+		sb, err := s.southbridge()
+		if err != nil {
+			return clamped, err
+		}
+		sb.setDuty(fan, duty)
+		return clamped, nil
+	}
 	if err := s.smb().WriteReg(fc.Accel, fc.Bus, fc.Addr, crowPWMReg(fan), duty); err != nil {
 		return clamped, fmt.Errorf("setting fan %d to %d%% (pwm %d of %d): %w",
 			fan+1, pct, duty, fc.MaxPWM, err)

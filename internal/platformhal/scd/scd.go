@@ -204,6 +204,10 @@ type SCD struct {
 	// every pass of the thermal loop.
 	lamps *lampMap
 
+	// sb is the southbridge's fan controller, mapped on first use, on a
+	// board whose fan part is "sb800" (sb800.go).
+	sb *sb800
+
 	// Trace is optional; nil means say nothing.
 	Trace Trace
 }

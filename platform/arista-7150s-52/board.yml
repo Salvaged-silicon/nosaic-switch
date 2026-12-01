@@ -300,6 +300,23 @@ platform_hal:
       - {name: board2,  part: lm90,        accel: 0, bus: 2, addr: 0x4c}
       - {name: remote2, part: lm90-remote, accel: 0, bus: 2, addr: 0x4c}
 
+    # The four fan trays are NOT on the SMBus: they are on the AMD SB800
+    # southbridge's own fan controller, in its ACPI MMIO page at 0xfed80000
+    # (internal/platformhal/scd/sb800.go has the register map). That is why
+    # a scan of the SMBus for a fan CPLD found nothing. It sits under smbus:
+    # because that is where a board names its fan controller; the part says
+    # how it is reached, and there is no address because there is no bus.
+    #
+    # Measured 2026-12-01: all four trays present, 10,800-11,500 rpm at duty
+    # 0x60 -- the duty the board's firmware leaves them at from power-on.
+    # That is the floor: never quieter than the vendor's own firmware runs
+    # them.
+    fans:
+      part: sb800
+      count: 4
+      max_pwm: 255
+      floor_percent: 38
+
   # The 52 front-panel SFP+ cages.
   #
   # Triangulated three ways on 2026-09-25 rather than taken from a table:
