@@ -89,5 +89,5 @@ The investigation itself lives outside this repository, per
 [CONTRIBUTING](../../CONTRIBUTING.md): traces, disassembly, eliminated leads and
 anything derived from vendor binaries stay there.
 `docs/hardware.md` here documents the board **as NOSaic drives it** — and while
-NOSaic does not yet drive it at all, that page states what is measured, what is
+that is still two ports and bring-up, that page states what is measured, what is
 transcribed from the investigation, and what is still assumed.

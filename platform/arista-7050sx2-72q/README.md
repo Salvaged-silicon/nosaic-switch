@@ -222,6 +222,12 @@ Four is right for this board: `asic.conf`, `network.conf`, and these two. Two
 means the image has no datapath — it will boot, `nosd` will exit, and s6 will
 restart it forever with the log naming the file it wanted.
 
+Four files present is not enough on its own, either: if `polarity.conf` is
+there but empty, or its lane maps are there and its polarity entries are not,
+`nosd` refuses to start the same way, naming the lane-map and polarity counts
+it found. Without that table every port still comes up and reports healthy —
+the chip has no way to tell you the wire carries garbage.
+
 ## Why this board first
 
 The plan originally named the 7050TX-64. It is now second. The TX's 48 ports of
