@@ -31,6 +31,8 @@
 #include "boot_own.h"
 #include "pci.h"
 #include "regs.h"
+#include "ring_own.h"
+#include "sram.h"
 
 #define PCIE_REFCLK_MHZ		125u
 #define PLL1_MHZ		350u
@@ -76,4 +78,51 @@ int fm_cold_boot_steps(struct fm6000 *d, int *step)
 		return rv;
 	*step = 6;
 	return fm_boot_command(d, FM6000_BOOT_CMD_FREELISTS_ALL);
+}
+
+/*
+ * The whole cold boot after the SBus is up, as NOSaic does it -- in the
+ * order a vendor boot takes, each stage tried on hardware in its place first
+ * (cold trials, install414-420):
+ *
+ *   fm_cold_boot_steps	reset, boot commands 2/1/3, PLL
+ *   the ring		ring_own.c: the segment scheduler in token-FIFO form
+ *   the tail		SWEEPER_CFG with only SchedPeriod (8; 0 stops the
+ *			chip), the ring's replace tokens cleared, every module
+ *			out of reset. FC_MRL is left as the chip resets it (the
+ *			reset values are what a vendor boot rewrites them to,
+ *			but for a level counter); CM_PAUSE_CFG is not written --
+ *			pause cannot fire with the RXMP pause watermarks at
+ *			"never" (sram.c).
+ *   the SRAMs		sram.c: every SRAM's ECC initialised
+ */
+int fm_cold_boot_own(struct fm6000 *d, struct fm_cold_report *rep)
+{
+	static struct fm_ring_image ring;
+	unsigned q;
+	int rv;
+
+	rep->stage = "boot steps";
+	if ((rv = fm_cold_boot_steps(d, &rep->step)) != FM_OK)
+		return rv;
+	rep->stage = "ring";
+	fm_ring_own_build(&ring);
+	for (q = 0; q < ring.n; q++)
+		if ((rv = fm_wr(d, ring.addr[q], ring.val[q])) != FM_OK)
+			return rv;
+	rep->ring_writes = ring.n;
+	rep->stage = "tail";
+	for (q = 0; q < 4u; q++)
+		if ((rv = fm_wr(d, FM6000_SWEEPER_CFG_0 + q, 0)) != FM_OK)
+			return rv;
+	if ((rv = fm_wr(d, FM6000_SWEEPER_CFG_4, 8u)) != FM_OK ||		/* SchedPeriod */
+	    (rv = fm_wr(d, FM6000_SSCHED_RX_REPLACE_TOKEN, 0)) != FM_OK ||
+	    (rv = fm_wr(d, FM6000_SSCHED_TX_REPLACE_TOKEN, 0)) != FM_OK ||
+	    (rv = fm_wr(d, FM6000_SOFT_RESET, 0)) != FM_OK)
+		return rv;
+	rep->stage = "SRAMs";
+	if ((rv = fm_sram_fill(d, &rep->sram_failed)) != FM_OK)
+		return rv;
+	rep->stage = "done";
+	return FM_OK;
 }

@@ -701,7 +701,6 @@ static int g_late2000;
 static int g_p3;
 
 static unsigned g_cold_trial;
-#define COLD_OWNTAIL	0x1u
 static int g_epl354;	/* install354: also play EOS EPL writes */	/* install353: also play EOS trace 661176-end */	/* install352: EOS final SWEEPER_CFG_4=0x2000 after DMA init */	/* install351: heartbeats left before the watchdog is disarmed */
 
 static void restore_bar_cmd(void);
@@ -3577,285 +3576,24 @@ static int start_forwarding(struct fm6000 *d)
 				}
 
 				fm_boot_cmd_idle_first = 1;	/* install345 */
-				/* install343 DIAGNOSTIC: play EOS's own cold-boot sequence from
-				 * just after pcie() through its memory fills, to learn whether
-				 * the fills can pass on a pulsed chip at all. */
+				/* The cold boot from here on is NOSaic's (boot_own.c): no
+				 * captured write. It replaced the captured sequence stage by
+				 * stage, each tried in place on hardware first (cold
+				 * trials, install414-420). */
 				{
+					struct fm_cold_report cr = { "", 0, 0, 0 };
 					char b343[200];
-					unsigned to = 0;
-					int in_bist347 = 0;
-					size_t k, kb0 = 0, kb1 = 0;
-					int bistlate = access("/mnt/flash/bistlate", F_OK) == 0;	/* install359 */
-						int bistinplace = access("/mnt/flash/bistinplace", F_OK) == 0;	/* install364 */
-						int bm_polls = 0;
-					for (k = 0; k < sizeof fm_eos_player / sizeof fm_eos_player[0]; k++) {
-						const uint32_t *e = fm_eos_player[k];
+					uint32_t ps = 0, trt = 0;
+					int crv = fm_cold_boot_own(d, &cr);
 
-						/* The capture's SBus status-read loop (entries 0..2751:
-						 * op 0x22 on devices 1-4, registers 0x00 and 0x0f, 86
-						 * rounds, nothing written) is not played: the boot is
-						 * the same without it (cold-trial nosbus, install414). */
-						if (e[1] >= 0x00f000u && e[1] <= 0x00f002u)
-							continue;
-						/* cold-trial owntail */
-						if ((g_cold_trial & COLD_OWNTAIL) && ((k >= 3017u && k <= 3026u) || (k >= 4188u && k <= 4193u))) {
-							if (k == 3017u) {
-								unsigned q;
-
-								for (q = 0; q < 4u; q++)
-									(void)fm_wr(d, 0x01c048u + q, 0);
-								(void)fm_wr(d, 0x01c04cu, 8u);		/* SchedPeriod 8 */
-								(void)fm_wr(d, 0x008062u, 0);		/* RX_REPLACE_TOKEN */
-								(void)fm_wr(d, 0x008022u, 0);		/* TX_REPLACE_TOKEN */
-								(void)fm_wr(d, FM6000_SOFT_RESET, 0);	/* every module out of reset */
-								snprintf(b343, sizeof b343, "nosd-fm6000: cold-trial owntail: tail written fc=0x%x",
-									 fc_read_safe(d));
-								kmsg(b343);
-							}
-							continue;
-						}
-						/* The reset, boot-command and PLL steps between the SBus and
-						 * the ring (entries 2752..2839) are boot_own.c's
-						 * (cold-trial ownboot, install418) */
-						if (k >= 2752u && k <= 2839u) {
-							if (k == 2752u) {
-								int st = 0, brv = fm_cold_boot_steps(d, &st);
-
-								snprintf(b343, sizeof b343, "nosd-fm6000: boot steps: rv=%d step %d fc=0x%x",
-									 brv, st, fc_read_safe(d));
-								kmsg(b343);
-							}
-							continue;
-						}
-						/* The segment scheduler's ring: the capture's first SSCHED
-						 * block (its replace-token clears .. TX INIT_COMPLETE) is
-						 * ring_own.c's (cold-trial ownring, install417: the boot
-						 * and the pipeline suite as before) */
-						if (e[1] >= 0x008000u && e[1] < 0x008080u) {
-							static int ring_state;	/* 0 before, 1 in it, 2 after */
-
-							if (ring_state == 0) {
-								static struct fm_ring_image ri;
-								unsigned q;
-
-								fm_ring_own_build(&ri);
-								for (q = 0; q < ri.n; q++)
-									(void)fm_wr(d, ri.addr[q], ri.val[q]);
-								ring_state = 1;
-								snprintf(b343, sizeof b343, "nosd-fm6000: ring: %u ring writes fc=0x%x",
-									 ri.n, fc_read_safe(d));
-								kmsg(b343);
-							}
-							if (ring_state == 1) {
-								if (e[0] == 0 && e[1] == 0x008021u)
-									ring_state = 2;
-								continue;
-							}
-						}
-						/* The SRAMs: at the capture's first CRM write, NOSaic's own
-						 * initialisation (sram.c) instead, and none of its CRM
-						 * traffic (cold-trial ownfill, install416: the boot as
-						 * before, the pipeline suite as before, FATAL_COUNT 0). */
-						if (e[1] >= 0x01f000u && e[1] < 0x01f300u) {
-							static int done;
-
-							if (!done) {
-								unsigned bad = 0;
-								int frv = fm_sram_fill(d, &bad);
-
-								done = 1;
-								snprintf(b343, sizeof b343, "nosd-fm6000: sram: %u SRAM fills rv=%d%s%s fc=0x%x",
-									 fm_sram_nfills, frv, frv ? " at " : "",
-									 frv ? fm_sram_fills[bad].name : "", fc_read_safe(d));
-								kmsg(b343);
-							}
-							continue;
-						}
-						/* install363: on a marched chip, skip EOS's CM_QUEUE_STATE_INIT
-						 * (0x118800) CRM fills -- that fill kills a marched chip. */
-						if (bistlate && kb1 > kb0 && e[0] == 0 && e[1] == 0x01f080u) {
-							size_t q;
-							int skipq = 0;
-							for (q = k + 1; q < k + 4 && q < sizeof fm_eos_player / sizeof fm_eos_player[0]; q++)
-								if (fm_eos_player[q][0] == 0 && fm_eos_player[q][1] == 0x01f100u &&
-								    (fm_eos_player[q][2] & 0x3fffffu) == 0x118800u)
-									skipq = 1;
-							if (skipq) {
-								while (k < sizeof fm_eos_player / sizeof fm_eos_player[0] &&
-								       !(fm_eos_player[k][0] != 0 && fm_eos_player[k][1] == 0x01f001u))
-									k++;
-								kmsg("nosd-fm6000: install363: skipped CM_QUEUE_STATE_INIT fill");
-								continue;
-							}
-						}
-						if (e[0] == 0) {
-							/* install346: freelist init (cmd 3) completes in our cold
-							 * path, where FIBM and EPL are out of reset, and never at
-							 * 0x16 after a pulse. */
-							/* install347: skip the BIST march (scan setup 0x63 .. the
-							 * normal-mode 0x1c03b write), SOFT_RESET left as EOS has it. */
-							if (!bistinplace && e[1] == 0x01c03au && e[2] == 0x63u && kb0 == 0) {
-								in_bist347 = 1;
-								kb0 = k;
-							}
-							if (in_bist347) {
-								if (e[1] == 0x01c03bu) {
-									in_bist347 = 0;
-									kb1 = k;
-								}
-								continue;
-							}
-							(void)fm_wr(d, e[1], e[2]);
-							if (e[1] >= 0x01d200u && e[1] < 0x01d700u)
-								usleep(50);	/* BM config: unpaced hangs the host */
-						} else if (in_bist347) {
-							continue;
-						} else if (bistinplace && e[1] == 0x01d08eu && ++bm_polls == 2) {
-							/* install364: EOS order, march in place; wait for it properly
-							 * (busy 0x3fe..., then 0) before cmd1/cmd3. */
-							uint32_t bv = 0, first = 0, busy = 0;
-							int bms;
-							for (bms = 0; bms < 20000; bms++) {
-								(void)fm_rd_hazardous(d, 0x01d08eu, &bv);
-								if (bms == 0)
-									first = bv;
-								if (bv != 0)
-									busy++;
-								if (bv == 0 && (busy > 0 || bms > 200))
-									break;
-								usleep(500);
-							}
-							snprintf(b343, sizeof b343, "nosd-fm6000: install364: in-place march first=0x%x busy=%u polls=%d end=0x%x", first, busy, bms, bv);
-							kmsg(b343);
-							sleep(1);
-						} else {
-							uint32_t v = ~e[2];
-							int ms, lim = (e[1] == 0x01c022u && e[2] == 0x313u) ? 10000 : 2000;
-							for (ms = 0; ms < lim; ms++) {
-								if (fm_rd_hazardous(d, e[1], &v) == FM_OK && v == e[2])
-									break;
-								usleep(500);
-							}
-							if (e[1] == 0x01c022u && e[2] == 0x313u) {
-								uint32_t pst = 0, pc0 = 0, pc1 = 0, sr = 0;
-								(void)fm_rd_hazardous(d, 0x01c046u, &pst);
-								(void)fm_rd_hazardous(d, 0x01c042u, &pc0);
-								(void)fm_rd_hazardous(d, 0x01c043u, &pc1);
-								(void)fm_rd_hazardous(d, FM6000_SOFT_RESET, &sr);
-								snprintf(b343, sizeof b343, "nosd-fm6000: install344: cmd3 BOOT_CTRL=0x%x after %d polls; PLL_STAT=0x%x PLL_CTRL=0x%08x.%08x SOFT_RESET=0x%x",
-									 v, ms, pst, pc0, pc1, sr);
-								kmsg(b343);
-								/* install359: run EOS's BIST march AFTER freelists
-								 * (cmd3), so the ECC of the memories it covers (CM usage
-								 * counters, stats) is valid without breaking cmd3. */
-								if (bistlate && kb1 > kb0) {
-									size_t j;
-									unsigned bto = 0;
-									snprintf(b343, sizeof b343, "nosd-fm6000: install359: late BIST march entries %zu..%zu", kb0, kb1);
-									kmsg(b343);
-									for (j = kb0; j <= kb1; j++) {
-										const uint32_t *b = fm_eos_player[j];
-										if (b[0] == 0) {
-											(void)fm_wr(d, b[1], b[2]);
-											if (b[1] >= 0x01d200u && b[1] < 0x01d700u)
-												usleep(50);
-										} else if (b[1] == 0x01d08eu && j > kb0 + 8) {
-											/* install360: the completion poll. Wait for the engine to
-											 * go busy (EOS sees 0x3fe first) and then idle. */
-											uint32_t bv = 0, first = 0, busy = 0;
-											int bms;
-											for (bms = 0; bms < 20000; bms++) {
-												(void)fm_rd_hazardous(d, 0x01d08eu, &bv);
-												if (bms == 0)
-													first = bv;
-												if (bv != 0)
-													busy++;
-												if (bv == 0 && (busy > 0 || bms > 200))
-													break;
-												usleep(500);
-											}
-											{
-												uint32_t r1 = 0, r2 = 0, r3 = 0, r4 = 0;
-												(void)fm_rd_hazardous(d, 0x01d21bu, &r1);
-												(void)fm_rd_hazardous(d, 0x01d407u, &r2);
-												(void)fm_rd_hazardous(d, 0x01d487u, &r3);
-												(void)fm_rd_hazardous(d, 0x01d08cu, &r4);
-												snprintf(b343, sizeof b343, "nosd-fm6000: install360: march BM_ENGINE first=0x%x busy=%u polls=%d end=0x%x cdp0=0x%x spdp0=0x%x spdp1=0x%x 08c=0x%x",
-													 first, busy, bms, bv, r1, r2, r3, r4);
-												kmsg(b343);
-											}
-											sleep(3);
-										} else {
-											uint32_t bv = ~b[2];
-											int bms;
-											for (bms = 0; bms < 4000; bms++) {
-												if (fm_rd_hazardous(d, b[1], &bv) == FM_OK && bv == b[2])
-													break;
-												usleep(500);
-											}
-											if (bv != b[2] && ++bto <= 6) {
-												snprintf(b343, sizeof b343, "nosd-fm6000: install359: march poll 0x%06x want 0x%x got 0x%x",
-													 b[1], b[2], bv);
-												kmsg(b343);
-											}
-										}
-									}
-									{
-										uint32_t ps = 0;
-										(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
-										snprintf(b343, sizeof b343, "nosd-fm6000: install359: late march done, %u poll timeouts, ps=0x%x fc=0x%x",
-											 bto, ps, fc_read_safe(d));
-										kmsg(b343);
-										/* install361: the march wiped the freelists cmd3 built;
-										 * redo PLL/SOFT_RESET/cmd1/cmd3 (the entries between the
-										 * march end and our position). */
-										for (j = kb1 + 1; j <= k; j++) {
-											const uint32_t *b = fm_eos_player[j];
-											if (b[0] == 0) {
-												(void)fm_wr(d, b[1], b[2]);
-											} else {
-												uint32_t bv = ~b[2];
-												int bms;
-												for (bms = 0; bms < 20000; bms++) {
-													if (fm_rd_hazardous(d, b[1], &bv) == FM_OK && bv == b[2])
-														break;
-													usleep(500);
-												}
-												snprintf(b343, sizeof b343, "nosd-fm6000: install361: redo poll 0x%06x want 0x%x got 0x%x after %d",
-													 b[1], b[2], bv, bms);
-												kmsg(b343);
-											}
-										}
-									}
-								}
-							}
-							if (v != e[2]) {
-								to++;
-								if (to <= 8) {
-									snprintf(b343, sizeof b343, "nosd-fm6000: install343: poll #%zu 0x%06x want 0x%08x got 0x%08x",
-										 k, e[1], e[2], v);
-									kmsg(b343);
-								}
-							}
-						}
-						if ((k & 255) == 255 || (bistlate && k >= 3020 && k <= 3900 && fm_eos_player[k][0] != 0)) {
-							uint32_t ps = 0;
-							(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
-							if (ps != 0x208u) {
-								snprintf(b343, sizeof b343, "nosd-fm6000: install343: CHIP DEAD by entry %zu (0x%06x)", k, e[1]);
-								kmsg(b343);
-								break;
-							}
-						}
-					}
-					{
-						uint32_t ps = 0, trt = 0;
-						(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
-						(void)fm_rd_hazardous(d, FM6000_SSCHED_TX_REPLACE_TOKEN, &trt);
-						snprintf(b343, sizeof b343, "nosd-fm6000: install343: EOS player done %zu entries, %u poll timeouts, ps=0x%x TX_RT=0x%08x fc=0x%x",
-							 k, to, ps, trt, fc_read_safe(d));
-						kmsg(b343);
-					}
+					(void)fm_rd_hazardous(d, FM6000_PIN_STRAP, &ps);
+					(void)fm_rd_hazardous(d, FM6000_SSCHED_TX_REPLACE_TOKEN, &trt);
+					snprintf(b343, sizeof b343, "nosd-fm6000: cold boot: rv=%d at %s (step %d, %u ring writes%s%s) ps=0x%x TX_RT=0x%08x fc=0x%x",
+						 crv, cr.stage, cr.step, cr.ring_writes,
+						 crv && !strcmp(cr.stage, "SRAMs") ? ", SRAM " : "",
+						 crv && !strcmp(cr.stage, "SRAMs") ? fm_sram_fills[cr.sram_failed].name : "",
+						 ps, trt, fc_read_safe(d));
+					kmsg(b343);
 					g_player343 = 1;
 					g_eos_ring342 = 1;
 				}
@@ -4737,11 +4475,9 @@ static void usage(void)
  * captured cold boot to replace with NOSaic's own (or drop). It is read and
  * DELETED before the chip is touched, so a trial that hangs the box costs one
  * power cycle: the next boot is the normal one.
- *	owntail	after the ring (player entries 3017..3026): SWEEPER_CFG with
- *		only SchedPeriod set (8), the ring's replace tokens cleared,
- *		SOFT_RESET released -- FC_MRL left as the chip resets it --
- *		and CM_PAUSE_CFG (4188..4193) not written: pause cannot fire
- *		with the RXMP pause watermarks at "never" (sram.c)
+ * No trial is open: the captured cold boot is gone, each part replaced
+ * after a trial passed (nosbus, ownfill, ownring, ownboot, owntail; nop3,
+ * nop2t for the captures played after it). Kept for the next experiment.
  * (nosbus, ownfill, ownring, ownboot, nop3 and nop2t passed and
  * are the defaults -- below, and replay.c / glob_own.c for nop2t)
  */
@@ -4754,10 +4490,7 @@ static void cold_trial_load(void)
 	if (f == NULL)
 		return;
 	while (fscanf(f, "%31s", tok) == 1)
-		if (strcmp(tok, "owntail") == 0)
-			g_cold_trial |= COLD_OWNTAIL;
-		else
-			fprintf(stderr, "nosd-fm6000: cold-trial: unknown token %s\n", tok);
+		fprintf(stderr, "nosd-fm6000: cold-trial: unknown token %s\n", tok);
 	fclose(f);
 	(void)unlink("/mnt/flash/cold-trial");
 	sync();

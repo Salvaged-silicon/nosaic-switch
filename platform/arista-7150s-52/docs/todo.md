@@ -57,19 +57,17 @@ Read this first; the two statuses below are kept for the record.
 
 ### Not done
 
-- **What is still captured** (install413): the cold boot (BIST, PLLs,
-  SBus, the scheduler ring), and in the main capture 25 writes to two
-  groups of chip timers with undocumented fields -- SWEEPER_CFG words 1-4
-  (words 3 and 4 are known hazards: ring init, the CM monitor tick) and the
-  FC_MRL rate limiter (token limits, sweep, FC_TOKEN_LIMIT, RATE_LIMITER).
-  Everything else in the pipeline is generated: MAC aging (`aging.c`), the
-  FDB listing (`l2.fdb`), ESCHED, policer QoS maps, the ALU tables (the
-  routed MTU check), and the single registers in `glob_own.c`.
-- **The first routed-MTU test straight after the pipeline suite** loses
-  the punted frames' answers -- no ICMP for 1500-byte DF frames, one of two
-  non-DF frames fragmented -- and every later run is clean (install412 and
-  install419, both right after the suite). Suspect: the suite's last mode
-  change (its restore) not settled when the first oversize punt arrives.
+- **Nothing captured is written at boot** (install421, 2026-12-01): the
+  cold boot is boot_own.c, ring_own.c and sram.c, player2 is all owned and
+  player3 is not played. What is left is to take the captures out of the
+  build: main.c's player2/player3 loops and its install-numbered experiment
+  paths still reference the `*_eos.h` headers.
+- **Routed-MTU punts are sometimes not answered**: now and then a
+  1500-byte frame punted for being too long gets no ICMP, or one of two
+  non-DF frames is not fragmented. Seen on install412 and install419 (the
+  first run after the suite) and install421 (the second run, the first
+  clean) -- intermittent, not tied to the suite. Not yet traced: the frame
+  may not reach the CPU, or the kernel may drop it.
 - **One nop3+nop2t boot hung the box** (install416, console silent); the
   same pair, and each alone, booted clean three times since. Not explained.
 - **L2L_MAC_TABLE_CFG.LookupThreshold** is undocumented and left at its
