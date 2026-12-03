@@ -104,7 +104,12 @@ import (
 // SetPortTunnel makes a port a customer port of a service VLAN, and
 // SetPortTPID sets the outer tag's ethertype on a provider-facing port.
 // VLANMember reports both.
-const Version = "1.13"
+//
+// 1.14 gave SetPortTunnel an optional customer VLAN: untagged ingress gets
+// that VLAN's tag before the service VLAN wraps it, instead of folding
+// straight into the service VLAN with no tag of its own. VLANMember.SVID
+// names the service VLAN regardless of which VLAN a member is listed under.
+const Version = "1.14"
 
 // ErrUnsupported is returned for an operation this hardware cannot perform.
 // Callers should report it, never work around it silently.
@@ -256,10 +261,12 @@ type VLAN struct {
 type VLANMember struct {
 	Port   string
 	Tagged bool
-	// Tunnel is a customer port of this service VLAN (QinQ): every frame it
-	// receives, tagged or not, is carried in this VLAN under an outer tag,
-	// its own tag kept inside, and the outer tag comes off on the way back.
+	// Tunnel is a customer (QinQ) port. SVID names the service VLAN, which
+	// is this membership's own VLAN unless SetPortTunnel was given a
+	// separate customer VLAN, in which case this membership is the customer
+	// VLAN and SVID is the other one, wrapped around it as an outer tag.
 	Tunnel bool
+	SVID   int
 	// TPID is the ethertype of the port's outer tag: 0x8100 unless set,
 	// 0x88a8 for 802.1ad. A provider-facing trunk carrying service VLANs
 	// usually wants 0x88a8.
@@ -568,12 +575,23 @@ type Switch interface {
 	MACAging() (int, error)
 
 	// QinQ. SetPortTunnel makes a port or LAG a customer port of service
-	// VLAN svid, which must exist: its only membership, untagged, with
-	// every frame it receives put under svid's tag, its own tag kept as
-	// the inner one. DelPortVLAN ends it, as it ends any membership.
+	// VLAN svid, which must exist: its only membership. cvid is 0, or a
+	// second existing VLAN distinct from svid.
+	//
+	// With cvid 0, every frame the port receives, tagged or not, is carried
+	// in svid under an outer tag, its own tag -- if it has one -- kept as
+	// the inner one; an untagged frame gets svid's tag alone.
+	//
+	// With cvid set, the port's membership is of cvid, not svid: untagged
+	// ingress gets cvid's tag first, and svid wraps it as the outer tag
+	// regardless, so an untagged frame always leaves double-tagged. VID 0 in
+	// a config file line or the CLI means the same as omitting it.
+	//
+	// DelPortVLAN ends a tunnel, as it ends any membership -- pass svid with
+	// cvid 0, or cvid otherwise, the VLAN VLANMember reports it under.
 	// SetPortTPID sets the ethertype of a port's outer tag (ValidTPID), 0
 	// for 0x8100.
-	SetPortTunnel(name string, svid int) error
+	SetPortTunnel(name string, svid, cvid int) error
 	SetPortTPID(name string, tpid int) error
 	DelLAG(name string) error
 	LAGs() ([]LAG, error)

@@ -216,7 +216,8 @@ func renderRunningConfig(sw switchapi.Switch, ifaces, routes []string) (string, 
 	type portMembership struct {
 		tagged   []int
 		untagged int
-		tunnel   int
+		tunnel   int // the service VLAN, 0 if this port is not a tunnel
+		cvid     int // its customer VLAN, if a separate one was given
 	}
 	byPort := map[string]*portMembership{}
 	for _, v := range vlans {
@@ -228,7 +229,10 @@ func renderRunningConfig(sw switchapi.Switch, ifaces, routes []string) (string, 
 				byPort[m.Port] = pm
 			}
 			if m.Tunnel {
-				pm.tunnel = v.VID
+				pm.tunnel = m.SVID
+				if v.VID != m.SVID {
+					pm.cvid = v.VID
+				}
 			} else if m.Tagged {
 				pm.tagged = append(pm.tagged, v.VID)
 			} else {
@@ -244,7 +248,11 @@ func renderRunningConfig(sw switchapi.Switch, ifaces, routes []string) (string, 
 	for _, p := range portNames {
 		pm := byPort[p]
 		if pm.tunnel > 0 {
-			out = append(out, fmt.Sprintf("switchport %s tunnel %d", p, pm.tunnel))
+			if pm.cvid > 0 {
+				out = append(out, fmt.Sprintf("switchport %s tunnel %d access %d", p, pm.tunnel, pm.cvid))
+			} else {
+				out = append(out, fmt.Sprintf("switchport %s tunnel %d", p, pm.tunnel))
+			}
 			continue
 		}
 		if len(pm.tagged) == 0 && pm.untagged > 0 {

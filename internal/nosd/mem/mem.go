@@ -302,8 +302,9 @@ func (s *Switch) DelPortVLAN(name string, vid int) error {
 	if err != nil {
 		return err
 	}
+	_, had := p.vlans[vid]
 	delete(p.vlans, vid)
-	if p.tunnel == vid {
+	if had && p.tunnel != 0 {
 		p.tunnel = 0
 	}
 	if len(p.vlans) == 0 {
@@ -325,7 +326,7 @@ func (s *Switch) VLANs() ([]switchapi.VLAN, error) {
 		for _, p := range s.switchable() {
 			if tagged, ok := p.vlans[vid]; ok {
 				v.Members = append(v.Members, switchapi.VLANMember{Port: p.name, Tagged: tagged,
-					Tunnel: p.tunnel == vid, TPID: tpidOr(p.tpid)})
+					Tunnel: p.tunnel != 0, SVID: p.tunnel, TPID: tpidOr(p.tpid)})
 			}
 		}
 		out = append(out, v)

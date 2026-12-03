@@ -269,8 +269,11 @@ switches now, in the chip, and the contract that says how is
   in both families.
 - **QinQ** ([docs/vlan.md](docs/vlan.md#qinq-8021ad)). `switchport et32 tunnel
   100` carries whatever a customer sends, tags and all, inside service VLAN
-  100; a trunk can take the 802.1ad TPID, 0x88a8. Proven with the 7050SX2 as
-  provider edge to a 7050TX and to an AS5610.
+  100; a trunk can take the 802.1ad TPID, 0x88a8. `tunnel 100 access 200`
+  additionally double-tags genuinely untagged ingress -- customer VLAN 200
+  inside, service VLAN 100 outside. Proven with the 7050SX2 as provider edge
+  to a 7050TX and to an AS5610, and -- for the untagged-ingress case -- with
+  real double-tagged frames captured off real fibre on 2026-12-03.
 - **MAC aging** ([docs/vlan.md](docs/vlan.md#mac-aging)). `mac aging <seconds>`,
   300 by default. Aging was never switched on before this: learnt addresses
   were permanent.

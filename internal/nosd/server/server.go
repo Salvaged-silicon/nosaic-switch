@@ -262,7 +262,7 @@ func (s *Server) dispatch(req proto.Request) proto.Response {
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			return proto.ErrorResponse(err)
 		}
-		return done(s.sw.SetPortTunnel(a.Name, a.SVID))
+		return done(s.sw.SetPortTunnel(a.Name, a.SVID, a.CVID))
 
 	case proto.OpSetPortTPID:
 		var a proto.PortTPIDArgs

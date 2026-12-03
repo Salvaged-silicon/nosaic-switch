@@ -162,19 +162,38 @@ The same lines go in network.conf.
 - **`tunnel <svid>`** makes a port or LAG a customer port of service VLAN
   `svid`, and that is its only membership. Every frame it receives, tagged or
   untagged, gets `svid`'s tag on the outside, and its own tag, if any, rides
-  inside. Leaving by it, the outer tag comes off.
+  inside. An untagged frame ends up with `svid`'s tag alone -- one tag, not
+  two. Leaving by it, the outer tag comes off.
+- **`tunnel <svid> access <cvid>`** (switchapi 1.14) gives untagged ingress a
+  tag of its own first, instead of folding it straight into `svid`: the
+  port's membership becomes `cvid`, an ordinary access assignment, and
+  `svid` wraps it as the outer tag regardless of whether the frame arrived
+  tagged or not. `cvid` must be a VLAN that exists and differ from `svid`.
+  An untagged frame now leaves double-tagged, `cvid` inside and `svid`
+  outside, instead of carrying `svid` alone.
 - **`tpid`** on a trunk sets its outer tag's ethertype: 0x8100 (802.1Q, the
   default), 0x88a8 (802.1ad), 0x9100 or 0x9200. A trunk line without one puts
   it back to 0x8100, as does a port going back to routed.
 - `show vlans` lists tunnel ports in their own column, and a trunk's TPID
-  beside it when it is not 0x8100:
+  beside it when it is not 0x8100. A tunnel port with a separate customer
+  VLAN is listed under that VLAN, with the service VLAN it is wrapped in
+  named beside it:
 
       VLAN  SVI  UNTAGGED  TAGGED        TUNNEL
-      500   -    -         et52(0x88a8)  et3
+      10    -    -         -             et3(500)
+      500   -    -         et52(0x88a8)  -
 
 In the chip it is Broadcom's double-tag mode: a customer port is
-`DTAG_MODE_EXTERNAL`, which always adds the service VLAN's tag. The outer
-TPID is per port.
+`DTAG_MODE_EXTERNAL`, which always adds the service VLAN's tag over whatever
+a frame already carries. The outer TPID is per port. A separate customer
+VLAN adds one more piece: a VLAN_XLATE double-tag table entry
+(`bcm_vlan_dtag_add`) that pushes the service VLAN as a second tag over the
+one the port's own membership gave an untagged frame.
+
+⚠ **The `access <cvid>` form is not yet confirmed on real hardware.** The
+single-VLAN form is the one "proven on 2026-09-28" below refers to; stacking
+a distinct customer VLAN under a distinct service VLAN, for genuinely
+untagged ingress, wants its own hardware run before this warning comes out.
 
 Proven on 2026-09-28:
 - **Topology:** the 7050SX2 and the 7050TX-64 as the provider, S-VLAN 500
@@ -310,7 +329,7 @@ C daemons through `/run/nosd.sock`) implements:
 | `vlans` | `VLANs()` | VID, members (tagged or not), SVI |
 | `svi.add` / `svi.del` | `AddSVI` / `DelSVI` | interface `vlan<vid>`, addresses via AddAddress |
 | `mac.aging.set` / `mac.aging` | `SetMACAging` / `MACAging` | seconds, 0 for never |
-| `vlan.tunnel` | `SetPortTunnel(port, svid)` | 0 turns it off; `VLANMember.Tunnel` |
+| `vlan.tunnel` | `SetPortTunnel(port, svid, cvid)` | svid 0 turns it off; cvid 0 for none; `VLANMember.Tunnel`/`SVID` |
 | `port.tpid` | `SetPortTPID(port, tpid)` | outer TPID on a trunk; `VLANMember.TPID` |
 | `capabilities` | `Capabilities()` | `VLANs`, `MaxVLANs`, `SVIs`, `MACAging`, `QinQ` |
 
