@@ -69,7 +69,9 @@ on a running switch
   switchport <port> access <vid>
   switchport <port> trunk <vid,...> [native <vid>]
   switchport <port> trunk <vid,...> tpid 0x88a8   an 802.1ad (QinQ) provider trunk
-  switchport <port> tunnel <svid>  a QinQ customer port of service VLAN svid
+  switchport <port> tunnel <svid> [access <cvid>]
+                               a QinQ customer port of service VLAN svid,
+                               cvid's own tag under it on untagged ingress
   switchport <port> none       a port's whole VLAN membership; none routes again
   port breakout <port> <40g|4x10g>
                                switch a QSFP+ cage between 40G and 4x10G

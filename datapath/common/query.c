@@ -326,7 +326,8 @@ static int handle_vlan(FILE *out, const char *req)
 
 		req_str(req, "name", nm, sizeof(nm));
 		rv = strcmp(op, "vlan.tunnel") == 0
-			? nosaic_vlan_tunnel(nm, req_int(req, "svid", 0), err, sizeof(err))
+			? nosaic_vlan_tunnel(nm, req_int(req, "svid", 0), req_int(req, "cvid", 0),
+					     err, sizeof(err))
 			: nosaic_vlan_tpid(nm, req_int(req, "tpid", 0), err, sizeof(err));
 	} else if (strcmp(op, "vlan.port.del") == 0) {
 		rv = nosaic_vlan_port_del(port, vid, err, sizeof(err));
@@ -806,7 +807,7 @@ static void handle(FILE *out, const char *req)
 			if (nosaic_tap_info(i, NULL, NULL, NULL, NULL, NULL) == 0)
 				active_ports++;
 		fprintf(out,
-			"{\"ok\":true,\"result\":{\"Contract\":\"1.13\","
+			"{\"ok\":true,\"result\":{\"Contract\":\"1.14\","
 			"\"Driver\":\"%s\",\"MaxPorts\":%d,\"VLANs\":true,"
 			"\"MaxVLANs\":4094,\"SVIs\":true,\"L2Learning\":false,\"L3\":true,"
 			"\"MaxV4\":%d,\"ECMP\":%s,\"MaxECMP\":%d,"

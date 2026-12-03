@@ -283,10 +283,12 @@ type MACAgingArgs struct {
 	Seconds int `json:"seconds"`
 }
 
-// PortTunnelArgs makes a port a customer port of service VLAN SVID.
+// PortTunnelArgs makes a port a customer port of service VLAN SVID. CVID is
+// 0, or a separate customer VLAN for untagged ingress (switchapi 1.14).
 type PortTunnelArgs struct {
 	Name string `json:"name"`
 	SVID int    `json:"svid"`
+	CVID int    `json:"cvid"`
 }
 
 // PortTPIDArgs sets a port's outer tag ethertype.

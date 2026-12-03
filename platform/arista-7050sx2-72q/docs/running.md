@@ -27,11 +27,15 @@ to write flash each time.
 ## 1. Build and serve
 
 ```sh
-make image BOARD=arista-7050sx2-72q PROFILE=minimal ARGS=--ram-boot
+make image BOARD=arista-7050sx2-72q PROFILE=minimal
 ```
 
-`--ram-boot` is the difference: the root filesystem is carried in the initramfs
-rather than mounted from a disk slot, so nothing needs to exist in flash.
+Plain `make image`, with **no** `--ram-boot`: that flag is for boards whose
+loader bundles a netboot image itself, and Aboot does not — passing it here
+skips the installer step and no `.swi` comes out at all. What keeps flash
+untouched is Aboot's own `boot http://...` below, not a build flag; the `.swi`
+this loop serves is the same one `install.md` writes to flash, just never
+written here.
 
 ```sh
 mkdir -p ~/serve

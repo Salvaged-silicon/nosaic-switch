@@ -66,22 +66,33 @@ func sviCmd(c *nosdclient.Client, args []string) error {
 // name. That is what lets a configuration be applied over and over, which is
 // how this system applies everything.
 func switchportCmd(c *nosdclient.Client, args []string) error {
-	usage := fmt.Errorf("usage: nosaic switchport <port> access <vid> | trunk <vid,...> [native <vid>] [tpid <0x..>] | tunnel <svid> | none")
+	usage := fmt.Errorf("usage: nosaic switchport <port> access <vid> | trunk <vid,...> [native <vid>] [tpid <0x..>] | tunnel <svid> [access <cvid>] | none")
 	if len(args) < 2 {
 		return usage
 	}
 	port := args[0]
 
-	// A tunnel (QinQ customer) port: one statement, one membership.
+	// A tunnel (QinQ customer) port: one statement, one membership. "access
+	// <cvid>" gives untagged ingress its own tag before svid wraps it,
+	// instead of folding straight into svid with no tag of its own.
 	if args[1] == "tunnel" {
-		if len(args) != 3 {
+		if len(args) != 3 && len(args) != 5 {
 			return usage
 		}
-		vid, err := parseVID(args[2])
+		svid, err := parseVID(args[2])
 		if err != nil {
 			return err
 		}
-		return c.SetPortTunnel(port, vid)
+		cvid := 0
+		if len(args) == 5 {
+			if args[3] != "access" {
+				return usage
+			}
+			if cvid, err = parseVID(args[4]); err != nil {
+				return err
+			}
+		}
+		return c.SetPortTunnel(port, svid, cvid)
 	}
 	// A trunk's outer TPID, if given: the last two words of the line.
 	tpid := 0
@@ -188,6 +199,10 @@ func showVLANs(c *nosdclient.Client, w *tabwriter.Writer) error {
 				name = fmt.Sprintf("%s(0x%04x)", m.Port, m.TPID)
 			}
 			switch {
+			case m.Tunnel && m.SVID != v.VID:
+				// A separate customer VLAN: this row is listed under it,
+				// not the service VLAN it is wrapped in.
+				tunnel = append(tunnel, fmt.Sprintf("%s(%d)", m.Port, m.SVID))
 			case m.Tunnel:
 				tunnel = append(tunnel, m.Port)
 			case m.Tagged:

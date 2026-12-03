@@ -868,8 +868,10 @@ func checkMACAging(sw Switch, caps Capabilities) []error {
 }
 
 // checkQinQ: a tunnel port and a provider TPID read back, a TPID that is not
-// one is refused, and DelPortVLAN ends a tunnel. Without the capability, a
-// tunnel is refused.
+// one is refused, DelPortVLAN ends a tunnel, and a separate customer VLAN
+// (switchapi 1.14) is listed under that VLAN with SVID naming the service
+// one, and refused when it is not distinct or does not exist. Without the
+// capability, a tunnel is refused.
 func checkQinQ(sw Switch, caps Capabilities, p0, p1 string) []error {
 	if !caps.VLANs {
 		return nil
@@ -878,7 +880,7 @@ func checkQinQ(sw Switch, caps Capabilities, p0, p1 string) []error {
 		return []error{fmt.Errorf("AddVLAN(303): %w", err)}
 	}
 	defer sw.DelVLAN(303)
-	err := sw.SetPortTunnel(p0, 303)
+	err := sw.SetPortTunnel(p0, 303, 0)
 	if probs := wantSupport(caps.QinQ, err, "SetPortTunnel", "Capabilities.QinQ"); len(probs) > 0 || !caps.QinQ {
 		return probs
 	}
@@ -896,13 +898,13 @@ func checkQinQ(sw Switch, caps Capabilities, p0, p1 string) []error {
 	if err := sw.SetPortTPID(p1, 0x1234); err == nil {
 		bad("SetPortTPID accepted 0x1234")
 	}
-	member := func(port string) (VLANMember, bool) {
+	member := func(vid int, port string) (VLANMember, bool) {
 		vl, err := sw.VLANs()
 		if err != nil {
 			bad("VLANs: %v", err)
 		}
 		for _, v := range vl {
-			if v.VID != 303 {
+			if v.VID != vid {
 				continue
 			}
 			for _, m := range v.Members {
@@ -913,16 +915,39 @@ func checkQinQ(sw Switch, caps Capabilities, p0, p1 string) []error {
 		}
 		return VLANMember{}, false
 	}
-	if m, ok := member(p0); !ok || !m.Tunnel || m.Tagged {
+	if m, ok := member(303, p0); !ok || !m.Tunnel || m.Tagged || m.SVID != 303 {
 		bad("%s is not reported as a tunnel port of vlan 303: %+v", p0, m)
 	}
-	if m, ok := member(p1); !ok || m.TPID != 0x88a8 {
+	if m, ok := member(303, p1); !ok || m.TPID != 0x88a8 {
 		bad("%s reports tpid 0x%04x, set 0x88a8", p1, m.TPID)
 	}
 	if err := sw.DelPortVLAN(p0, 303); err != nil {
 		bad("DelPortVLAN(%s, 303): %v", p0, err)
-	} else if _, ok := member(p0); ok {
+	} else if _, ok := member(303, p0); ok {
 		bad("%s is still in vlan 303 after DelPortVLAN", p0)
+	}
+
+	// A separate customer VLAN: untagged ingress gets 304's tag, not 303's,
+	// with 303 still the service VLAN SVID reports.
+	if err := sw.AddVLAN(304); err != nil {
+		return append(probs, fmt.Errorf("AddVLAN(304): %w", err))
+	}
+	defer sw.DelVLAN(304)
+	if err := sw.SetPortTunnel(p0, 303, 303); err == nil {
+		bad("SetPortTunnel(%s, 303, 303) accepted a customer vlan equal to the service vlan", p0)
+	}
+	if err := sw.SetPortTunnel(p0, 303, 999); err == nil {
+		bad("SetPortTunnel(%s, 303, 999) accepted a customer vlan that does not exist", p0)
+	}
+	if err := sw.SetPortTunnel(p0, 303, 304); err != nil {
+		bad("SetPortTunnel(%s, 303, 304): %v", p0, err)
+	}
+	defer sw.DelPortVLAN(p0, 304)
+	if m, ok := member(304, p0); !ok || !m.Tunnel || m.Tagged || m.SVID != 303 {
+		bad("%s is not reported as a customer-vlan-304 tunnel port of vlan 303: %+v", p0, m)
+	}
+	if _, ok := member(303, p0); ok {
+		bad("%s is in vlan 303 directly as well as 304, with a separate customer vlan", p0)
 	}
 	return probs
 }

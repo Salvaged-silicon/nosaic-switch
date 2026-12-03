@@ -82,6 +82,7 @@ static struct {
 	uint32   member_flags;  /* bcm_port_vlan_member_get, before we changed it */
 	int      saved;
 	int      tunnel;        /* QinQ: the service VLAN it is a customer port of */
+	int      tunnelc;       /* and its separate customer VLAN, 0 if none */
 	int      tpid;          /* its outer tag's ethertype, 0 for 0x8100 */
 } pst[NIFACE];
 
@@ -97,6 +98,23 @@ static struct {
  *
  * The outer tag's ethertype is per port, bcm_port_tpid_set: 0x8100 unless a
  * provider-facing trunk is told 0x88a8.
+ *
+ * DTAG_MODE_EXTERNAL alone only wraps whatever tag a frame already carries;
+ * an untagged frame has nothing to wrap and leaves with the service VLAN's
+ * tag alone, not double-tagged. A separate customer VLAN (switchapi 1.14)
+ * gives untagged ingress one first, via BCM_PORT_DTAG_ADD_EXTERNAL_TAG: the
+ * chip synthesises the customer tag from a second VLAN ID the per-port
+ * default action profile carries (new_inner_vlan, reached only through
+ * dtag_inner_vlan_set below -- bcm_port_dtag_mode_set takes no VLAN
+ * parameter, and bcm_port_untagged_vlan_set only ever reaches the outer
+ * one), before the service tag goes on over that. The port's own membership
+ * stays the service VLAN throughout -- forwarding runs on that regardless of
+ * how many tags a frame picked up getting there -- so nosaic_vlan_port_set
+ * below is always called with svid, never cvid. A frame that already
+ * arrives carrying the customer tag on the wire is a second, independent
+ * case, handled by the VLAN_XLATE entry dtag_xlate_add adds separately.
+ * ⚠ Both paths are hardware-proven ("QinQ ... proven", README; the
+ * separate-customer-VLAN path confirmed 2026-12-03 on the 7050SX2-72Q).
  */
 static void dtag(const bcm_pbmp_t *pbm, int mode)
 {
@@ -121,6 +139,65 @@ static void tpid(const bcm_pbmp_t *pbm, int t)
 		if (rv != BCM_E_NONE)
 			fprintf(stderr, "vlan: port %d: tpid 0x%04x: %s\n",
 				port, t ? t : 0x8100, bcm_errmsg(rv));
+	}
+}
+
+/*
+ * The VLAN_XLATE double-tag entry for a separate customer VLAN (see the
+ * comment above dtag): on each port, a frame carrying cvid -- its own tag,
+ * or cvid assigned as the untagged member's PVID -- gets svid pushed as a
+ * new outer tag rather than replaced.
+ */
+static void dtag_xlate_add(const bcm_pbmp_t *pbm, int cvid, int svid)
+{
+	bcm_port_t port;
+
+	BCM_PBMP_ITER(*pbm, port) {
+		int rv = bcm_vlan_dtag_add(vlan_unit, port, cvid, svid, -1);
+
+		if (rv != BCM_E_NONE)
+			fprintf(stderr, "vlan: port %d: dtag %d -> %d: %s\n",
+				port, cvid, svid, bcm_errmsg(rv));
+	}
+}
+
+static void dtag_xlate_del(const bcm_pbmp_t *pbm, int cvid)
+{
+	bcm_port_t port;
+
+	BCM_PBMP_ITER(*pbm, port) {
+		int rv = bcm_vlan_dtag_delete(vlan_unit, port, cvid);
+
+		if (rv != BCM_E_NONE && rv != BCM_E_NOT_FOUND)
+			fprintf(stderr, "vlan: port %d: dtag %d delete: %s\n",
+				port, cvid, bcm_errmsg(rv));
+	}
+}
+
+/*
+ * The customer tag an untagged frame's synthesised inner tag carries. The
+ * port's default action profile already has new_outer_vlan (nosaic_vlan_port_
+ * set below reaches it through the PVID) and, via BCM_PORT_DTAG_ADD_EXTERNAL_
+ * TAG above, ut_inner's add action turned on -- but neither of those ever
+ * writes new_inner_vlan itself: bcm_port_dtag_mode_set takes no VLAN
+ * parameter, and bcm_port_untagged_vlan_set only ever reaches the outer one.
+ * Get-then-set so nothing else in the profile moves.
+ */
+static void dtag_inner_vlan_set(const bcm_pbmp_t *pbm, int cvid)
+{
+	bcm_port_t port;
+
+	BCM_PBMP_ITER(*pbm, port) {
+		bcm_vlan_action_set_t action;
+		int rv = bcm_vlan_port_default_action_get(vlan_unit, port, &action);
+
+		if (rv == BCM_E_NONE) {
+			action.new_inner_vlan = (bcm_vlan_t)cvid;
+			rv = bcm_vlan_port_default_action_set(vlan_unit, port, &action);
+		}
+		if (rv != BCM_E_NONE)
+			fprintf(stderr, "vlan: port %d: inner vlan %d: %s\n",
+				port, cvid, bcm_errmsg(rv));
 	}
 }
 static unsigned char lagvl[NOSAIC_MAX_LAGS + 1][MAX_VID]; /* 1 untagged, 2 tagged */
@@ -330,9 +407,12 @@ static int leave(const struct iface *f, int vid, char *err, size_t n)
 	BCM_PBMP_REMOVE(untagged[vid], f->pbm);
 	if (f->lag)
 		lagvl[f->lag][vid] = 0;
-	if (pst[f->key].tunnel == vid) {
+	if (pst[f->key].tunnel == vid || pst[f->key].tunnelc == vid) {
+		if (pst[f->key].tunnelc)
+			dtag_xlate_del(&f->pbm, pst[f->key].tunnelc);
 		dtag(&f->pbm, BCM_PORT_DTAG_MODE_NONE);
 		pst[f->key].tunnel = 0;
+		pst[f->key].tunnelc = 0;
 		printf("vlan: %s is no longer a tunnel port\n", f->name);
 	}
 	if (pst[f->key].switched > 0)
@@ -507,11 +587,20 @@ int nosaic_vlan_port_set(const char *name, int vid, int tagged, char *err, size_
 /*
  * A QinQ customer port of service VLAN svid: its only membership, untagged,
  * and the customer double-tag mode on its ports (see dtag above).
+ *
+ * cvid is 0, or a second VLAN distinct from svid: the port's membership
+ * stays svid -- forwarding has to run on svid's flood domain regardless --
+ * but BCM_PORT_DTAG_ADD_EXTERNAL_TAG and dtag_inner_vlan_set together
+ * synthesise cvid as an inner tag on untagged ingress before anything else
+ * sees the frame, and a VLAN_XLATE double-tag entry separately handles a
+ * frame that already arrives carrying cvid on the wire. Either way the
+ * frame leaves double-tagged -- cvid's own tag inside, svid's outside --
+ * instead of carrying svid alone.
  */
-int nosaic_vlan_tunnel(const char *name, int svid, char *err, size_t n)
+int nosaic_vlan_tunnel(const char *name, int svid, int cvid, char *err, size_t n)
 {
 	struct iface f;
-	int v;
+	int v, vid;
 
 	if (vlan_unit < 0)
 		return -2;
@@ -526,21 +615,55 @@ int nosaic_vlan_tunnel(const char *name, int svid, char *err, size_t n)
 		say(err, n, "vlan %d does not exist%s%s", svid, NULL, 0);
 		return -1;
 	}
-	/* Out of everything else first. */
+	if (cvid != 0) {
+		if (cvid == svid) {
+			pthread_mutex_unlock(&vlan_lock);
+			if (err != NULL)
+				snprintf(err, n,
+					 "the customer vlan must differ from the service vlan %d", svid);
+			return -1;
+		}
+		if (cvid < 1 || cvid >= MAX_VID || !user_vid[cvid]) {
+			pthread_mutex_unlock(&vlan_lock);
+			say(err, n, "vlan %d does not exist%s%s", cvid, NULL, 0);
+			return -1;
+		}
+	}
+	vid = svid;
+	/* Out of everything else first -- including an old cvid or svid this
+	 * port was a tunnel of, which leave() below un-tunnels on its way out. */
 	for (v = 1; v < MAX_VID - 1; v++)
-		if (v != svid && user_vid[v] && in_vlan(&f, v) && leave(&f, v, err, n) != 0) {
+		if (v != vid && user_vid[v] && in_vlan(&f, v) && leave(&f, v, err, n) != 0) {
 			pthread_mutex_unlock(&vlan_lock);
 			return -1;
 		}
 	pst[f.key].tunnel = 0;
+	pst[f.key].tunnelc = 0;
 	pthread_mutex_unlock(&vlan_lock);
-	if (nosaic_vlan_port_set(name, svid, 0, err, n) != 0)
+	if (nosaic_vlan_port_set(name, vid, 0, err, n) != 0)
 		return -1;
 	pthread_mutex_lock(&vlan_lock);
-	dtag(&f.pbm, BCM_PORT_DTAG_MODE_EXTERNAL);
+	/* A separate customer VLAN needs BCM_PORT_DTAG_ADD_EXTERNAL_TAG too:
+	 * without it the chip only ever adds the single tag an untagged
+	 * frame's PVID gives it, and the VLAN_XLATE entry below -- keyed on
+	 * that same tag being present on the wire -- never sees anything to
+	 * match. With it, untagged ingress gets cvid synthesised first -- its
+	 * value from dtag_inner_vlan_set, since dtag_mode_set has nowhere to
+	 * take it -- which then does match, and svid goes on over that. */
+	dtag(&f.pbm, cvid ? BCM_PORT_DTAG_MODE_EXTERNAL | BCM_PORT_DTAG_ADD_EXTERNAL_TAG
+			   : BCM_PORT_DTAG_MODE_EXTERNAL);
+	if (cvid) {
+		dtag_inner_vlan_set(&f.pbm, cvid);
+		dtag_xlate_add(&f.pbm, cvid, svid);
+	}
 	pst[f.key].tunnel = svid;
+	pst[f.key].tunnelc = cvid;
 	pthread_mutex_unlock(&vlan_lock);
-	printf("vlan: %s is a tunnel port of vlan %d\n", name, svid);
+	if (cvid)
+		printf("vlan: %s is a tunnel port, customer vlan %d under service vlan %d\n",
+		       name, cvid, svid);
+	else
+		printf("vlan: %s is a tunnel port of vlan %d\n", name, svid);
 	fflush(stdout);
 	return 0;
 }
@@ -671,8 +794,16 @@ int nosaic_vlan_lag_join(int key, int port)
 		BCM_PBMP_PORT_ADD(pbm, port);
 		BCM_PBMP_CLEAR(none);
 		port_switching(port);
-		if (pst[NOSAIC_MAX_TAPS + key].tunnel)
-			dtag(&pbm, BCM_PORT_DTAG_MODE_EXTERNAL);
+		if (pst[NOSAIC_MAX_TAPS + key].tunnel) {
+			int tc = pst[NOSAIC_MAX_TAPS + key].tunnelc;
+
+			dtag(&pbm, tc ? BCM_PORT_DTAG_MODE_EXTERNAL | BCM_PORT_DTAG_ADD_EXTERNAL_TAG
+				      : BCM_PORT_DTAG_MODE_EXTERNAL);
+			if (tc) {
+				dtag_inner_vlan_set(&pbm, tc);
+				dtag_xlate_add(&pbm, tc, pst[NOSAIC_MAX_TAPS + key].tunnel);
+			}
+		}
 		if (pst[NOSAIC_MAX_TAPS + key].tpid)
 			tpid(&pbm, pst[NOSAIC_MAX_TAPS + key].tpid);
 		for (vid = 1; vid < MAX_VID - 1; vid++) {
@@ -709,8 +840,11 @@ int nosaic_vlan_lag_leave(int key, int port)
 			BCM_PBMP_PORT_REMOVE(members[vid], port);
 			BCM_PBMP_PORT_REMOVE(untagged[vid], port);
 		}
-		if (pst[NOSAIC_MAX_TAPS + key].tunnel)
+		if (pst[NOSAIC_MAX_TAPS + key].tunnel) {
+			if (pst[NOSAIC_MAX_TAPS + key].tunnelc)
+				dtag_xlate_del(&pbm, pst[NOSAIC_MAX_TAPS + key].tunnelc);
 			dtag(&pbm, BCM_PORT_DTAG_MODE_NONE);
+		}
 		if (pst[NOSAIC_MAX_TAPS + key].tpid)
 			tpid(&pbm, 0);
 		bcm_l2_addr_delete_by_port(vlan_unit, -1, port, 0);
@@ -835,20 +969,21 @@ void nosaic_vlan_query(FILE *out)
 			    name == NULL || !BCM_PBMP_MEMBER(members[vid], port) ||
 			    nosaic_lag_of_port(port) != 0)
 				continue;       /* a LAG member is listed as its LAG */
-			fprintf(out, "%s{\"Port\":\"%s\",\"Tagged\":%s,\"Tunnel\":%s,\"TPID\":%d}",
+			fprintf(out, "%s{\"Port\":\"%s\",\"Tagged\":%s,\"Tunnel\":%s,\"SVID\":%d,\"TPID\":%d}",
 				firstm ? "" : ",", name,
 				BCM_PBMP_MEMBER(untagged[vid], port) ? "false" : "true",
-				pst[i].tunnel == vid ? "true" : "false",
+				pst[i].tunnel ? "true" : "false", pst[i].tunnel,
 				pst[i].tpid ? pst[i].tpid : 0x8100);
 			firstm = 0;
 		}
 		for (i = 1; i <= NOSAIC_MAX_LAGS; i++) {
 			if (!lagvl[i][vid])
 				continue;
-			fprintf(out, "%s{\"Port\":\"%s\",\"Tagged\":%s,\"Tunnel\":%s,\"TPID\":%d}",
+			fprintf(out, "%s{\"Port\":\"%s\",\"Tagged\":%s,\"Tunnel\":%s,\"SVID\":%d,\"TPID\":%d}",
 				firstm ? "" : ",", nosaic_lag_name(i),
 				lagvl[i][vid] == 2 ? "true" : "false",
-				pst[NOSAIC_MAX_TAPS + i].tunnel == vid ? "true" : "false",
+				pst[NOSAIC_MAX_TAPS + i].tunnel ? "true" : "false",
+				pst[NOSAIC_MAX_TAPS + i].tunnel,
 				pst[NOSAIC_MAX_TAPS + i].tpid ? pst[NOSAIC_MAX_TAPS + i].tpid : 0x8100);
 			firstm = 0;
 		}

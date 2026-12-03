@@ -135,24 +135,36 @@ int nosaic_switchport_cmd(int argc, char **argv)
 	static const char usage[] =
 		"usage: nosaic switchport <port> access <vid>\n"
 		"       nosaic switchport <port> trunk <vid,...> [native <vid>] [tpid <0x..>]\n"
-		"       nosaic switchport <port> tunnel <svid>\n"
+		"       nosaic switchport <port> tunnel <svid> [access <cvid>]\n"
 		"       nosaic switchport <port> none\n";
 	unsigned char want[MAX_VID], have[MAX_VID];
 	const char *port;
 	char req[256], *resp;
-	int vid, rc = 0, tpid = -1;
+	int vid, cvid, rc = 0, tpid = -1;
 
 	if (argc < 4) {
 		fputs(usage, stderr);
 		return 2;
 	}
 	port = argv[2];
-	/* A QinQ customer port: one statement, one membership. */
-	if (strcmp(argv[3], "tunnel") == 0 && argc == 5) {
+	/*
+	 * A QinQ customer port: one statement, one membership. "access <cvid>"
+	 * gives untagged ingress its own tag before svid wraps it, instead of
+	 * folding straight into svid with no tag of its own.
+	 */
+	if (strcmp(argv[3], "tunnel") == 0) {
+		if ((argc != 5 && argc != 7) ||
+		    (argc == 7 && strcmp(argv[5], "access") != 0)) {
+			fputs(usage, stderr);
+			return 2;
+		}
 		if ((vid = parse_vid(argv[4])) < 0)
 			return 2;
+		cvid = 0;
+		if (argc == 7 && (cvid = parse_vid(argv[6])) < 0)
+			return 2;
 		snprintf(req, sizeof(req), "{\"op\":\"vlan.tunnel\",\"args\":"
-			 "{\"name\":\"%s\",\"svid\":%d}}", port, vid);
+			 "{\"name\":\"%s\",\"svid\":%d,\"cvid\":%d}}", port, vid, cvid);
 		return ask(req);
 	}
 	/* A trunk's outer TPID, if given: the last two words. */
@@ -253,8 +265,10 @@ int nosaic_show_vlans(void)
 			{
 				const char *e = strchr(q, '}');
 				const char *tu = strstr(q, "\"Tunnel\":true");
+				const char *sv = strstr(q, "\"SVID\":");
 				const char *tp = strstr(q, "\"TPID\":");
 				int t = tp != NULL && (e == NULL || tp < e) ? atoi(tp + 7) : 0x8100;
+				int svid = sv != NULL && (e == NULL || sv < e) ? atoi(sv + 7) : 0;
 
 				dst = strncmp(q, "\",\"Tagged\":true", 15) == 0 ? tagged : untagged;
 				if (tu != NULL && (e == NULL || tu < e))
@@ -262,7 +276,14 @@ int nosaic_show_vlans(void)
 				if (dst[0] != '\0')
 					strncat(dst, ",", 511 - strlen(dst));
 				strncat(dst, name, 511 - strlen(dst));
-				if (dst != tunnel && t != 0x8100) {
+				if (dst == tunnel && svid != 0 && svid != vid) {
+					/* A separate customer VLAN: this row is listed under
+					 * it, not the service VLAN it is wrapped in. */
+					char s[16];
+
+					snprintf(s, sizeof(s), "(%d)", svid);
+					strncat(dst, s, 511 - strlen(dst));
+				} else if (dst != tunnel && t != 0x8100) {
 					char s[16];
 
 					snprintf(s, sizeof(s), "(0x%04x)", t);
