@@ -1,0 +1,31 @@
+#!/bin/sh
+# Puts back whatever host key this switch last saved, before dropbear's -R
+# gets a chance to generate a new one.
+#
+# /mnt/data is mounted by the initramfs before any service starts, on every
+# board and every boot mode -- a real partition on a board that has one, a
+# loop-mounted image on a board whose only disk is Aboot's FAT, tmpfs on a
+# board that is genuinely stateless (see initramfs.go). It is the one thing
+# that survives both a plain reboot and an A/B `nosaic upgrade install`,
+# which clears only the slot being installed into -- so it is also the one
+# thing that can make a host key survive either, instead of a fresh one
+# appearing every time either happens, which is a warning every client shows
+# and every operator learns to click through. A warning that always fires is
+# a warning nobody reads, which is the real damage.
+#
+# ⚠ EVERY FAILURE PATH EXITS 0. Nothing here is on the critical boot path:
+# the worst outcome is dropbear generating a key as it always did before this
+# existed.
+set -u
+
+STORE=/mnt/data/secrets/ssh
+[ -d "$STORE" ] || exit 0
+
+mkdir -p /etc/dropbear 2>/dev/null || exit 0
+found=0
+for f in "$STORE"/dropbear_*_host_key; do
+	[ -f "$f" ] || continue
+	cp "$f" /etc/dropbear/ 2>/dev/null && found=1
+done
+[ "$found" = 1 ] && echo "ssh-hostkey: restored from $STORE"
+exit 0

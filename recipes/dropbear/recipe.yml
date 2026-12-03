@@ -50,34 +50,55 @@ build:
 
 install:
   - {src: nosaic/dropbear.conf, dst: /etc/dropbear/README, mode: "0644"}
+  - {src: nosaic/ssh-hostkey-restore, dst: /usr/libexec/nosaic/ssh-hostkey-restore, mode: "0755"}
   - {src: nosaic/ssh-hostkey-save, dst: /usr/libexec/nosaic/ssh-hostkey-save, mode: "0755"}
+  - {src: nosaic/ssh-authkeys, dst: /usr/libexec/nosaic/ssh-authkeys, mode: "0755"}
 
 services:
+  # Puts back a host key this switch saved on an earlier boot, for every
+  # board except a RAM-booted one -- that one is restored by the initramfs
+  # itself, before switch_root, which is the only thing early enough to beat
+  # dropbear's -R there. See the script's own comment for the rest.
+  - name: ssh-hostkey-restore
+    exec: /usr/libexec/nosaic/ssh-hostkey-restore
+    restart: never
+
+  # Puts back an operator-provisioned authorized_keys, if the board shipped
+  # none of its own. See the script's own comment.
+  - name: ssh-authkeys
+    exec: /usr/libexec/nosaic/ssh-authkeys
+    restart: never
+
   # -F   foreground: a supervisor reads a fork as the service having exited
   # -E   log to stderr, which the supervisor captures
   # -R   generate host keys on first use rather than shipping them
   #
   # -R is the important one. Host keys baked into an image would be identical
   # on every switch built from it, which is the same key on every box in a
-  # fleet -- so they are generated on the box, into the overlay. On a RAM boot
-  # that means a new key each boot and a client warning; on a flash-installed
-  # image it means a key per switch, which is the point.
+  # fleet -- so they are generated on the box, into the overlay. Left to -R
+  # alone that key is only as persistent as the overlay it lands in, which is
+  # not across a RAM boot, an A/B slot switch, or a `nosaic upgrade install`
+  # -- ssh-hostkey-restore above and ssh-hostkey-save below are what make it
+  # the switch's for good regardless.
   - name: dropbear
     exec: /usr/sbin/dropbear -F -E -R -p 22
-    after: [network]
+    after: [network, ssh-hostkey-restore, ssh-authkeys]
     restart: always
 
-  # ...and on a RAM boot, keep the key it just generated.
+  # ...and keep the key it just generated.
   #
-  # A RAM-booted switch has a tmpfs overlay, so -R produces a new host key on
-  # every boot and every operator is shown the warning a man in the middle
-  # would produce. This stores the first one on the flash partition; the
-  # initramfs puts it back on every boot after that.
+  # A RAM-booted switch has a tmpfs overlay, every other board's own A/B slot
+  # gets cleared by `nosaic upgrade install`: either way -R produces a new
+  # host key more often than just a first boot, and every operator is shown
+  # the warning a man in the middle would produce. This stores the first one
+  # -- on the flash partition for a RAM boot, on /mnt/data/secrets/ssh for
+  # everything else -- and ssh-hostkey-restore above, or the initramfs
+  # itself for a RAM boot, puts it back on every boot after that.
   #
   # It runs after dropbear rather than before because the key does not exist
   # until dropbear makes it, and it restores nothing -- restoring has to
-  # happen before dropbear starts, which is early enough that only the
-  # initramfs can do it.
+  # happen before dropbear starts, which for a RAM boot is early enough that
+  # only the initramfs can do it.
   #
   # Every failure inside it exits 0. The worst outcome is a key that changes
   # again next boot, and that must not be allowed to fail a boot.

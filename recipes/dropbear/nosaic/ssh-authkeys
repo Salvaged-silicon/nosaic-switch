@@ -1,0 +1,44 @@
+#!/bin/sh
+# An operator-provisioned authorized_keys that survives every reboot,
+# reinstall, and A/B slot switch -- the runtime half of what base/identity.
+# yml already documents (ssh.authorized_keys: /mnt/data/secrets/
+# authorized_keys) but that, until now, nothing read.
+#
+# A board's own config/authorized_keys -- gitignored, baked in at build time
+# by installAuthorizedKeys -- is site identity the image ships with, and
+# always wins: this never overwrites a key already in the account's
+# ~/.ssh/authorized_keys. Without one, which is the state of a worktree that
+# never got a config/authorized_keys of its own, a switch was reachable only
+# over its serial console, forever, because each A/B slot's ~/.ssh lives in
+# that slot's own overlay. Put a key at /mnt/data/secrets/authorized_keys
+# once, from the console, and it is there again after every upgrade and every
+# rollback: /mnt/data is the one partition `nosaic upgrade install` does not
+# clear.
+#
+# The account is found by its UID rather than named, because nothing else
+# here knows what a board's identity.yml called it, and there is exactly one
+# such account by that file's own design.
+#
+# ⚠ EVERY FAILURE PATH EXITS 0. The console remains how to reach a switch
+# this cannot fix: SSH access is already working with no help from this
+# script far more often than not.
+set -u
+
+STORE=/mnt/data/secrets/authorized_keys
+[ -f "$STORE" ] || exit 0
+
+line=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $1 ":" $6; exit }' /etc/passwd)
+[ -n "$line" ] || exit 0
+account=${line%%:*}
+home=${line#*:}
+[ -n "$account" ] && [ -n "$home" ] || exit 0
+
+[ -s "$home/.ssh/authorized_keys" ] && exit 0
+
+mkdir -p "$home/.ssh" 2>/dev/null || exit 0
+cp "$STORE" "$home/.ssh/authorized_keys" 2>/dev/null || exit 0
+chown -R "$account":"$account" "$home/.ssh" 2>/dev/null
+chmod 700 "$home/.ssh" 2>/dev/null
+chmod 600 "$home/.ssh/authorized_keys" 2>/dev/null
+echo "ssh-authkeys: restored for $account from $STORE"
+exit 0

@@ -1,70 +1,97 @@
 #!/bin/sh
-# Keep this switch's SSH host key across reboots of a RAM-booted image.
+# Keep this switch's SSH host key across reboots, reinstalls, and A/B slot
+# switches alike -- whichever of those apply to how this board boots.
 #
 # dropbear's -R generates a host key when it starts and writes it into the
-# overlay. On a flash-installed image that overlay is persistent and the key
-# is the switch's for good. On a RAM boot -- which is every Aboot switch,
-# because the image is fetched into memory -- the overlay is a tmpfs, so the
-# key is new on every boot and every operator is shown the warning a man in
-# the middle would produce. A warning that always fires is a warning nobody
-# reads, which is the real damage.
+# overlay. Two different overlays, two different places to keep the key
+# safe:
 #
-# So: the first boot that generates a key writes it to the flash partition,
-# and the initramfs puts it back on every boot after that. Restoring is done
-# there rather than here because dropbear generates its key the moment it
-# starts, and a service racing that would sometimes lose.
+#   - A RAM boot's overlay is a tmpfs (/etc/nosaic/ramboot marks this): the
+#     key is new every boot unless saved somewhere else, so it goes to the
+#     flash partition directly, restored by the initramfs before
+#     switch_root -- too early for any service, this one included, to do it.
+#   - Every other board's overlay is persistent on its own, but each A/B slot
+#     has its OWN overlay, and `nosaic upgrade install` clears the one it
+#     installs into -- so even here the key is new on the far more common
+#     event of an upgrade or a rollback, not just a RAM boot. It goes to
+#     /mnt/data/secrets/ssh instead, which both slots share and no install
+#     clears, restored by ssh-hostkey-restore before dropbear starts.
 #
-# ⚠ EVERY FAILURE PATH EXITS 0. If this cannot find the flash, cannot mount
-# it, or cannot write, the switch still has a working host key -- the one
-# dropbear just generated -- and the only loss is that it changes again next
-# boot. Failing the boot over it would turn a cosmetic problem into an
-# unreachable switch.
+# Either way: a warning that always fires is a warning nobody reads, which is
+# the real damage, and every failure path here exits 0 -- the worst outcome
+# is a key that changes again next boot, and that must never be allowed to
+# fail a boot.
 set -u
 
 say() { echo "ssh-hostkey: $*"; }
-give_up() { say "$*; the key dropbear generated will not survive a reboot"; exit 0; }
 
-# A persistent overlay keeps the key by itself; there is nothing to do and
-# nothing to mount.
-[ -f /etc/nosaic/ramboot ] || exit 0
+# dropbear writes its key the moment it starts, and this runs straight
+# afterwards, so wait rather than assume either order.
+wait_for_key() {
+	i=0
+	while [ $i -lt 20 ]; do
+		set -- /etc/dropbear/dropbear_*_host_key
+		[ -f "$1" ] && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	set -- /etc/dropbear/dropbear_*_host_key
+	[ -f "$1" ]
+}
 
-DEV=$(cat /etc/nosaic/flash-device 2>/dev/null) \
-    || give_up "no flash partition was recorded at boot"
-[ -n "$DEV" ] && [ -b "$DEV" ] \
-    || give_up "the recorded flash partition ${DEV:-(none)} is not there"
+if [ -f /etc/nosaic/ramboot ]; then
+	give_up() { say "$*; the key dropbear generated will not survive a reboot"; exit 0; }
 
-# dropbear writes the key as it starts, and this runs straight afterwards, so
-# give it a moment rather than assuming either order.
-i=0
-while [ $i -lt 20 ]; do
-    set -- /etc/dropbear/dropbear_*_host_key
-    [ -f "$1" ] && break
-    sleep 1
-    i=$((i + 1))
-done
-set -- /etc/dropbear/dropbear_*_host_key
-[ -f "$1" ] || give_up "dropbear has not written a host key"
+	DEV=$(cat /etc/nosaic/flash-device 2>/dev/null) \
+		|| give_up "no flash partition was recorded at boot"
+	[ -n "$DEV" ] && [ -b "$DEV" ] \
+		|| give_up "the recorded flash partition ${DEV:-(none)} is not there"
 
-MNT=/run/nosaic-hostkey
-mkdir -p "$MNT" 2>/dev/null
-mount -t vfat "$DEV" "$MNT" 2>/dev/null \
-    || give_up "cannot mount $DEV to store the host key"
+	wait_for_key || give_up "dropbear has not written a host key"
 
-# Already stored: this is every boot after the first, and the key in place is
-# the stored one the initramfs restored. Nothing to write.
-if [ -d "$MNT/nosaic/ssh" ] && [ -n "$(ls "$MNT/nosaic/ssh" 2>/dev/null)" ]; then
-    umount "$MNT" 2>/dev/null
-    exit 0
+	MNT=/run/nosaic-hostkey
+	mkdir -p "$MNT" 2>/dev/null
+	mount -t vfat "$DEV" "$MNT" 2>/dev/null \
+		|| give_up "cannot mount $DEV to store the host key"
+
+	# Already stored: this is every boot after the first, and the key in
+	# place is the stored one the initramfs restored. Nothing to write.
+	if [ -d "$MNT/nosaic/ssh" ] && [ -n "$(ls "$MNT/nosaic/ssh" 2>/dev/null)" ]; then
+		umount "$MNT" 2>/dev/null
+		exit 0
+	fi
+
+	if mkdir -p "$MNT/nosaic/ssh" 2>/dev/null && cp /etc/dropbear/dropbear_*_host_key "$MNT/nosaic/ssh/" 2>/dev/null; then
+		# vfat has no permission bits; the copy on flash is as protected as
+		# the partition is, which is the same footing as the image beside it.
+		sync
+		say "host key stored on $DEV; this switch will keep it across reboots"
+	else
+		umount "$MNT" 2>/dev/null
+		give_up "cannot write the host key to $DEV"
+	fi
+	umount "$MNT" 2>/dev/null || true
+	exit 0
 fi
 
-if mkdir -p "$MNT/nosaic/ssh" 2>/dev/null && cp /etc/dropbear/dropbear_*_host_key "$MNT/nosaic/ssh/" 2>/dev/null; then
-    # vfat has no permission bits; the copy on flash is as protected as the
-    # partition is, which is the same footing as the image beside it.
-    sync
-    say "host key stored on $DEV; this switch will keep it across reboots"
+# Every other board: /mnt/data is mounted by the initramfs before any
+# service starts (see initramfs.go), so nothing here needs to know which
+# kind of board this is any more than frr-siteconf does reading
+# /mnt/data/config/frr.conf.
+STORE=/mnt/data/secrets/ssh
+mkdir -p "$STORE" 2>/dev/null \
+	|| { say "cannot reach $STORE; the key dropbear generated will not survive a reboot"; exit 0; }
+
+# Already have one, either restored by ssh-hostkey-restore at the start of
+# this boot or saved by an earlier one: nothing to do.
+set -- "$STORE"/dropbear_*_host_key
+[ -f "$1" ] && exit 0
+
+wait_for_key || { say "dropbear has not written a host key; nothing to save"; exit 0; }
+
+if cp /etc/dropbear/dropbear_*_host_key "$STORE/" 2>/dev/null; then
+	say "saved to $STORE; this switch will keep it from now on"
 else
-    umount "$MNT" 2>/dev/null
-    give_up "cannot write the host key to $DEV"
+	say "cannot write to $STORE; the key dropbear generated will not survive a reboot"
 fi
-umount "$MNT" 2>/dev/null || true
 exit 0
