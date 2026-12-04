@@ -190,10 +190,18 @@ VLAN adds one more piece: a VLAN_XLATE double-tag table entry
 (`bcm_vlan_dtag_add`) that pushes the service VLAN as a second tag over the
 one the port's own membership gave an untagged frame.
 
-⚠ **The `access <cvid>` form is not yet confirmed on real hardware.** The
-single-VLAN form is the one "proven on 2026-09-28" below refers to; stacking
-a distinct customer VLAN under a distinct service VLAN, for genuinely
-untagged ingress, wants its own hardware run before this warning comes out.
+**The `access <cvid>` form is confirmed on real hardware.** Proven on the
+7050SX2 on 2026-12-03: a genuinely untagged frame sent into an `et5 tunnel
+2000 access 100` customer port arrived at the provider trunk double-tagged,
+`0x88a8`/VLAN 2000 outside and `0x8100`/VLAN 100 inside, captured off real
+fibre with `tcpdump`. The first attempt failed silently -- the chip's
+`BCM_PORT_DTAG_ADD_EXTERNAL_TAG` flag never synthesizes an inner tag for an
+untagged frame on its own, and nothing wrote `new_inner_vlan` -- fixed by
+always keying port membership/PVID off the service VLAN and writing the
+inner VLAN through a new `dtag_inner_vlan_set()` helper
+(`datapath/common/vlan.c`). The pre-existing single-VLAN path was re-tested
+after the fix and still works. See
+[qinq-access-port-test-results.md](qinq-access-port-test-results.md).
 
 Proven on 2026-09-28:
 - **Topology:** the 7050SX2 and the 7050TX-64 as the provider, S-VLAN 500
