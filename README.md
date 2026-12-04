@@ -512,6 +512,9 @@ The most useful contribution is a board nobody here owns. NOSaic exists for hard
 its vendor has walked away from, and there is a lot of it — the bring-up notes in each
 board directory are written so somebody with a different switch can follow them.
 
+Questions, a board you're bringing up yourself, or just want to talk about any of
+this: [Discord](https://discord.gg/wS3AAHcaaB).
+
 ## Who is doing this, and why
 
 Built by **Christopher Wright** — [LinkedIn](https://www.linkedin.com/in/christopher-wright-498b3859).
