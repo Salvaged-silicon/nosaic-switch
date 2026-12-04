@@ -1,5 +1,7 @@
 # NOSaic
 
+![NOSaic — a salvaged silicon network OS](docs/img/nosaic-banner.jpg)
+
 [![ci](https://github.com/Salvaged-silicon/nosaic-switch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Salvaged-silicon/nosaic-switch/actions/workflows/ci.yml)
 
 A network operating system for **end-of-service-life switches and routers** — hardware
