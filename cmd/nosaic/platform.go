@@ -189,14 +189,12 @@ var installedBoardFile = "/etc/nosaic/board.yml"
 
 func openFor(b *board.Board) (platformhal.HAL, *board.Board, error) {
 	hal, err := platformhal.Open(b.PlatformHAL.Driver, platformhal.Config{
-		PCI:      b.PlatformHAL.PCI,
-		ASICPCI:  b.PlatformHAL.ASICPCI,
-		SMBus:    b.PlatformHAL.SMBus,
-		Cages:    b.PlatformHAL.Cages,
-		PortLEDs: b.PlatformHAL.PortLEDs,
-		Resets:   b.PlatformHAL.Resets,
-		// The board's own switch-chip reset bits, not the driver's default
-		// pair. Silent when wrong: an unimplemented bit takes the write.
+		PCI:                    b.PlatformHAL.PCI,
+		ASICPCI:                b.PlatformHAL.ASICPCI,
+		SMBus:                  b.PlatformHAL.SMBus,
+		Cages:                  b.PlatformHAL.Cages,
+		PortLEDs:               b.PlatformHAL.PortLEDs,
+		Resets:                 b.PlatformHAL.Resets,
 		SwitchResetBits:        b.PlatformHAL.SwitchResetBits,
 		SwitchResetAlwaysPulse: b.PlatformHAL.SwitchResetAlwaysPulse,
 		SwitchPCIeAfterConfig:  b.PlatformHAL.SwitchPCIeAfterConfig,

@@ -52,6 +52,21 @@ type Config struct {
 	// driver asks for the one it needs and says so when it is absent.
 	I2C *I2CMap
 
+	// SwitchResetBits are the bit positions in the SCD reset block that hold
+	// the switch chip. When empty the driver uses its own defaults, which are
+	// the 7050SX2's bits 0 and 1. Set this for any board where those defaults
+	// are wrong.
+	SwitchResetBits []int
+	// SwitchResetAlwaysPulse, when true, asserts the reset bits before
+	// clearing them even if they read as already cleared. Some chips require
+	// the falling edge, not merely the final cleared state.
+	SwitchResetAlwaysPulse bool
+	// SwitchPCIeAfterConfig, when true, tells the driver not to wait for the
+	// switch chip's PCIe endpoint after releasing reset. Use this when the
+	// chip's PCIe block is brought up by the datapath daemon rather than at
+	// power-on reset release.
+	SwitchPCIeAfterConfig bool
+
 	// BoardData is whatever one board's own driver needs, in that driver's
 	// own type.
 	//
