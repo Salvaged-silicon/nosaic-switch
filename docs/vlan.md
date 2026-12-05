@@ -225,6 +225,23 @@ Proven on 2026-09-28:
   bridge is 802.1Q or 802.1ad for all its ports at once, so it cannot hold
   customer ports and 802.1Q trunks side by side the way a chip does.
 
+**Found and fixed, proven on real hardware on 2026-12-05.** The 2026-09-28 result
+above proves *bridging* double-tagged traffic between remote customer ports across a
+provider trunk. It says nothing about a provider trunk terminating locally: an SVI on
+the trunk itself, answering for its own IP address on frames that arrive carrying the
+non-default TPID. That is a different path through the chip -- it needs the port's own
+ingress parser to recognise the custom TPID as a tag at all, not just the VLAN_XLATE
+forwarding entries bridging already relies on. `nosaic_vlan_tpid()` was calling
+`bcm_port_tpid_set()` alone, which only sets what the port *adds* on untagged egress;
+nothing enabled `BCM_PORT_DTAG_MODE_INTERNAL`, the provider side of the same ingress
+mechanism as `DTAG_MODE_EXTERNAL` above. Result: a provider trunk with an SVI on it,
+`tpid 0x88a8` on both ends, was 0 of 10 pings in either direction -- 100% reproducible,
+even though a matched-TPID bridging test passes. Fixed by setting
+`BCM_PORT_DTAG_MODE_INTERNAL` alongside the TPID whenever it is non-default, cleared
+back to `DTAG_MODE_NONE` at 0x8100. Verified between the 7050TX-64 and the Nexus
+3172TQ: `et31`/`eth1_31`, VLAN 2000 at `tpid 0x88a8`, SVIs 10.99.99.1/30 and
+10.99.99.2/30 -- 10 of 10 pings each direction after the fix.
+
 ## MAC aging
 
     nosaic mac aging 600        # in network.conf: mac aging 600
