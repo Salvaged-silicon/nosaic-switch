@@ -376,12 +376,9 @@ static void nap_ms(long ms)
 }
 
 /*
- * Forwarding state: DMA engine + TAP file descriptors for et1/et2.
- *
- * Only et1 and et2 are wired up -- they are the ports with cables in the lab.
- * Adding more ports is a matter of creating more TAPs and extending the table.
+ * Forwarding state: DMA engine + TAP file descriptors for et1-et4.
  */
-#define FWD_NPORTS 2			/* the routed front-panel ports */
+#define FWD_NPORTS 4			/* the routed front-panel ports */
 #define FWD_MAXSVI 16
 #define FWD_MAXPORTS (FWD_NPORTS + FWD_MAXSVI)
 
@@ -1947,8 +1944,8 @@ static void *fwd_thread(void *arg)
  */
 static void bring_up_ports(struct fm6000 *d)
 {
-	static const int portlist[] = { 1, 2 };
-	static const char *portnames[] = { "et1", "et2" };
+	static const int portlist[] = { 1, 2, 3, 4 };
+	static const char *portnames[] = { "et1", "et2", "et3", "et4" };
 	int saved_check;
 	size_t i;
 
@@ -4102,33 +4099,62 @@ static int start_forwarding(struct fm6000 *d)
 	snprintf(g_fwd.ports[1].name, sizeof g_fwd.ports[1].name, "et2");
 	g_fwd.ports[1].fp       = 2;
 	g_fwd.ports[1].glort    = 2;
-	g_fwd.ports[1].tx_dglort = 2;	/* install367: GLORT_RAM[0] base 1 -> dmask[glort+1]; dmask[3] = port 20 */
-	g_fwd.ports[1].tx_vlan  = 0x3ef;	/* install367: et2 routed VLAN */
+	g_fwd.ports[1].tx_dglort = 2;	/* GLORT_RAM[0] base 1 -> dmask[glort+1]; dmask[3] = port 20 */
+	g_fwd.ports[1].tx_vlan  = 0x3ef;
 	g_fwd.ports[1].tap_fd   = fm_tap_create("et2");
 
 	/*
-	 * install369: program both ports as routed ports. For et1 this writes
-	 * exactly what the forwarding chip already holds; et2 had no VLAN of
-	 * its own and received nothing until these were written by hand.
-	 * VLAN 1006/1007 and GLORT = front-panel number are this board's
-	 * convention, kept so et1's existing entries stay valid.
+	 * et3 = front-panel port 3, alta 41.
+	 *   glort=3:       ingress SGLORT (fm6000_glort_of(41)=3)
+	 *   tx_dglort=3:   GLORT_RAM dmask[4] = port 41; same GLORT_RAM rule as et2.
+	 */
+	snprintf(g_fwd.ports[2].name, sizeof g_fwd.ports[2].name, "et3");
+	g_fwd.ports[2].fp       = 3;
+	g_fwd.ports[2].glort    = 3;
+	g_fwd.ports[2].tx_dglort = 3;
+	g_fwd.ports[2].tx_vlan  = 0x3f0;
+	g_fwd.ports[2].tap_fd   = fm_tap_create("et3");
+
+	/*
+	 * et4 = front-panel port 4, alta 21.
+	 *   glort=4:       ingress SGLORT (fm6000_glort_of(21)=4)
+	 *   tx_dglort=4:   GLORT_RAM dmask[5] = port 21; same GLORT_RAM rule as et2.
+	 */
+	snprintf(g_fwd.ports[3].name, sizeof g_fwd.ports[3].name, "et4");
+	g_fwd.ports[3].fp       = 4;
+	g_fwd.ports[3].glort    = 4;
+	g_fwd.ports[3].tx_dglort = 4;
+	g_fwd.ports[3].tx_vlan  = 0x3f1;
+	g_fwd.ports[3].tap_fd   = fm_tap_create("et4");
+
+	/*
+	 * Program all four ports as routed ports. The convention (VLAN = 0x3ee +
+	 * fp-1, GLORT = fp) is this board's; kept consistent so existing entries
+	 * for et1 stay valid across restarts.
 	 */
 	{
 		static const struct fm_routed_port rps[FWD_NPORTS] = {
 			{ 40, 1, 0x3ee },	/* et1 */
 			{ 20, 2, 0x3ef },	/* et2 */
+			{ 41, 3, 0x3f0 },	/* et3 */
+			{ 21, 4, 0x3f1 },	/* et4 */
 		};
 		uint8_t mac[6];
 		char b[160];
-		int rv0, rv1, rvm;
+		int rvp[FWD_NPORTS], rvm;
+		size_t j;
 
 		pthread_mutex_lock(&fm_cfg_lock);
-		rv0 = fm_routed_port(d, &rps[0]);
-		rv1 = fm_routed_port(d, &rps[1]);
+		for (j = 0; j < FWD_NPORTS; j++)
+			rvp[j] = fm_routed_port(d, &rps[j]);
 		rvm = fm_router_mac(d, mac);
 		pthread_mutex_unlock(&fm_cfg_lock);
-		snprintf(b, sizeof b, "nosd-fm6000: install369: routed ports et1 %s, et2 %s",
-			 rv0 == FM_OK ? "ok" : "FAILED", rv1 == FM_OK ? "ok" : "FAILED");
+		snprintf(b, sizeof b,
+			 "nosd-fm6000: install369: routed ports et1 %s, et2 %s, et3 %s, et4 %s",
+			 rvp[0] == FM_OK ? "ok" : "FAILED",
+			 rvp[1] == FM_OK ? "ok" : "FAILED",
+			 rvp[2] == FM_OK ? "ok" : "FAILED",
+			 rvp[3] == FM_OK ? "ok" : "FAILED");
 		kmsg(b);
 
 		/*
@@ -4144,7 +4170,7 @@ static int start_forwarding(struct fm6000 *d)
 					rvm = FM_ERR;
 		}
 		snprintf(b, sizeof b,
-			 "nosd-fm6000: install369: router MAC %02x:%02x:%02x:%02x:%02x:%02x on et1/et2 %s",
+			 "nosd-fm6000: install369: router MAC %02x:%02x:%02x:%02x:%02x:%02x on et1-et4 %s",
 			 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
 			 rvm == FM_OK ? "ok" : "FAILED");
 		kmsg(b);
@@ -4155,8 +4181,8 @@ static int start_forwarding(struct fm6000 *d)
 
 		/* User VLANs and SVIs: the routed ports are routed until they
 		 * join one. */
-		fm_vlan_routed(1, rps[0].vlan);
-		fm_vlan_routed(2, rps[1].vlan);
+		for (j = 0; j < FWD_NPORTS; j++)
+			fm_vlan_routed(rps[j].glort, rps[j].vlan);
 		fm_vlan_svi_hook = svi_hook;
 		fm_vlan_switched_hook = switched_hook;
 		fm_vlan_start(d);
@@ -4174,8 +4200,8 @@ static int start_forwarding(struct fm6000 *d)
 		return -1;
 	}
 	pthread_detach(tid);
-	fprintf(stderr, "nosd-fm6000: packet forwarding active (et1/et2)\n");
-	kmsg("nosd-fm6000: forwarding thread started (et1/et2)");
+	fprintf(stderr, "nosd-fm6000: packet forwarding active (et1-et4)\n");
+	kmsg("nosd-fm6000: forwarding thread started (et1-et4)");
 	g_wd_fwd_hb = 90;
 	wd_arm();
 	return 0;
@@ -4189,7 +4215,7 @@ static void banner(const struct fm6000 *d)
 	else
 		printf("nosd-fm6000: Intel FM6000 at %s, BAR0 %zu MB\n",
 		       d->slot, d->bar_bytes >> 20);
-	printf("nosd-fm6000: forwarding via DMA punt/inject; TAPs et1/et2\n");
+	printf("nosd-fm6000: forwarding via DMA punt/inject; TAPs et1-et4\n");
 	fflush(stdout);
 }
 
