@@ -697,15 +697,25 @@ func upgradeCmd(args []string) error {
 				"that one replaces the whole disk and is for a first install.")
 		}
 
-		d := upgrade.Disk{Path: *disk, Log: os.Stdout}
-		if *disk == "" {
-			local, err := upgrade.Local()
-			if err != nil {
-				return fmt.Errorf("%w\n(pass --disk to install into an image instead)", err)
-			}
+		// Local() first, --disk applied on top of it: that is what keeps
+		// trial/active/tries on whatever filesystem the initramfs boot
+		// script actually reads them from when --disk only needs to move the
+		// (possibly oversized) slot file elsewhere. Rebuilding the Disk
+		// around *disk directly, bypassing Local(), resets Data to empty and
+		// silently moves the bookkeeping too -- see Disk.Override.
+		local, err := upgrade.Local()
+		var d upgrade.Disk
+		switch {
+		case err == nil && *disk != "":
+			d = local.Override(*disk)
+		case err == nil:
 			d = local
-			d.Log = os.Stdout
+		case *disk != "":
+			d = upgrade.Disk{Path: *disk, Data: *disk}
+		default:
+			return fmt.Errorf("%w\n(pass --disk to install into an image instead)", err)
 		}
+		d.Log = os.Stdout
 		target := *slot
 		if target == "" {
 			t, err := upgrade.Inactive(d)
@@ -744,17 +754,22 @@ func upgradeCmd(args []string) error {
 		// by this exit status, and failing here would only stop the rest of
 		// the boot on a switch that is already in trouble.
 		// No disk argument: confirming only reads and sets the boot pointer,
-		// which is on a filesystem this system already has mounted.
+		// which is on a filesystem this system already has mounted. An
+		// argument (for an offline disk image) moves the slot file, not the
+		// bookkeeping -- see Disk.Override.
+		local, err := upgrade.Local()
 		var d upgrade.Disk
-		if len(args) == 2 {
-			d = upgrade.Disk{Path: args[1], Log: os.Stdout}
-		} else {
-			var err error
-			if d, err = upgrade.Local(); err != nil {
-				return err
-			}
-			d.Log = os.Stdout
+		switch {
+		case err == nil && len(args) == 2:
+			d = local.Override(args[1])
+		case err == nil:
+			d = local
+		case len(args) == 2:
+			d = upgrade.Disk{Path: args[1], Data: args[1]}
+		default:
+			return err
 		}
+		d.Log = os.Stdout
 		st, err := upgrade.Status(d)
 		if err != nil {
 			return err
@@ -1591,15 +1606,28 @@ func diskArg(args []string) (upgrade.Disk, error) {
 	if len(args) > 1 {
 		return upgrade.Disk{}, fmt.Errorf("unexpected argument %q", args[1])
 	}
+	var explicit string
 	if len(args) == 1 {
-		return upgrade.Disk{Path: args[0], Log: os.Stdout}, nil
+		explicit = args[0]
 	}
-	d, err := upgrade.Local()
-	if err != nil {
+	// Local() first, the explicit argument applied on top of it: an argument
+	// moves the slot file, not the bookkeeping -- see Disk.Override. A bare
+	// Disk{Path: explicit} literal, bypassing Local() whenever an argument
+	// was given, used to reset Data to empty and silently move trial/active/
+	// tries wherever dataDir() defaults to, which is not necessarily where
+	// the initramfs boot script reads them from.
+	local, err := upgrade.Local()
+	switch {
+	case err == nil && explicit != "":
+		local = local.Override(explicit)
+	case err == nil:
+	case explicit != "":
+		local = upgrade.Disk{Path: explicit, Data: explicit}
+	default:
 		return upgrade.Disk{}, fmt.Errorf("%w\n(name a disk or image to work on that instead)", err)
 	}
-	d.Log = os.Stdout
-	return d, nil
+	local.Log = os.Stdout
+	return local, nil
 }
 
 // phyRegOrder is the column order for `show phy`.

@@ -319,6 +319,29 @@ func TestLocalDoesNotNeedTheBootloadersFilesystem(t *testing.T) {
 	}
 }
 
+// --disk moves the slot file, not the bookkeeping. A board whose boot
+// partition has no room for a slot file (the Nexus 3172TQ: 63.9 MiB total)
+// needs --disk to redirect installs elsewhere, but trial/active/tries must
+// stay exactly where Local() found them -- which is meant to be wherever the
+// initramfs boot script's own, separate detection reads from. Rebuilding the
+// whole Disk around the override instead, as a bare Disk{Path: path} literal
+// does, resets Data to empty and silently moves bookkeeping to dataDir()'s
+// "/mnt/data" default: an install reports success and marks a trial that is
+// invisible to the boot script, which rolls back on every single boot.
+func TestOverrideMovesTheSlotFileNotTheBookkeeping(t *testing.T) {
+	local := Disk{Path: "/mnt/boot", Data: "/mnt/boot", Files: true}
+	got := local.Override("/mnt/data")
+	if got.Path != "/mnt/data" {
+		t.Errorf("Path = %q, want /mnt/data", got.Path)
+	}
+	if got.Data != "/mnt/boot" {
+		t.Errorf("Data = %q, want /mnt/boot (unchanged), bookkeeping would move with it", got.Data)
+	}
+	if !got.Files {
+		t.Error("Files was cleared by Override")
+	}
+}
+
 // Files makes a path that is not a directory still count as file-backed, which
 // is what lets the running system address state it has mounted without the
 // slots being reachable.
