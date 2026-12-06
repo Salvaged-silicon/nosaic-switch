@@ -63,6 +63,26 @@ type Disk struct {
 	Log io.Writer
 }
 
+// Override returns d with its slot-file location moved to path, leaving Data
+// untouched.
+//
+// --disk exists for a board whose boot partition has no room for a slot
+// file: the slot moves to another disk, but the three bookkeeping files do
+// not move with it, and must not -- they stay wherever Local()'s own
+// detection (which the initramfs boot script's detection is meant to agree
+// with) already put them. A caller that instead rebuilt the whole Disk
+// around path, the way a bare Disk{Path: path} literal does, resets Data to
+// empty and silently redirects bookkeeping to dataDir()'s "/mnt/data"
+// default -- which may not be where this board's boot script reads from.
+// Found on the Nexus 3172TQ: --disk /mnt/data moved the slot file correctly,
+// but trial state ended up invisible to the boot script, which read
+// /mnt/boot/boot. A trial installed that way reported success and then
+// silently rolled back on every single boot.
+func (d Disk) Override(path string) Disk {
+	d.Path = path
+	return d
+}
+
 type partition struct {
 	Start int64  `json:"start"`
 	Size  int64  `json:"size"`
