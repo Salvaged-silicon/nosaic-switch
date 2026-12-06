@@ -23,7 +23,7 @@ source:
   mirrors:
     - https://github.com/Salvaged-silicon/nosaic-sources/releases/download/sources-2026-08-27/dropbear-2024.86.tar.bz2
 
-depends: [glibc]
+depends: [glibc, libxcrypt]
 
 build:
   # autotools, not "configure": dropbear has a real autoconf configure, and the

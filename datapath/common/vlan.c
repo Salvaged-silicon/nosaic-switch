@@ -687,6 +687,19 @@ int nosaic_vlan_tpid(const char *name, int t, char *err, size_t n)
 	}
 	pthread_mutex_lock(&vlan_lock);
 	tpid(&f.pbm, t);
+	/*
+	 * bcm_port_tpid_set alone only sets what this port adds on untagged
+	 * egress -- it does not make the port's own ingress parser treat an
+	 * arriving custom TPID as a tag at all. DTAG_MODE_INTERNAL is the
+	 * provider side of the same mechanism as DTAG_MODE_EXTERNAL (the
+	 * hardware-proven customer side, see dtag() above): it is what gets
+	 * a non-0x8100 TPID recognised on ingress instead of treated as an
+	 * opaque ethertype. Skipped on a port that is already a QinQ customer
+	 * port -- nosaic_vlan_tunnel owns that port's dtag mode.
+	 */
+	if (pst[f.key].tunnel == 0)
+		dtag(&f.pbm, t && t != 0x8100 ? BCM_PORT_DTAG_MODE_INTERNAL
+					       : BCM_PORT_DTAG_MODE_NONE);
 	pst[f.key].tpid = t == 0x8100 ? 0 : t;
 	pthread_mutex_unlock(&vlan_lock);
 	if (t && t != 0x8100) {
