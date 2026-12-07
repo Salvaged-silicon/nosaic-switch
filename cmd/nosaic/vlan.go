@@ -54,23 +54,97 @@ func sviCmd(c *nosdclient.Client, args []string) error {
 	return usage
 }
 
-// switchportCmd sets a port's whole membership, the way a line in a
-// configuration file states it:
+// switchportCmd sets a port's membership, the way a line in a configuration
+// file states it:
 //
 //	nosaic switchport swp1 access 10
 //	nosaic switchport swp49 trunk 10,20,30 [native 1]
+//	nosaic switchport swp49 trunk add 40,50
+//	nosaic switchport swp49 trunk del 20
 //	nosaic switchport swp1 none
 //
-// It states the end state rather than a change, so running it twice is the
-// same as once and it removes whatever the port had that the line does not
-// name. That is what lets a configuration be applied over and over, which is
-// how this system applies everything.
+// The access, trunk <vid,...>, tunnel, and none forms state the end state
+// rather than a change, so running them twice is the same as once and removes
+// whatever the port had that the line does not name (and are what belong in
+// network.conf).
+//
+// The `trunk add` and `trunk del` forms are incremental interactive helpers:
+// they add or remove tagged VLANs while preserving the port's other
+// memberships, refuse to silently retag an existing untagged (native/access)
+// VLAN, and should not be used in network.conf as the full statement of a port.
 func switchportCmd(c *nosdclient.Client, args []string) error {
-	usage := fmt.Errorf("usage: nosaic switchport <port> access <vid> | trunk <vid,...> [native <vid>] [tpid <0x..>] | tunnel <svid> [access <cvid>] | none")
+	return applySwitchportCmd(c, args)
+}
+
+type switchportClient interface {
+	Capabilities() switchapi.Capabilities
+	VLANs() ([]switchapi.VLAN, error)
+	SetPortVLAN(port string, vid int, tagged bool) error
+	DelPortVLAN(port string, vid int) error
+	SetPortTunnel(port string, cvid, svid int) error
+	SetPortTPID(port string, tpid int) error
+}
+
+func applySwitchportCmd(c switchportClient, args []string) error {
+	usage := fmt.Errorf("usage: nosaic switchport <port> access <vid> | trunk <vid,...> [native <vid>] [tpid <0x..>] | trunk add|del <vid,...> | tunnel <svid> [access <cvid>] | none")
 	if len(args) < 2 {
 		return usage
 	}
 	port := args[0]
+
+	// Incremental trunk add/del: preserve existing memberships on this port,
+	// and never silently convert an untagged (native or access) VLAN to tagged.
+	if args[1] == "trunk" && len(args) == 4 && (args[2] == "add" || args[2] == "del") {
+		var vids []int
+		for _, f := range strings.Split(args[3], ",") {
+			vid, err := parseVID(f)
+			if err != nil {
+				return err
+			}
+			vids = append(vids, vid)
+		}
+		if args[2] == "add" {
+			curTagged := map[int]bool{}
+			curUntagged := map[int]bool{}
+			vlans, err := c.VLANs()
+			if err != nil {
+				return err
+			}
+			for _, v := range vlans {
+				for _, m := range v.Members {
+					if m.Port != port {
+						continue
+					}
+					if m.Tagged {
+						curTagged[v.VID] = true
+					} else {
+						curUntagged[v.VID] = true
+					}
+				}
+			}
+			for _, vid := range vids {
+				if curUntagged[vid] {
+					return fmt.Errorf("vlan %d is already untagged (native/access) on %s; "+
+						"use `switchport %s trunk ...` to change its tagging", vid, port, port)
+				}
+			}
+			for _, vid := range vids {
+				if curTagged[vid] {
+					continue
+				}
+				if err := c.SetPortVLAN(port, vid, true); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		for _, vid := range vids {
+			if err := c.DelPortVLAN(port, vid); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 
 	// A tunnel (QinQ customer) port: one statement, one membership. "access
 	// <cvid>" gives untagged ingress its own tag before svid wraps it,

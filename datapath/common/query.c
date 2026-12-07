@@ -614,6 +614,8 @@ static int handle_lag(FILE *out, const char *req)
 			return 1;
 		}
 		rv = breakout_fn(query_unit, name, mode, err, sizeof(err));
+	} else if (strcmp(op, "port.mtu") == 0) {
+		rv = nosaic_tap_set_mtu(name, req_int(req, "mtu", 0), err, sizeof(err));
 	} else {
 		return 0;
 	}
