@@ -2,6 +2,7 @@ package scd
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -10,41 +11,37 @@ import (
 	"github.com/salvaged-silicon/nosaic-switch/internal/platformhal/prefdl"
 )
 
-// Board identifies the switch, from the prefdl structure on its identity
-// EEPROM.
+// Board identifies the switch from its prefdl SEEPROM.
 //
-// ⚠ THE EEPROM IS ON A HOST i2c BUS, NOT ON THE SCD. Everything else this
-// driver reads goes through the controller's SMBus accelerators, and the
-// identity EEPROM does not -- on a 7150S-52 it is address 0x52 on the
-// southbridge bus that also carries the board's CPLD. That is why the location
-// is board data rather than something this file knows.
-//
-// A board that has not stated one says so. An identity invented from the build
-// configuration would be a switch reporting what it was compiled for rather
-// than what it is, which is worse than no answer -- the entire point of
-// reading it is that a running switch can be identified from itself.
+// The SEEPROM is on a host i2c bus (the PIIX4 southbridge on Arista hardware),
+// not on the SCD's own SMBus accelerators. Its bus and address come from the
+// board.yml prefdl field; a board that does not state one returns ErrUnsupported.
 func (s *SCD) Board() (platformhal.Identity, error) {
 	if s.prefdl == nil {
 		return platformhal.Identity{}, fmt.Errorf(
-			"%w: this board does not state where its identity EEPROM is "+
-				"(platform_hal.prefdl in board.yml)", platformhal.ErrUnsupported)
+			"%w: board identity needs the prefdl SEEPROM address in board.yml "+
+				"(see platform/arista-7050sx2-72q/docs/hardware.md)", platformhal.ErrUnsupported)
 	}
 	p, err := prefdl.Read(s.prefdl.Bus, s.prefdl.Addr)
 	if err != nil {
-		return platformhal.Identity{}, fmt.Errorf(
-			"%w: reading the prefdl at i2c-%d %#02x: %v",
-			platformhal.ErrUnsupported, s.prefdl.Bus, s.prefdl.Addr, err)
+		return platformhal.Identity{}, fmt.Errorf("reading board identity: %w", err)
 	}
-	return platformhal.Identity{
+	id := platformhal.Identity{
 		Model:    p.SKU,
 		Serial:   p.Serial,
 		Revision: p.HwRev,
 		SID:      p.SID,
-	}, nil
+	}
+	if m := p.MACAddress(); m != "" {
+		mac, err := net.ParseMAC(m)
+		if err == nil {
+			id.MAC = mac
+		}
+	}
+	return id, nil
 }
 
-// BoardMAC is the base MAC address the board was manufactured with, in
-// colon-separated form, or "" with an error if it cannot be read.
+// BoardMAC is the base MAC address the board was manufactured with.
 //
 // Separate from Board() because it has a different caller and a different
 // consequence: an image that cannot name its model is untidy, and an image

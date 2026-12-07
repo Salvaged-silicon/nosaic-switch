@@ -52,6 +52,10 @@ type Config struct {
 	// driver asks for the one it needs and says so when it is absent.
 	I2C *I2CMap
 
+	// Prefdl is the SMBus address of the board identity EEPROM, on a Linux
+	// /dev/i2c-N bus. Optional; if absent, Board() returns ErrUnsupported.
+	Prefdl *I2CAddr
+
 	// SwitchResetBits are the bit positions in the SCD reset block that hold
 	// the switch chip. When empty the driver uses its own defaults, which are
 	// the 7050SX2's bits 0 and 1. Set this for any board where those defaults

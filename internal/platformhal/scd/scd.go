@@ -209,6 +209,11 @@ type SCD struct {
 	// during chip initialisation rather than immediately at reset release.
 	switchPCIeAfterConfig bool
 
+	// prefdl is the host i2c bus and address of the board identity EEPROM.
+	// Nil when the board has not stated one, which is an answer: Board()
+	// returns ErrUnsupported rather than guessing at bus numbers.
+	prefdl *platformhal.I2CAddr
+
 	// lamps is the board's chassis-lamp map, loaded once on first use from a
 	// generated file. Cached including the failure: a board without the map
 	// should say so quickly every time rather than stat a missing file on

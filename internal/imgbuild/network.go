@@ -444,6 +444,13 @@ while read -r kind name rest; do
             && say "$name $addr already set" \
             || say "$name FAILED to set $addr"
     fi
+    # Gratuitous ARP: tell neighbours the new MAC→IP mapping so ASIC-based
+    # switches (e.g. Trident2+) can evict stale egress objects immediately
+    # rather than waiting for the ARP cache timer to expire.
+    case "$addr" in
+        *:*) ;;
+        *) /usr/sbin/arping -A -c 3 -w 5 -I "$name" "${addr%%/*}" >/dev/null 2>&1 & ;;
+    esac
 done < "$CONF"
 return $missing
 }

@@ -188,7 +188,7 @@ func openBoardHAL(id string) (platformhal.HAL, *board.Board, error) {
 var installedBoardFile = "/etc/nosaic/board.yml"
 
 func openFor(b *board.Board) (platformhal.HAL, *board.Board, error) {
-	hal, err := platformhal.Open(b.PlatformHAL.Driver, platformhal.Config{
+	cfg := platformhal.Config{
 		PCI:                    b.PlatformHAL.PCI,
 		ASICPCI:                b.PlatformHAL.ASICPCI,
 		SMBus:                  b.PlatformHAL.SMBus,
@@ -200,7 +200,11 @@ func openFor(b *board.Board) (platformhal.HAL, *board.Board, error) {
 		SwitchPCIeAfterConfig:  b.PlatformHAL.SwitchPCIeAfterConfig,
 		Prefdl:                 b.PlatformHAL.Prefdl,
 		BoardData:              b.PlatformHAL.N3172TQ,
-	})
+	}
+	if p := b.PlatformHAL.Prefdl; p != nil {
+		cfg.Prefdl = &platformhal.I2CAddr{Bus: p.Bus, Addr: p.Addr}
+	}
+	hal, err := platformhal.Open(b.PlatformHAL.Driver, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
