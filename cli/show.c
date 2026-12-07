@@ -213,6 +213,92 @@ int nosaic_show_ports(void)
 	return 0;
 }
 
+/* PortCounters and PortCPUCounters share the same shape as nosaic_show_ports:
+ * list the ports, then ask each one a second question. The op name, the
+ * column count, and the result columns are the only things that differ
+ * between the two. */
+static int show_port_u64s(const char *op, int ncols, const char *cols[], const char *keys[])
+{
+	int fd = nosaic_query_open(NOSAIC_QUERY_SOCKET);
+	char names[MAXPORTS][40];
+	struct table t;
+	char *resp;
+	const char *p;
+	int n = 0, i, r = 1, c;
+
+	if (fd < 0) {
+		no_datapath();
+		return 1;
+	}
+	if ((resp = nosaic_query_ask(fd, "{\"op\":\"ports\"}")) == NULL) {
+		no_datapath();
+		nosaic_query_close(fd);
+		return 1;
+	}
+	if (refused(resp)) {
+		free(resp);
+		nosaic_query_close(fd);
+		return 1;
+	}
+	p = strstr(resp, "\"result\":[");
+	p = p ? p + strlen("\"result\":[") : resp;
+	while ((p = strchr(p, '{')) != NULL && n < MAXPORTS) {
+		nosaic_jstr(p, "Name", names[n], sizeof(names[n]));
+		if (names[n][0] != '\0')
+			n++;
+		p++;
+	}
+	free(resp);
+
+	memset(&t, 0, sizeof(t));
+	put(&t, 0, 0, "PORT");
+	for (c = 0; c < ncols; c++)
+		put(&t, 0, c + 1, cols[c]);
+
+	for (i = 0; i < n; i++) {
+		char req[160], s[32];
+
+		snprintf(req, sizeof(req), "{\"op\":\"%s\",\"name\":\"%s\"}", op, names[i]);
+		if ((resp = nosaic_query_ask(fd, req)) == NULL) {
+			no_datapath();
+			nosaic_query_close(fd);
+			return 1;
+		}
+		if (strstr(resp, "\"ok\":true") == NULL) {
+			free(resp);
+			continue;
+		}
+		put(&t, r, 0, names[i]);
+		for (c = 0; c < ncols; c++) {
+			snprintf(s, sizeof(s), "%llu", nosaic_jllu(resp, keys[c], 0));
+			put(&t, r, c + 1, s);
+		}
+		r++;
+		free(resp);
+	}
+	nosaic_query_close(fd);
+	emit(&t);
+	return 0;
+}
+
+int nosaic_show_counters(void)
+{
+	static const char *cols[8] = {"RXPKT", "TXPKT", "RXBYTES", "TXBYTES",
+				       "RXERR", "TXERR", "RXDROP", "TXDROP"};
+	static const char *keys[8] = {"RxPackets", "TxPackets", "RxBytes", "TxBytes",
+				       "RxErrors", "TxErrors", "RxDrops", "TxDrops"};
+	return show_port_u64s("port.counters", 8, cols, keys);
+}
+
+int nosaic_show_cpu(void)
+{
+	static const char *cols[6] = {"TOCPU-PKT", "TOCPU-BYTES", "FROMCPU-PKT",
+				       "FROMCPU-BYTES", "TOCPU-DROP", "FROMCPU-ERR"};
+	static const char *keys[6] = {"ToCPUPackets", "ToCPUBytes", "FromCPUPackets",
+				       "FromCPUBytes", "ToCPUDrops", "FromCPUErrors"};
+	return show_port_u64s("port.cpu.counters", 6, cols, keys);
+}
+
 int nosaic_show_routes(void)
 {
 	char *resp = nosaic_query_once(NOSAIC_QUERY_SOCKET, "{\"op\":\"l3.routes\"}");

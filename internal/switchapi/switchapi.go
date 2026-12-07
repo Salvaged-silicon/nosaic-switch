@@ -109,7 +109,13 @@ import (
 // that VLAN's tag before the service VLAN wraps it, instead of folding
 // straight into the service VLAN with no tag of its own. VLANMember.SVID
 // names the service VLAN regardless of which VLAN a member is listed under.
-const Version = "1.14"
+//
+// 1.15 added CPU-punt counters: PortCPUCounters, gated by
+// Capabilities.CPUCounters. ToCPU is traffic this port sent up to the
+// control plane; FromCPU is what the control plane sent back out it. Both
+// come straight off the port's own tap device, so they are exact counts,
+// not a sample.
+const Version = "1.15"
 
 // ErrUnsupported is returned for an operation this hardware cannot perform.
 // Callers should report it, never work around it silently.
@@ -194,6 +200,10 @@ type Capabilities struct {
 	SFP      bool
 	Breakout bool
 	VXLAN    bool
+
+	// CPUCounters is traffic to and from the control plane, per port --
+	// switchapi 1.15.
+	CPUCounters bool
 }
 
 // Supports reports whether ECMP of the requested width is available, which is
@@ -231,6 +241,15 @@ type Counters struct {
 	RxBytes, TxBytes     uint64
 	RxErrors, TxErrors   uint64
 	RxDrops, TxDrops     uint64
+}
+
+// CPUCounters are traffic to and from the control plane, per port --
+// switchapi 1.15. ToCPU is what this port punted up; FromCPU is what the
+// control plane sent back out it.
+type CPUCounters struct {
+	ToCPUPackets, ToCPUBytes     uint64
+	FromCPUPackets, FromCPUBytes uint64
+	ToCPUDrops, FromCPUErrors    uint64
 }
 
 // NextHop is one path of a route.
@@ -528,6 +547,7 @@ type Switch interface {
 	SetPortMTU(name string, mtu int) error
 	SetPortBreakout(name string, mode string) error
 	PortCounters(name string) (Counters, error)
+	PortCPUCounters(name string) (CPUCounters, error)
 
 	// VLANs.
 	//

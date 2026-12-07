@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,8 +29,17 @@ import (
 )
 
 // Client is a switchapi.Switch backed by a nosd socket.
+//
+// One request at a time: the protocol is one line out, one line back, so two
+// goroutines writing to the same connection would interleave their requests
+// into something neither side can parse. A short-lived CLI invocation never
+// shared a Client across goroutines, so this went unguarded for a long time;
+// a long-running caller that fans a single subscription out across several
+// goroutines -- internal/gnmi's Supervise, one per interval -- does, so mu
+// serialises every call.
 type Client struct {
 	path string
+	mu   sync.Mutex
 	conn net.Conn
 	enc  *json.Encoder
 	dec  *json.Decoder
@@ -52,6 +62,34 @@ func Dial(path string) (*Client, error) {
 	}, nil
 }
 
+// redialLocked replaces a broken connection. Called with mu held.
+func (c *Client) redialLocked() error {
+	_ = c.conn.Close()
+	conn, err := net.DialTimeout("unix", c.path, 5*time.Second)
+	if err != nil {
+		return dialError(c.path, err)
+	}
+	c.conn = conn
+	c.enc = json.NewEncoder(conn)
+	c.dec = json.NewDecoder(bufio.NewReader(conn))
+	return nil
+}
+
+// roundTrip is the wire exchange alone: a non-nil error here means the
+// connection itself failed (nosd restarted, the socket closed, a write hit a
+// broken pipe), never that the datapath refused the request -- that is
+// resp.Err(), decided by the caller once roundTrip has succeeded.
+func (c *Client) roundTrip(req proto.Request) (proto.Response, error) {
+	var resp proto.Response
+	if err := c.enc.Encode(req); err != nil {
+		return resp, err
+	}
+	if err := c.dec.Decode(&resp); err != nil {
+		return resp, err
+	}
+	return resp, nil
+}
+
 func (c *Client) call(op string, args any, out any) error {
 	var raw json.RawMessage
 	if args != nil {
@@ -61,11 +99,34 @@ func (c *Client) call(op string, args any, out any) error {
 		}
 		raw = b
 	}
-	if err := c.enc.Encode(proto.Request{Op: op, Args: raw}); err != nil {
-		return err
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	req := proto.Request{Op: op, Args: raw}
+	resp, err := c.roundTrip(req)
+	if err != nil {
+		// A short-lived nosd outage -- most often nosd itself restarting --
+		// should not be permanent for a process that outlives it, which a
+		// one-shot CLI invocation never had reason to care about but a
+		// long-running one (internal/gnmi's "gnmi run") very much does: a
+		// client that gives up after the first broken pipe is wrong for the
+		// whole time nosd takes to come back, not just the moment it fell
+		// over. One retry, not a loop: a second failure means something more
+		// than a restart, and is reported rather than retried forever.
+		//
+		// A deadline expiry is not a restart: the caller set a bound
+		// deliberately and we must honour it, not retry on a fresh
+		// connection that has no deadline.
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return err
+		}
+		if rerr := c.redialLocked(); rerr == nil {
+			resp, err = c.roundTrip(req)
+		}
 	}
-	var resp proto.Response
-	if err := c.dec.Decode(&resp); err != nil {
+	if err != nil {
 		return err
 	}
 	if err := resp.Err(); err != nil {
@@ -246,10 +307,18 @@ func (c *Client) SetLoopback(port, mode int) (Loopback, error) {
 // caller blocked for ever. For the CLI that is a hang somebody can Ctrl-C;
 // for the cooling loop, which asks this daemon for the die temperature every
 // interval, it is fans frozen at their last duty with nothing logged.
-func (c *Client) SetDeadline(t time.Time) error { return c.conn.SetDeadline(t) }
+func (c *Client) SetDeadline(t time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn.SetDeadline(t)
+}
 
 func (c *Client) Start() error { return nil }
-func (c *Client) Close() error { return c.conn.Close() }
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn.Close()
+}
 
 func (c *Client) Ports() ([]switchapi.Port, error) {
 	var ports []switchapi.Port
@@ -276,6 +345,11 @@ func (c *Client) SetPortMTU(name string, mtu int) error {
 func (c *Client) PortCounters(name string) (switchapi.Counters, error) {
 	var ctr switchapi.Counters
 	return ctr, c.call(proto.OpPortCounters, proto.PortArgs{Name: name}, &ctr)
+}
+
+func (c *Client) PortCPUCounters(name string) (switchapi.CPUCounters, error) {
+	var ctr switchapi.CPUCounters
+	return ctr, c.call(proto.OpPortCPUCounters, proto.PortArgs{Name: name}, &ctr)
 }
 
 func (c *Client) AddVLAN(vid int) error {

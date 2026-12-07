@@ -99,6 +99,7 @@ const (
 	OpSetPortMTU      = "port.mtu"
 	OpSetPortBreakout = "port.breakout"
 	OpPortCounters    = "port.counters"
+	OpPortCPUCounters = "port.cpu.counters"
 	OpAddVLAN         = "vlan.add"
 	OpDelVLAN         = "vlan.del"
 	OpSetPortVLAN     = "vlan.port"

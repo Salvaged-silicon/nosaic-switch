@@ -34,6 +34,7 @@
 
 #include <bcm/error.h>
 #include <bcm/port.h>
+#include <bcm/stat.h>
 #include <bcm/stg.h>
 #include <bcm/vlan.h>
 #include <bcm/l3.h>
@@ -372,6 +373,105 @@ static int port_admin(const char *name, int up, char *err, size_t n)
 }
 
 /*
+ * PortCounters, switchapi 1.0: the chip's own per-port MIB. The same eight
+ * fields on every chip family this daemon is built for, so `nosaic show
+ * counters` cannot tell which silicon answered -- same rule as the rest of
+ * the contract.
+ */
+static uint64 port_stat(bcm_port_t port, bcm_stat_val_t t)
+{
+	uint64 v = 0;
+
+	if (bcm_stat_get(query_unit, port, t, &v) < 0)
+		return 0;
+	return v;
+}
+
+static int port_counters_reply(FILE *out, const char *name)
+{
+	int i;
+
+	for (i = 0; i < nosaic_tap_count(); i++) {
+		const char *tn = NULL;
+		int port = -1;
+
+		if (nosaic_tap_info(i, &tn, &port, NULL, NULL, NULL) != 0 || tn == NULL ||
+		    strcmp(tn, name) != 0)
+			continue;
+		fprintf(out,
+			"{\"ok\":true,\"result\":{"
+			"\"RxPackets\":%llu,\"TxPackets\":%llu,"
+			"\"RxBytes\":%llu,\"TxBytes\":%llu,"
+			"\"RxErrors\":%llu,\"TxErrors\":%llu,"
+			"\"RxDrops\":%llu,\"TxDrops\":%llu}}\n",
+			(unsigned long long)port_stat(port, snmpIfInUcastPkts),
+			(unsigned long long)port_stat(port, snmpIfOutUcastPkts),
+			(unsigned long long)port_stat(port, snmpIfInOctets),
+			(unsigned long long)port_stat(port, snmpIfOutOctets),
+			(unsigned long long)port_stat(port, snmpIfInErrors),
+			(unsigned long long)port_stat(port, snmpIfOutErrors),
+			(unsigned long long)port_stat(port, snmpIfInDiscards),
+			(unsigned long long)port_stat(port, snmpIfOutDiscards));
+		return 0;
+	}
+	return -1;
+}
+
+/*
+ * PortCPUCounters, switchapi 1.15: traffic to and from the control plane,
+ * per port.
+ *
+ * Every front-panel port NOSaic drives already has its own Linux tap
+ * (tapbridge.c): a frame punted from the chip is delivered with write(2) on
+ * that tap's fd, and a frame the control plane sends back out the port is
+ * read(2) off the same fd. The kernel counts a tap's write(2) side as that
+ * device's RX and its read(2) side as its TX -- so the tap's own sysfs
+ * counters are this port's CPU-punt counters exactly, the same numbers
+ * `ip -s link show <tap>` would print, not a sample and not an estimate.
+ */
+static unsigned long long tap_sysfs_stat(const char *name, const char *stat)
+{
+	char path[128];
+	FILE *f;
+	unsigned long long v = 0;
+
+	snprintf(path, sizeof(path), "/sys/class/net/%s/statistics/%s", name, stat);
+	f = fopen(path, "r");
+	if (f == NULL)
+		return 0;
+	if (fscanf(f, "%llu", &v) != 1)
+		v = 0;
+	fclose(f);
+	return v;
+}
+
+static int cpu_counters_reply(FILE *out, const char *name)
+{
+	int i;
+
+	for (i = 0; i < nosaic_tap_count(); i++) {
+		const char *tn = NULL;
+
+		if (nosaic_tap_info(i, &tn, NULL, NULL, NULL, NULL) != 0 || tn == NULL ||
+		    strcmp(tn, name) != 0)
+			continue;
+		fprintf(out,
+			"{\"ok\":true,\"result\":{"
+			"\"ToCPUPackets\":%llu,\"ToCPUBytes\":%llu,"
+			"\"FromCPUPackets\":%llu,\"FromCPUBytes\":%llu,"
+			"\"ToCPUDrops\":%llu,\"FromCPUErrors\":%llu}}\n",
+			tap_sysfs_stat(name, "rx_packets"),
+			tap_sysfs_stat(name, "rx_bytes"),
+			tap_sysfs_stat(name, "tx_packets"),
+			tap_sysfs_stat(name, "tx_bytes"),
+			tap_sysfs_stat(name, "rx_dropped"),
+			tap_sysfs_stat(name, "tx_errors"));
+		return 0;
+	}
+	return -1;
+}
+
+/*
  * LAGs, switchapi 1.3. The member list is the one array any request carries,
  * "ports":["swp1","swp2"]; absent is empty.
  */
@@ -497,6 +597,14 @@ static int handle_lag(FILE *out, const char *req)
 		     nosaic_gw_del(svi, prefix, err, sizeof(err));
 	} else if (strcmp(op, "port.admin") == 0) {
 		rv = port_admin(name, strstr(req, "\"up\":true") != NULL, err, sizeof(err));
+	} else if (strcmp(op, "port.counters") == 0) {
+		if (port_counters_reply(out, name) != 0)
+			reply(out, -1, "no such port");
+		return 1;
+	} else if (strcmp(op, "port.cpu.counters") == 0) {
+		if (cpu_counters_reply(out, name) != 0)
+			reply(out, -1, "no such port");
+		return 1;
 	} else if (strcmp(op, "port.breakout") == 0) {
 		char mode[32] = "";
 		req_str(req, "mode", mode, sizeof(mode));
@@ -807,7 +915,7 @@ static void handle(FILE *out, const char *req)
 			if (nosaic_tap_info(i, NULL, NULL, NULL, NULL, NULL) == 0)
 				active_ports++;
 		fprintf(out,
-			"{\"ok\":true,\"result\":{\"Contract\":\"1.14\","
+			"{\"ok\":true,\"result\":{\"Contract\":\"1.15\","
 			"\"Driver\":\"%s\",\"MaxPorts\":%d,\"VLANs\":true,"
 			"\"MaxVLANs\":4094,\"SVIs\":true,\"L2Learning\":false,\"L3\":true,"
 			"\"MaxV4\":%d,\"ECMP\":%s,\"MaxECMP\":%d,"
@@ -815,7 +923,8 @@ static void handle(FILE *out, const char *req)
 			"\"ACL6\":%s,\"ACL6Entries\":%d,"
 			"\"LAGs\":%s,\"MaxLAGs\":%d,\"MaxLAGMembers\":%d,"
 			"\"LACP\":%s,\"STP\":%s,\"MLAG\":%s,\"VirtualGateway\":%s,"
-			"\"VirtualGateway6\":%s,\"MACAging\":true,\"QinQ\":true}}\n",
+			"\"VirtualGateway6\":%s,\"MACAging\":true,\"QinQ\":true,"
+			"\"Counters\":true,\"CPUCounters\":true}}\n",
 			NOSAIC_QUERY_DRIVER, active_ports, maxv4,
 			maxecmp > 1 ? "true" : "false", maxecmp,
 			acl.v4 ? "true" : "false", acl.v4_total,

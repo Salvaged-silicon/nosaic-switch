@@ -401,6 +401,11 @@ static inline unsigned fm6000_epl_refclk(unsigned epl)
  * ⚠ ORDER MATTERS FOR MSB. Releasing the core fabric before the boot
  * controller's bank-repair and freelist commands have run drops the CPU into an
  * unconfigured fabric and hangs it. Release it last.
+ *
+ * ⚠ COLD BOOT ONLY. Asserting any SOFT_RESET bit on a live chip (outside the
+ * cold boot sequence) can trigger MASTER_RESET: the released module re-enters
+ * with no firmware and may cause a chip self-reset. Setting bit3 (JSS) on a
+ * forwarding chip dropped the PCIe link permanently until PDU reboot. [2026-12-06]
  */
 /*
  * The watchdog, and the registers that say the chip reset itself.
@@ -810,6 +815,17 @@ static inline unsigned fm6000_epl_channel(unsigned epl, unsigned lane)
 #define FM6000_EPL_SERDES_SIG_DET	0x3cu	/* signal detect thresholds */
 
 #define FM6000_EPL_SERDES_CFG_LO_10G	0x0aaa86c0u  /* RefSel=0x1b */
+/*
+ * ⚠ BIT 25 IS RxPolarityInvEn AND IT IS PER PORT. Set for rxpol=1 ports
+ * (inverted board RX trace).  EPL hardware inverts the signal at the analog
+ * SerDes input before SPICO measures it; HeartbeatOk asserts while ICAL is
+ * still running.  ICAL converges to rxpol=0, which is correct since EPL has
+ * already corrected the board inversion.  On the first bring_up_ports pass,
+ * ICAL has not yet started when DFE runs, so the rxpol-write-after-ICAL path
+ * in fm_lane_dfe() fires instead.
+ * [SDK: RxPolarityInvEn, bit 25, SERDES_RX_CFG (EPL offset 0x39); confirmed
+ *  hardware 2026-12-07]
+ */
 #define FM6000_EPL_SERDES_RX_10G	0x002a0281u  /* RxEn=1, 10G rate */
 #define FM6000_EPL_SERDES_TX_HI_10G	0x00000c83u
 #define FM6000_EPL_SERDES_SIG_10G	0x000001feu
@@ -824,7 +840,8 @@ static inline unsigned fm6000_epl_channel(unsigned epl, unsigned lane)
  * [install369, hardware-confirmed 2026-11-29]
  */
 #define FM6000_EPL_SERDES_TX_BASE	0x80000081u  /* TxEn=1; add (pre<<12)|(post<<8) */
-#define FM6000_EPL_SERDES_TX_POLINV	0x40000000u  /* TxPolarityInvEn, from the port table */
+#define FM6000_EPL_SERDES_TX_POLINV	0x40000000u  /* TxPolarityInvEn bit 30 (SDK: SERDES_TX_CFG) */
+#define FM6000_EPL_SERDES_RX_POLINV	0x02000000u  /* RxPolarityInvEn bit 25 (SDK: SERDES_RX_CFG) */
 #define FM6000_EPL_SERDES_LANE_STROBE	0x018c0002u  /* first write: set strobe bits */
 #define FM6000_EPL_SERDES_LANE_10G	0x000c0002u  /* final: TX+RX released */
 

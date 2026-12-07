@@ -57,7 +57,7 @@ building (on a build host)
   docs index                   regenerate the board index
 
 on a running switch
-  show ports | routes | vlans | lags | stp | mac | mlag | gateways | lldp | vxlan | acl | caps
+  show ports | counters | cpu | routes | vlans | lags | stp | mac | mlag | gateways | lldp | vxlan | gnmi | acl | caps
                                what the datapath is doing
   interface <name> up|down     administrative state
   interface <name> mtu <n>     set the MTU
@@ -95,6 +95,8 @@ on a running switch
   bgp <asn|neighbor|evpn|vrf|clear> ...
                                BGP & EVPN control plane (FRR)
   bfd <profile|peer> ...       BFD fast-failover timers and peers (FRR)
+  gnmi listen <addr:port> | tls cert <path> key <path> | insecure on|off | run
+                               stream port stats off the box over gNMI; see docs/portstats.md
   verify contract              run the switchapi conformance suite on this datapath
   verify ports                 what Linux believes against what the chip holds, per port
   verify routes                the kernel's routing table against the chip's forwarding table
@@ -234,6 +236,12 @@ func main() {
 
 	case "bfd":
 		if err := bfdCmd(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "gnmi":
+		if err := gnmiCmd(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
 			os.Exit(1)
 		}
@@ -1108,6 +1116,43 @@ func showCmd(c *nosdclient.Client, what string, rest []string) error {
 		}
 		return nil
 
+	case "counters":
+		ports, err := c.Ports()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(w, "PORT\tRXPKT\tTXPKT\tRXBYTES\tTXBYTES\tRXERR\tTXERR\tRXDROP\tTXDROP")
+		for _, p := range ports {
+			ctr, err := c.PortCounters(p.Name)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+				p.Name, ctr.RxPackets, ctr.TxPackets, ctr.RxBytes, ctr.TxBytes,
+				ctr.RxErrors, ctr.TxErrors, ctr.RxDrops, ctr.TxDrops)
+		}
+		return nil
+
+	// CPU counters, switchapi 1.14: traffic to and from the control plane,
+	// per port -- read straight off each port's own tap device, so they are
+	// exact counts, not a sample.
+	case "cpu":
+		ports, err := c.Ports()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(w, "PORT\tTOCPU-PKT\tTOCPU-BYTES\tFROMCPU-PKT\tFROMCPU-BYTES\tTOCPU-DROP\tFROMCPU-ERR")
+		for _, p := range ports {
+			ctr, err := c.PortCPUCounters(p.Name)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\n",
+				p.Name, ctr.ToCPUPackets, ctr.ToCPUBytes, ctr.FromCPUPackets,
+				ctr.FromCPUBytes, ctr.ToCPUDrops, ctr.FromCPUErrors)
+		}
+		return nil
+
 	case "acl":
 		a, err := c.ACLList()
 		if err != nil {
@@ -1169,6 +1214,9 @@ func showCmd(c *nosdclient.Client, what string, rest []string) error {
 
 	case "bfd":
 		return showBFDCmd(w)
+
+	case "gnmi":
+		return showGNMICmd(w)
 
 	case "routes":
 		routes, err := c.Routes()

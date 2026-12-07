@@ -247,6 +247,10 @@ func Open(cfg platformhal.Config) (*SCD, error) {
 		f.Close()
 		return nil, fmt.Errorf("mapping %s: %w", path, err)
 	}
+	var resetBits []uint
+	for _, b := range cfg.SwitchResetBits {
+		resetBits = append(resetBits, uint(b))
+	}
 	return &SCD{
 		bar: bar, pci: pciAddr, asic: asicAddr,
 		smbusMap: cfg.SMBus, cages: cfg.Cages, portLEDs: cfg.PortLEDs, resets: cfg.Resets,
@@ -302,6 +306,14 @@ func (s *SCD) ResetState(r platformhal.Reset) (bool, error) {
 // Core first, then PCIe after a settle, which is the order Arista's own driver
 // uses; the reverse order is what puts a chip back into reset. The delays are
 // theirs too.
+//
+// When the board declares switch_reset_bits, those bits are used instead of
+// the driver's defaults (7050SX2 bits 0 and 1). When switch_reset_always_pulse
+// is true the bits are asserted before being cleared, to generate the falling
+// edge some chips require. When switch_pcie_after_config is true the function
+// returns immediately after clearing the bits rather than waiting for the
+// chip's PCIe endpoint, which some chips bring up during datapath init rather
+// than at power-on reset.
 func (s *SCD) ReleaseSwitchChip(ctx context.Context) error {
 	// Every step is recorded, because the two ways this fails need completely
 	// different work and the failure looks identical from outside: either the
@@ -322,6 +334,8 @@ func (s *SCD) ReleaseSwitchChip(ctx context.Context) error {
 	// Held ones only: writing the clear port for a line already released is
 	// harmless, but saying so in the log makes it look like this did something.
 	s.releaseBoardResets(before)
+
+	s.trace("switch reset mask: %#08x (bits %v)", s.switchResetMask(), s.switchResetBits())
 
 	// An already-released chip is not an error, and must not be driven
 	// through the release sequence again: the writes would be no-ops, the
@@ -397,9 +411,19 @@ func (s *SCD) ReleaseSwitchChip(ctx context.Context) error {
 	// them is traced above and is what proves the writes land.
 	if after == before && held != 0 {
 		return fmt.Errorf("the reset register did not change: it read %#08x before and "+
-			"after both writes, so the writes are not reaching the device. This is a "+
+			"after the write, so the writes are not reaching the device. This is a "+
 			"mapping or addressing problem, not a chip problem", before)
 	}
+
+	// When the chip's PCIe block comes up during datapath initialisation
+	// rather than immediately at reset release, there is nothing to wait for
+	// here: the endpoint will appear later, as a hotplug event, once the
+	// daemon has run its init sequence.
+	if s.pcieAfterConfig {
+		s.trace("pcie comes up during config; not waiting for endpoint")
+		return nil
+	}
+
 	if err := sleepCtx(ctx, rescanDelay); err != nil {
 		return err
 	}

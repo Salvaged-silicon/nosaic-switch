@@ -15,6 +15,8 @@ as `admin` and use `doas nosaic ...`; `sudo` is a shim onto it.
 | command | | Go | C |
 |---|---|---|---|
 | `show ports` | admin and oper state, speed, MTU, per port | ✅ | ✅ |
+| `show counters` | the chip's own per-port packet/byte/error MIB | ✅ | ✅ |
+| `show cpu` | traffic to and from the control plane, per port | ✅ | ✅ |
 | `show routes` | the chip's forwarding table | ✅ | ✅ |
 | `show vlans` | VLANs, their SVI, untagged and tagged members | ✅ | ✅ |
 | `show lags` | LAGs, their mode, and which members carry traffic | ✅ | ✅ |
@@ -100,6 +102,19 @@ one LACP partner. [mlag.md](mlag.md).
 
 Both CLIs. A gateway address both switches of a pair answer for and route
 for. [gateway.md](gateway.md).
+
+### gNMI
+
+    gnmi listen <addr:port>
+    gnmi tls cert <path> key <path>
+    gnmi insecure on|off
+    gnmi run [--interval <seconds>]
+    show gnmi
+
+Go only. `listen`, `tls` and `insecure` write a setting; `gnmi run` -- what
+the `gnmi` service actually runs -- notices it and starts or stops a gNMI
+listener to match. The same `gnmi ...` line in `network.conf` makes it
+survive a reboot. [portstats.md](portstats.md#gnmi).
 
 ## Settings
 

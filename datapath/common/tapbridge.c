@@ -105,6 +105,7 @@
 
 #include <sal/types.h>
 #include <bcm/error.h>
+#include <bcm/link.h>
 #include <bcm/pkt.h>
 #include <bcm/rx.h>
 #include <bcm/tx.h>
@@ -113,6 +114,12 @@
 #include <bcm/l2.h>
 #include <bcm/stat.h>
 #include <bcm/stg.h>
+
+/* TUNSETCARRIER sets the TAP carrier independently of the fd. Added in Linux
+ * 5.7; define it here for toolchains whose headers predate that. */
+#ifndef TUNSETCARRIER
+#define TUNSETCARRIER _IOW('T', 226, int)
+#endif
 
 #include "props.h"
 #include "tapbridge.h"
@@ -1168,6 +1175,56 @@ int nosaic_tap_aging_get(void)
 	return age_s;
 }
 
+/*
+ * Propagate BCM SDK link state to the TAP carrier.
+ *
+ * A TAP interface is always LOWER_UP after its fd opens, because the kernel
+ * has no hardware to query. TUNSETCARRIER decouples that: it lets userspace
+ * report the physical carrier state, so FRR and the kernel route the same way
+ * they would on a real NIC -- keeping routes and adjacencies off a port that
+ * has lost signal.
+ *
+ * tap_set_carrier is called from two places: the linkscan callback (on every
+ * link state change) and nosaic_tap_sync_carrier (once after linkscan
+ * settles, to sync the initial state). Both run with ntaps stable and
+ * taps[].fd written once at startup, so no lock is needed.
+ */
+static void tap_set_carrier(bcm_port_t port, int up)
+{
+	int i, val = up ? 1 : 0;
+
+	for (i = 0; i < ntaps; i++) {
+		if (taps[i].port == port) {
+			if (ioctl(taps[i].fd, TUNSETCARRIER, &val) < 0)
+				fprintf(stderr, "tap: TUNSETCARRIER(%s, %d): %s\n",
+					taps[i].name, val, strerror(errno));
+			return;
+		}
+	}
+}
+
+static void tap_linkscan_cb(int unit, bcm_port_t port, bcm_port_info_t *info)
+{
+	int status = 0;
+
+	(void)info;
+	if (bcm_port_link_status_get(unit, port, &status) == BCM_E_NONE)
+		tap_set_carrier(port, status == BCM_PORT_LINK_STATUS_UP);
+}
+
+void nosaic_tap_sync_carrier(int unit)
+{
+	int i, status;
+
+	for (i = 0; i < ntaps; i++) {
+		if (bcm_port_link_status_get(unit, taps[i].port, &status) == BCM_E_NONE)
+			tap_set_carrier(taps[i].port,
+					status == BCM_PORT_LINK_STATUS_UP);
+	}
+	printf("tap: carrier synced for %d port(s)\n", ntaps);
+	fflush(stdout);
+}
+
 void nosaic_tap_prepare(int unit)
 {
 	bcm_port_config_t cfg;
@@ -1252,6 +1309,27 @@ int nosaic_tap_start(int unit, const struct tap_spec *specs, int n)
 		fprintf(stderr, "tap: bcm_rx_register: %d\n", rv);
 		return -1;
 	}
+
+	/*
+	 * Track physical link state on the TAP carrier.
+	 *
+	 * Without this every TAP is permanently LOWER_UP -- the kernel sees an
+	 * open fd and assumes carrier. A port that has lost signal then keeps its
+	 * routes and adjacencies, which is the opposite of what a correctly wired
+	 * switch should do.
+	 *
+	 * nosaic_tap_sync_carrier() does the initial sync once linkscan has
+	 * had time to settle; this callback handles every change after that.
+	 *
+	 * Non-fatal: the datapath still forwards if this fails, just with static
+	 * carrier on every TAP.
+	 */
+	if (bcm_linkscan_register(unit, tap_linkscan_cb) != BCM_E_NONE)
+		fprintf(stderr, "tap: bcm_linkscan_register: carrier will not "
+			"track physical link state\n");
+	else
+		printf("tap: linkscan registered; Linux carrier tracks physical link\n");
+
 	if (!bcm_rx_active(unit)) {
 		bcm_rx_cfg_t cfg;
 

@@ -39,5 +39,7 @@ void nosaic_query_explain(const char *path);
 int nosaic_jint(const char *rec, const char *key, int missing);
 void nosaic_jstr(const char *rec, const char *key, char *out, size_t len);
 int nosaic_jbool(const char *rec, const char *key, int missing);
+/* Counters can pass 2^31 well within a day; nosaic_jint would wrap them. */
+unsigned long long nosaic_jllu(const char *rec, const char *key, unsigned long long missing);
 
 #endif

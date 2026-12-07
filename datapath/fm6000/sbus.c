@@ -86,6 +86,32 @@ int fm_sbus_txn(struct fm6000 *d, uint8_t op, uint8_t dev, uint8_t reg,
 	if (rv != FM_OK)
 		return rv;
 
+	/*
+	 * ⚠ WAIT FOR BUSY BEFORE WRITING COMMAND, NOT AFTER.
+	 *
+	 * The SPICO firmware runs ICAL (Initial CAlibration) for each SerDes
+	 * concurrently with port initialisation. ICAL writes rxpol and other
+	 * parameters via the same SBus. Any write to COMMAND while CMD_BUSY=1
+	 * is silently dropped -- the hardware ignores it -- so a nosd write
+	 * that races an in-flight ICAL transaction will simply vanish, leaving
+	 * the previous ICAL command permanently stuck in BUSY.
+	 *
+	 * Polling here (BEFORE the clear) instead of only after the new command
+	 * ensures we hold off until the bus is free, preventing the stuck-BUSY
+	 * state that caused et4 (dev 0x46) to never link up: SPICO's rxpol
+	 * write raced nosd's concurrent SBus access and the CMD register was
+	 * left with BUSY=1 until the next PDU reboot. [hardware 2026-12-06]
+	 */
+	for (spins = 0; spins < SBUS_POLL_LIMIT; spins++) {
+		rv = fm_rd(d, FM6000_SBUS_COMMAND, &sc);
+		if (rv != FM_OK)
+			return rv;
+		if (!(sc & CMD_BUSY))
+			break;
+	}
+	if (sc & CMD_BUSY)
+		return FM_ETIMEOUT;
+
 	/* Clear any stale Execute first. A command register still holding a
 	 * finished command ignores the next write, which presents as a
 	 * transaction that silently returns the previous one's answer. */

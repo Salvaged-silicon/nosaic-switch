@@ -168,6 +168,7 @@ implementation changes with it in the same commit, the virtual one included.
 | 1.11 | the virtual gateway over IPv6, `Capabilities.VirtualGateway6` |
 | 1.12 | MAC aging as a setting, `Capabilities.MACAging` |
 | 1.13 | QinQ: `SetPortTunnel`, `SetPortTPID`, `Capabilities.QinQ` ([vlan.md](vlan.md#qinq-8021ad)) |
+| 1.14 | CPU-punt counters: `PortCPUCounters`, `Capabilities.CPUCounters` ([portstats.md](portstats.md)) |
 
 Every setting has a CLI command and a `network.conf` line; one without the
 other is not finished. A board that cannot do something says so in its

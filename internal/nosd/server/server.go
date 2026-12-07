@@ -151,6 +151,16 @@ func (s *Server) dispatch(req proto.Request) proto.Response {
 		}
 		return ok(c)
 
+	case proto.OpPortCPUCounters:
+		if err := json.Unmarshal(req.Args, &p); err != nil {
+			return proto.ErrorResponse(err)
+		}
+		cc, err := s.sw.PortCPUCounters(p.Name)
+		if err != nil {
+			return proto.ErrorResponse(err)
+		}
+		return ok(cc)
+
 	case proto.OpAddVLAN:
 		if err := json.Unmarshal(req.Args, &v); err != nil {
 			return proto.ErrorResponse(err)
