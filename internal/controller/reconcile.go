@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/salvaged-silicon/nosaic-switch/internal/frr"
@@ -156,6 +157,17 @@ func (ExecNetOps) ConfigureIface(ic IfaceConfig) error {
 
 func (ExecNetOps) EnsureRoute(rc RouteConfig) error {
 	args := []string{"route", "replace", rc.Dst, "via", rc.Via}
+	if rc.Dev != "" {
+		args = append(args, "dev", rc.Dev)
+	}
+	if rc.Table > 0 {
+		args = append(args, "table", strconv.Itoa(rc.Table))
+	}
+	return runIP(args...)
+}
+
+func (ExecNetOps) DelRoute(rc RouteConfig) error {
+	args := []string{"route", "del", rc.Dst, "via", rc.Via}
 	if rc.Dev != "" {
 		args = append(args, "dev", rc.Dev)
 	}
@@ -409,19 +421,35 @@ func applySwitchport(sw SwitchClient, sp SwitchportConfig) error {
 // Options configures a Controller loop.
 type Options struct {
 	ConfigPath    string
+	FRRConfigPath string
+	ControlSocket string
 	DialSwitch    func() (SwitchClient, io.Closer, error)
 	NetOps        NetOps
 	ProbeNosd     ProcessProbe
+	ReadFRR       func() (string, error)
+	ApplyFRR      func(target string) ([]string, error)
+	SaveFRR       func(dst string) error
 	PollEvery     time.Duration
 	SelfHealEvery time.Duration
 	Log           io.Writer
 }
 
-// Controller manages the StateDB and reconciles Running state on startup,
-// on nosd restarts, and on periodic self-heal checks.
+type confirmSnapshot struct {
+	cfg     *Config
+	netText string
+	frrText string
+}
+
+// Controller manages the StateDB, Unix control socket, commit-confirm timer,
+// and reconciles Running state on startup, on nosd restarts, and on periodic
+// self-heal checks.
 type Controller struct {
-	DB   *StateDB
-	opts Options
+	DB           *StateDB
+	opts         Options
+	txMu         sync.Mutex
+	confirmTimer *time.Timer
+	confirmSnap  *confirmSnapshot
+	confirmToken uint64
 }
 
 // New creates a Controller with sensible defaults.
@@ -431,6 +459,30 @@ func New(opts Options) *Controller {
 	}
 	if opts.ProbeNosd == nil {
 		opts.ProbeNosd = ProcNosdPID
+	}
+	if opts.ReadFRR == nil {
+		opts.ReadFRR = func() (string, error) {
+			if !frr.Available() {
+				return "", nil
+			}
+			return frr.RunningConfig()
+		}
+	}
+	if opts.ApplyFRR == nil {
+		opts.ApplyFRR = func(target string) ([]string, error) {
+			if !frr.Available() {
+				return nil, nil
+			}
+			return frr.ApplyHitless(target)
+		}
+	}
+	if opts.SaveFRR == nil {
+		opts.SaveFRR = func(dst string) error {
+			if !frr.Available() {
+				return nil
+			}
+			return frr.SaveConfig(dst)
+		}
 	}
 	if opts.PollEvery <= 0 {
 		opts.PollEvery = 5 * time.Second
@@ -447,17 +499,23 @@ func New(opts Options) *Controller {
 	}
 }
 
-// LoadFromDisk reads ConfigPath into Startup + Running state.
+// LoadFromDisk reads ConfigPath (and optional FRRConfigPath) into Startup + Running state.
 func (c *Controller) LoadFromDisk() error {
 	b, err := os.ReadFile(c.opts.ConfigPath)
 	if err != nil {
 		return err
 	}
-	cfg, warns := ParseNetworkConf(string(b))
+	text := string(b)
+	cfg, warns := ParseNetworkConf(text)
 	for _, w := range warns {
 		fmt.Fprintf(c.opts.Log, "controller: %s: %s\n", c.opts.ConfigPath, w)
 	}
-	c.DB.LoadStartup(cfg)
+	c.DB.LoadStartupText(cfg, text)
+	if c.opts.FRRConfigPath != "" {
+		if fb, ferr := os.ReadFile(c.opts.FRRConfigPath); ferr == nil {
+			c.DB.LoadFRRStartup(string(fb))
+		}
+	}
 	return nil
 }
 
@@ -531,22 +589,25 @@ func (c *Controller) Run(ctx context.Context) error {
 // and detects silent ASIC resets (e.g. FM6000 self-reset while nosd keeps its
 // PID) by checking whether configured VLANs vanished from the datapath.
 func (c *Controller) selfHealPass(ctx context.Context, lastPID *int) {
+	c.txMu.Lock()
 	cfg := c.DB.Running()
 	if err := Reconcile(ctx, nil, c.opts.NetOps, cfg, c.opts.Log); err != nil {
 		fmt.Fprintf(c.opts.Log, "controller: self-heal linux pass: %v\n", err)
 	}
-	if c.opts.DialSwitch == nil || len(cfg.VLANs) == 0 {
-		return
+	needReplay := false
+	if c.opts.DialSwitch != nil && len(cfg.VLANs) > 0 {
+		if sw, closer, err := c.opts.DialSwitch(); err == nil {
+			vlans, verr := sw.VLANs()
+			if closer != nil {
+				_ = closer.Close()
+			}
+			if verr == nil && len(vlans) == 0 {
+				needReplay = true
+			}
+		}
 	}
-	sw, closer, err := c.opts.DialSwitch()
-	if err != nil {
-		return
-	}
-	vlans, verr := sw.VLANs()
-	if closer != nil {
-		_ = closer.Close()
-	}
-	if verr == nil && len(vlans) == 0 {
+	c.txMu.Unlock()
+	if needReplay {
 		fmt.Fprintf(c.opts.Log, "controller: datapath lost configured VLANs (silent ASIC reset), replaying running state\n")
 		c.waitAndConverge(ctx, lastPID)
 	}
@@ -558,10 +619,13 @@ func (c *Controller) waitAndConverge(ctx context.Context, lastPID *int) {
 			return
 		}
 		if c.opts.DialSwitch == nil {
+			c.txMu.Lock()
 			_ = c.ReconcileOnce(ctx)
 			*lastPID = c.opts.ProbeNosd()
+			c.txMu.Unlock()
 			return
 		}
+		c.txMu.Lock()
 		sw, closer, err := c.opts.DialSwitch()
 		if err == nil {
 			pid := c.opts.ProbeNosd()
@@ -571,8 +635,10 @@ func (c *Controller) waitAndConverge(ctx context.Context, lastPID *int) {
 			}
 			c.DB.MarkConverged(pid, rerr)
 			*lastPID = pid
+			c.txMu.Unlock()
 			return
 		}
+		c.txMu.Unlock()
 		select {
 		case <-ctx.Done():
 			return
