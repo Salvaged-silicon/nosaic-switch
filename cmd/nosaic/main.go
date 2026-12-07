@@ -98,9 +98,12 @@ on a running switch
   verify contract              run the switchapi conformance suite on this datapath
   verify ports                 what Linux believes against what the chip holds, per port
   verify routes                the kernel's routing table against the chip's forwarding table
+  verify state | evpn          desired StateDB against ASIC hardware and FRR EVPN state
   config show [pattern] | get <name> | set <name> <value> | unset <name> | files
-  config running | diff | save
-                               inspect, diff, or save live config (network.conf + frr.conf)
+  config running | diff | save | status | reload | rollback | commit-confirm <secs> [file] | confirm
+                               inspect, diff, save, rollback, or transact live config (network.conf + frr.conf)
+  serve [--config <path>] [--once]
+                               run the StateDB + Go reconciler daemon (watches nosd restarts)
   upgrade status | install <img> [--slot a|b] | commit | confirm
   platform <command>           the board itself; "nosaic platform" lists them
 
@@ -234,6 +237,12 @@ func main() {
 
 	case "bfd":
 		if err := bfdCmd(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "serve":
+		if err := serveCmd(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
 			os.Exit(1)
 		}
@@ -787,6 +796,11 @@ func upgradeCmd(args []string) error {
 		}
 		defer c.Close()
 		if _, err := health.Check(c, os.Stdout); err != nil {
+			fmt.Printf("NOSAIC-TRIAL DECLINED slot %s: %v\n", st.Trial, err)
+			fmt.Println("NOSAIC-TRIAL it rolls back once the attempts are used up")
+			return nil
+		}
+		if err := health.CheckController(controlSocketPath(), os.Stdout); err != nil {
 			fmt.Printf("NOSAIC-TRIAL DECLINED slot %s: %v\n", st.Trial, err)
 			fmt.Println("NOSAIC-TRIAL it rolls back once the attempts are used up")
 			return nil
@@ -1454,6 +1468,16 @@ func configCmd(args []string) error {
 		return configDiffCmd()
 	case "save":
 		return configSaveCmd()
+	case "status":
+		return configStatusCmd()
+	case "reload":
+		return configReloadCmd()
+	case "rollback":
+		return configRollbackCmd()
+	case "confirm":
+		return configConfirmCmd()
+	case "commit-confirm":
+		return configCommitConfirmCmd(args[1:])
 	case "show":
 		pat := ""
 		if len(args) > 1 {
@@ -1564,6 +1588,13 @@ func verifyCmd(args []string) error {
 			return verifyPorts(c)
 		}
 		return verifyRoutes(c)
+	case "state", "evpn":
+		c, err := nosdclient.Dial(os.Getenv("NOSD_SOCKET"))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		return verifyState(c)
 	case "contract":
 		c, err := nosdclient.Dial(os.Getenv("NOSD_SOCKET"))
 		if err != nil {
@@ -1571,7 +1602,7 @@ func verifyCmd(args []string) error {
 		}
 		return verifyContract(c)
 	}
-	return fmt.Errorf("usage: nosaic verify <contract|ports|routes>")
+	return fmt.Errorf("usage: nosaic verify <contract|ports|routes|state|evpn>")
 }
 
 // humanBytes keeps the pool figures readable: 64 MiB is a size an operator
