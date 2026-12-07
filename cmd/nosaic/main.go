@@ -99,8 +99,10 @@ on a running switch
   verify ports                 what Linux believes against what the chip holds, per port
   verify routes                the kernel's routing table against the chip's forwarding table
   config show [pattern] | get <name> | set <name> <value> | unset <name> | files
-  config running | diff | save
-                               inspect, diff, or save live config (network.conf + frr.conf)
+  config running | diff | save | status | reload | rollback | commit-confirm <secs> [file] | confirm
+                               inspect, diff, save, rollback, or transact live config (network.conf + frr.conf)
+  serve [--config <path>] [--once]
+                               run the StateDB + Go reconciler daemon (watches nosd restarts)
   upgrade status | install <img> [--slot a|b] | commit | confirm
   platform <command>           the board itself; "nosaic platform" lists them
 
@@ -234,6 +236,12 @@ func main() {
 
 	case "bfd":
 		if err := bfdCmd(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "serve":
+		if err := serveCmd(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
 			os.Exit(1)
 		}
@@ -1454,6 +1462,16 @@ func configCmd(args []string) error {
 		return configDiffCmd()
 	case "save":
 		return configSaveCmd()
+	case "status":
+		return configStatusCmd()
+	case "reload":
+		return configReloadCmd()
+	case "rollback":
+		return configRollbackCmd()
+	case "confirm":
+		return configConfirmCmd()
+	case "commit-confirm":
+		return configCommitConfirmCmd(args[1:])
 	case "show":
 		pat := ""
 		if len(args) > 1 {
