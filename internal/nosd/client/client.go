@@ -114,6 +114,14 @@ func (c *Client) call(op string, args any, out any) error {
 		// whole time nosd takes to come back, not just the moment it fell
 		// over. One retry, not a loop: a second failure means something more
 		// than a restart, and is reported rather than retried forever.
+		//
+		// A deadline expiry is not a restart: the caller set a bound
+		// deliberately and we must honour it, not retry on a fresh
+		// connection that has no deadline.
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return err
+		}
 		if rerr := c.redialLocked(); rerr == nil {
 			resp, err = c.roundTrip(req)
 		}
