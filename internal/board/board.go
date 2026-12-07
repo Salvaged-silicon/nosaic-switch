@@ -526,40 +526,6 @@ type PlatformHAL struct {
 	// driver's type. Board-specific on purpose: nothing here is shared with
 	// another board's HAL, so neither board constrains the other.
 	N3172TQ *n3172tq.Data `yaml:"n3172tq"`
-
-	// SwitchResetBits overrides the default SCD reset-register bit pair
-	// (normally bits 0 and 1 for core+PCIe). Set per board where the
-	// default wiring does not apply.
-	SwitchResetBits []int `yaml:"switch_reset_bits"`
-	// SwitchResetAlwaysPulse, when true, drives the reset lines before
-	// releasing them even when they appear already deasserted. Required
-	// for chips that need the reset edge, not merely a release.
-	SwitchResetAlwaysPulse bool `yaml:"switch_reset_always_pulse"`
-	// SwitchPCIeAfterConfig, when true, suppresses the expectation that
-	// the ASIC appears on the PCI bus immediately after reset release.
-	// Needed for chips whose PCIe block is brought up during software
-	// initialisation rather than by hardware reset.
-	SwitchPCIeAfterConfig bool `yaml:"switch_pcie_after_config"`
-	// Prefdl is the SMBus address of the board identity EEPROM. Optional;
-	// if absent, board identity is unavailable.
-	Prefdl *PrefdlLoc `yaml:"prefdl"`
-	// PortLEDs describes the SCD word range that drives per-port status
-	// LEDs. Optional; if absent, port LEDs are not controlled.
-	PortLEDs *PortLEDTable `yaml:"port_leds"`
-}
-
-// PrefdlLoc is the SMBus bus number and device address of an Arista board
-// identity EEPROM (prefdl).
-type PrefdlLoc struct {
-	Bus  int `yaml:"bus"`
-	Addr int `yaml:"addr"`
-}
-
-// PortLEDTable describes the SCD word range that drives per-port LEDs.
-type PortLEDTable struct {
-	Base   int `yaml:"base"`
-	Stride int `yaml:"stride"`
-	Count  int `yaml:"count"`
 }
 
 // Thermal is a board's cooling curve.

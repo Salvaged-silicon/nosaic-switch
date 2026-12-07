@@ -198,22 +198,6 @@ type SCD struct {
 	// prefdl locates the board identity EEPROM on a host i2c bus, or is nil.
 	prefdl *platformhal.I2CAddr
 
-	// switchResetBits are the bit positions that hold the switch chip in
-	// reset. Nil means use the driver's defaults (7050SX2 bits 0 and 1).
-	switchResetBits []uint
-	// switchResetAlwaysPulse, when true, asserts the reset bits before
-	// clearing them to generate the falling edge the chip requires.
-	switchResetAlwaysPulse bool
-	// switchPCIeAfterConfig, when true, skips waiting for the PCIe endpoint
-	// after releasing reset. The datapath daemon brings the endpoint up
-	// during chip initialisation rather than immediately at reset release.
-	switchPCIeAfterConfig bool
-
-	// prefdl is the host i2c bus and address of the board identity EEPROM.
-	// Nil when the board has not stated one, which is an answer: Board()
-	// returns ErrUnsupported rather than guessing at bus numbers.
-	prefdl *platformhal.I2CAddr
-
 	// lamps is the board's chassis-lamp map, loaded once on first use from a
 	// generated file. Cached including the failure: a board without the map
 	// should say so quickly every time rather than stat a missing file on
@@ -351,18 +335,7 @@ func (s *SCD) ReleaseSwitchChip(ctx context.Context) error {
 	// harmless, but saying so in the log makes it look like this did something.
 	s.releaseBoardResets(before)
 
-	// Build the mask of bits that hold this board's switch chip. If the board
-	// states its own bits, use those; otherwise fall back to the 7050SX2
-	// defaults.
-	bits := s.switchResetBits
-	if len(bits) == 0 {
-		bits = []uint{bitSwitchCore, bitSwitchPCIe}
-	}
-	var mask uint32
-	for _, b := range bits {
-		mask |= 1 << b
-	}
-	s.trace("switch reset mask: %#08x (bits %v)", mask, bits)
+	s.trace("switch reset mask: %#08x (bits %v)", s.switchResetMask(), s.switchResetBits())
 
 	// An already-released chip is not an error, and must not be driven
 	// through the release sequence again: the writes would be no-ops, the
@@ -446,7 +419,7 @@ func (s *SCD) ReleaseSwitchChip(ctx context.Context) error {
 	// rather than immediately at reset release, there is nothing to wait for
 	// here: the endpoint will appear later, as a hotplug event, once the
 	// daemon has run its init sequence.
-	if s.switchPCIeAfterConfig {
+	if s.pcieAfterConfig {
 		s.trace("pcie comes up during config; not waiting for endpoint")
 		return nil
 	}

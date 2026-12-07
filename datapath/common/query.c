@@ -418,7 +418,7 @@ static int port_counters_reply(FILE *out, const char *name)
 }
 
 /*
- * PortCPUCounters, switchapi 1.14: traffic to and from the control plane,
+ * PortCPUCounters, switchapi 1.15: traffic to and from the control plane,
  * per port.
  *
  * Every front-panel port NOSaic drives already has its own Linux tap
@@ -915,7 +915,7 @@ static void handle(FILE *out, const char *req)
 			if (nosaic_tap_info(i, NULL, NULL, NULL, NULL, NULL) == 0)
 				active_ports++;
 		fprintf(out,
-			"{\"ok\":true,\"result\":{\"Contract\":\"1.14\","
+			"{\"ok\":true,\"result\":{\"Contract\":\"1.15\","
 			"\"Driver\":\"%s\",\"MaxPorts\":%d,\"VLANs\":true,"
 			"\"MaxVLANs\":4094,\"SVIs\":true,\"L2Learning\":false,\"L3\":true,"
 			"\"MaxV4\":%d,\"ECMP\":%s,\"MaxECMP\":%d,"
