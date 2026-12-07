@@ -8,7 +8,9 @@ package health
 import (
 	"fmt"
 	"io"
+	"os"
 
+	"github.com/salvaged-silicon/nosaic-switch/internal/controller"
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
 
@@ -69,4 +71,29 @@ func Check(sw switchapi.Switch, w io.Writer) (Result, error) {
 			"this image is not forwarding", r.AdminUp)
 	}
 	return r, nil
+}
+
+// CheckController verifies that nosaic serve (when running on this board) has
+// converged its StateDB without errors before a trial A/B slot is committed.
+// If ctlSock does not exist (e.g. a board using apply-network.sh), it is a
+// no-op so boards without nosaic serve keep working unchanged.
+func CheckController(ctlSock string, w io.Writer) error {
+	if ctlSock == "" {
+		ctlSock = controller.DefaultControlSocket
+	}
+	if _, err := os.Stat(ctlSock); os.IsNotExist(err) {
+		return nil
+	}
+	st, err := controller.Dial(ctlSock).Status()
+	if err != nil {
+		return fmt.Errorf("controller socket %s did not answer: %w", ctlSock, err)
+	}
+	if !st.Converged {
+		if st.LastError != "" {
+			return fmt.Errorf("controller did not converge: %s", st.LastError)
+		}
+		return fmt.Errorf("controller has not converged yet (reconciles=%d)", st.Reconciles)
+	}
+	fmt.Fprintf(w, "controller converged: nosd pid %d (%d reconcile(s))\n", st.LastNosdPID, st.Reconciles)
+	return nil
 }
