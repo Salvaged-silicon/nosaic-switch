@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/salvaged-silicon/nosaic-switch/internal/frr"
@@ -404,19 +405,32 @@ func applySwitchport(sw SwitchClient, sp SwitchportConfig) error {
 
 // Options configures a Controller loop.
 type Options struct {
-	ConfigPath string
-	DialSwitch func() (SwitchClient, io.Closer, error)
-	NetOps     NetOps
-	ProbeNosd  ProcessProbe
-	PollEvery  time.Duration
-	Log        io.Writer
+	ConfigPath    string
+	FRRConfigPath string
+	ControlSocket string
+	DialSwitch    func() (SwitchClient, io.Closer, error)
+	NetOps        NetOps
+	ProbeNosd     ProcessProbe
+	ApplyFRR      func(target string) ([]string, error)
+	SaveFRR       func(dst string) error
+	PollEvery     time.Duration
+	Log           io.Writer
 }
 
-// Controller manages the StateDB and reconciles Running state on startup and
-// whenever nosd restarts.
+type confirmSnapshot struct {
+	cfg     *Config
+	netText string
+	frrText string
+}
+
+// Controller manages the StateDB, Unix control socket, commit-confirm timer,
+// and reconciles Running state on startup and whenever nosd restarts.
 type Controller struct {
-	DB   *StateDB
-	opts Options
+	DB           *StateDB
+	opts         Options
+	txMu         sync.Mutex
+	confirmTimer *time.Timer
+	confirmSnap  *confirmSnapshot
 }
 
 // New creates a Controller with sensible defaults.
@@ -426,6 +440,22 @@ func New(opts Options) *Controller {
 	}
 	if opts.ProbeNosd == nil {
 		opts.ProbeNosd = ProcNosdPID
+	}
+	if opts.ApplyFRR == nil {
+		opts.ApplyFRR = func(target string) ([]string, error) {
+			if !frr.Available() {
+				return nil, nil
+			}
+			return frr.ApplyHitless(target)
+		}
+	}
+	if opts.SaveFRR == nil {
+		opts.SaveFRR = func(dst string) error {
+			if !frr.Available() {
+				return nil
+			}
+			return frr.SaveConfig(dst)
+		}
 	}
 	if opts.PollEvery <= 0 {
 		opts.PollEvery = 5 * time.Second
@@ -439,17 +469,23 @@ func New(opts Options) *Controller {
 	}
 }
 
-// LoadFromDisk reads ConfigPath into Startup + Running state.
+// LoadFromDisk reads ConfigPath (and optional FRRConfigPath) into Startup + Running state.
 func (c *Controller) LoadFromDisk() error {
 	b, err := os.ReadFile(c.opts.ConfigPath)
 	if err != nil {
 		return err
 	}
-	cfg, warns := ParseNetworkConf(string(b))
+	text := string(b)
+	cfg, warns := ParseNetworkConf(text)
 	for _, w := range warns {
 		fmt.Fprintf(c.opts.Log, "controller: %s: %s\n", c.opts.ConfigPath, w)
 	}
-	c.DB.LoadStartup(cfg)
+	c.DB.LoadStartupText(cfg, text)
+	if c.opts.FRRConfigPath != "" {
+		if fb, ferr := os.ReadFile(c.opts.FRRConfigPath); ferr == nil {
+			c.DB.LoadFRRStartup(string(fb))
+		}
+	}
 	return nil
 }
 

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/salvaged-silicon/nosaic-switch/internal/config"
+	"github.com/salvaged-silicon/nosaic-switch/internal/controller"
 	"github.com/salvaged-silicon/nosaic-switch/internal/frr"
 	nosdclient "github.com/salvaged-silicon/nosaic-switch/internal/nosd/client"
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
@@ -460,6 +461,124 @@ func configSaveCmd() error {
 		} else {
 			fmt.Printf("saved FRR configuration to %s\n", frrPath)
 		}
+	}
+	// Keep nosaicd's StateDB aligned with the newly saved config if running.
+	if _, err := os.Stat(controlSocketPath()); err == nil {
+		cli := controller.Dial(controlSocketPath())
+		_, _ = cli.Apply(controller.ApplyRequest{NetworkConf: rendered})
+		_ = cli.Save()
+	}
+	return nil
+}
+
+func configStatusCmd() error {
+	cli := controller.Dial(controlSocketPath())
+	st, err := cli.Status()
+	if err != nil {
+		return fmt.Errorf("nosaic serve not reachable at %s: %w", controlSocketPath(), err)
+	}
+	fmt.Printf("converged    %v\n", st.Converged)
+	fmt.Printf("nosd-pid     %d\n", st.LastNosdPID)
+	fmt.Printf("reconciles   %d\n", st.Reconciles)
+	fmt.Printf("revision     %d\n", st.Revision)
+	if !st.LastApplied.IsZero() {
+		fmt.Printf("last-applied %s\n", st.LastApplied.Format("2006-01-02 15:04:05 UTC"))
+	}
+	if st.ConfirmPending {
+		fmt.Printf("confirm      PENDING until %s\n", st.ConfirmDeadline.Format("15:04:05 UTC"))
+	}
+	if st.LastError != "" {
+		fmt.Printf("last-error   %s\n", st.LastError)
+	}
+	return nil
+}
+
+func configRollbackCmd() error {
+	if _, err := os.Stat(controlSocketPath()); err == nil {
+		cli := controller.Dial(controlSocketPath())
+		if err := cli.Rollback(); err != nil {
+			return err
+		}
+		fmt.Println("rolled back running configuration")
+		return nil
+	}
+	// Fallback when nosaic serve is not running: re-apply saved startup files.
+	return configReloadCmd()
+}
+
+func configConfirmCmd() error {
+	cli := controller.Dial(controlSocketPath())
+	if err := cli.Confirm(); err != nil {
+		return err
+	}
+	fmt.Println("commit-confirm accepted")
+	return nil
+}
+
+func configCommitConfirmCmd(args []string) error {
+	if len(args) < 1 || len(args) > 2 {
+		return fmt.Errorf("usage: nosaic config commit-confirm <seconds> [network.conf]")
+	}
+	secs, err := strconv.Atoi(args[0])
+	if err != nil || secs < 5 || secs > 3600 {
+		return fmt.Errorf("seconds %q must be between 5 and 3600", args[0])
+	}
+	var netConf string
+	if len(args) == 2 {
+		b, err := os.ReadFile(args[1])
+		if err != nil {
+			return err
+		}
+		netConf = string(b)
+	} else {
+		netConf, err = runningNetConf()
+		if err != nil {
+			return err
+		}
+	}
+	cli := controller.Dial(controlSocketPath())
+	res, err := cli.Apply(controller.ApplyRequest{
+		NetworkConf: netConf,
+		ConfirmSecs: secs,
+	})
+	if err != nil {
+		return err
+	}
+	for _, w := range res.Warnings {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
+	fmt.Printf("applied with %ds commit-confirm (auto-rollback at %s); run `nosaic config confirm` to keep\n",
+		secs, res.ConfirmUntil.Format("15:04:05 UTC"))
+	return nil
+}
+
+func configReloadCmd() error {
+	netPath := savedNetworkConfPath()
+	netBytes, err := os.ReadFile(netPath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	frrPath := savedFRRConfPath()
+	frrBytes, _ := os.ReadFile(frrPath)
+
+	if _, err := os.Stat(controlSocketPath()); err == nil {
+		cli := controller.Dial(controlSocketPath())
+		res, err := cli.Apply(controller.ApplyRequest{
+			NetworkConf: string(netBytes),
+			FRRConf:     string(frrBytes),
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("reloaded via nosaicd (%d FRR delta command(s))\n", len(res.FRRPlan))
+		return nil
+	}
+	if len(frrBytes) > 0 && frr.Available() {
+		plan, err := frr.ApplyHitless(string(frrBytes))
+		if err != nil {
+			return err
+		}
+		fmt.Printf("reloaded FRR hitlessly (%d command(s))\n", len(plan))
 	}
 	return nil
 }
