@@ -3506,7 +3506,10 @@ static int start_forwarding(struct fm6000 *d)
 				fc_mark(d, "299-cfg4-off");
 				bar0_mark(d, "cfg4-off");
 				ring_mark(d, "301-before-serdes");
-				kmsg("nosd-fm6000: install309: late SerDes re-init skipped");
+				/* install309: cold boot (SCD CHIP_RESET_N) wipes JSS/EPL state.
+				 * Re-run SerDes bring-up to restore front-panel links. LBUS-only;
+				 * BAR0 rescan follows below. */
+				bring_up_ports(d);
 				ring_mark(d, "301-after-serdes");
 				nap_ms(1000);
 				ring_mark(d, "301-after-serdes+1s");
@@ -3625,7 +3628,8 @@ static int start_forwarding(struct fm6000 *d)
 				bar0_mark(d, "pre-esched");
 				/* install317: hardware-init the ESCHED memories first. */
 				/* install319: graded test of the CFG_4 / ESCHED-clock hypothesis. */
-				int esched319 = 0;
+				/* cold boot wipes ESCHED; re-write it in the g_player343 path */
+				int esched319 = g_player343 ? 1 : 0;
 				{
 					char b319[128];
 					uint32_t f0, f1;
@@ -3686,12 +3690,13 @@ static int start_forwarding(struct fm6000 *d)
 				fm_esched_mark = bar0_mark;
 				/* esched_set_cfg2 all ports: ring circulating, no EPL lanes active. */
 				{
-					/* install318: ESCHED writes take the chip off the bus
-					 * (install316); skipped to test DMA on a live chip. */
+					/* install318: re-enable after cold boot: CHIP_RESET_N wipes
+					 * ESCHED; without this CPU-port TCs are disabled → DMA RX=0. */
 					int rv_cfg2_286 = 0;
-					if (esched319)
+					if (esched319) {
+						fm_esched_post_pulse = 1;
 						rv_cfg2_286 = fm_esched_set_cfg2(d, 0);
-					else
+					} else
 						kmsg("nosd-fm6000: install318: ESCHED post-ring SKIPPED");
 					char b286e[128];
 					snprintf(b286e, sizeof b286e,

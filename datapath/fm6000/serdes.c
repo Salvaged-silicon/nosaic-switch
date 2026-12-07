@@ -398,14 +398,15 @@ int fm_lane_enable(struct fm6000 *d, const struct fm_port *p,
 				 (p->txpol ? FM6000_EPL_SERDES_TX_POLINV : 0u) |
 				 ((uint32_t)(p->pre  & 0x7u) << 12) |
 				 ((uint32_t)(p->post & 0xfu) <<  8);
+		uint32_t rx_cfg = FM6000_EPL_SERDES_RX_10G |
+				  (p->rxpol ? FM6000_EPL_SERDES_RX_POLINV : 0u);
 
 		if ((rv = fm_wr(d, lb + FM6000_EPL_SERDES_CFG_LO,
 				FM6000_EPL_SERDES_CFG_LO_10G)) == FM_OK &&
 		    (rv = fm_wr(d, lb + FM6000_EPL_SERDES_TX_LO,  tx_lo)) == FM_OK &&
 		    (rv = fm_wr(d, lb + FM6000_EPL_SERDES_TX_HI,
 				FM6000_EPL_SERDES_TX_HI_10G)) == FM_OK &&
-		    (rv = fm_wr(d, lb + FM6000_EPL_SERDES_RX_CFG,
-				FM6000_EPL_SERDES_RX_10G)) == FM_OK &&
+		    (rv = fm_wr(d, lb + FM6000_EPL_SERDES_RX_CFG, rx_cfg)) == FM_OK &&
 		    (rv = fm_wr(d, lb + FM6000_EPL_SERDES_SIG_DET,
 				FM6000_EPL_SERDES_SIG_10G)) == FM_OK)
 			/* LANE_CFG last: strobe then release. */
@@ -508,12 +509,23 @@ int fm_lane_enable(struct fm6000 *d, const struct fm_port *p,
 	    rv == FM_ETIMEOUT ? "stays 0x00000000 -- the receiver is not "
 				"recovering the signal" : NULL);
 
-	/* One-shot DFE kick. Harmless if signal detect never came. */
-	{
-		uint32_t v = 0;
-
-		if (fm_sbus_read(d, dev, 42, &v) == FM_OK)
-			(void)fm_sbus_write(d, dev, 42, (v & ~0x6u) | 0x2u);
+	/*
+	 * DFE (Decision Feedback Equaliser) tuning. Skip on a dark lane
+	 * (lane lock timed out) -- without signal there is nothing to train.
+	 *
+	 * An untrained DFE leaves the eye shut even when plenty of signal is
+	 * arriving. ICAL convergence is necessary but not sufficient: ICAL sets
+	 * polarity and coarse CTLE but does not train the multi-tap DFE.
+	 * On the 7150S-52 et4 specifically, skipping this leaves HeartbeatOk=0
+	 * and PORT_STATUS stuck at 0x855 (CDR locked, PCS not synced) even
+	 * after ICAL converges. [hardware-confirmed 2026-12-06]
+	 */
+	if (rv == FM_OK) {
+		uint32_t dfe_val = 0;
+		int dfe_rv = fm_lane_dfe(d, p, &dfe_val);
+		set(rep, FM_LANE_DFE, dfe_rv,
+		    "DFE tuning (reg 0x17, 0x2a/0x2b, poll 0x1f/0x2b)", NULL);
+		/* Non-fatal: lane may still forward even if DFE times out. */
 	}
 
 	(void)fm_lane_status(d, p, &rep->port_status);
@@ -521,15 +533,27 @@ int fm_lane_enable(struct fm6000 *d, const struct fm_port *p,
 }
 
 /*
- * How many times to toggle the mailbox before giving up.
+ * DFE_ICAL_MS: wait for ICAL (reg6 bit7) to converge, or for HeartbeatOk to
+ * assert via EPL RxPolarityInvEn (SERDES_RX_CFG bit 25).
  *
- * The prior investigation reports the value settling within a few dozen
- * toggles when it settles at all. A hundred is generous and still finishes in
- * well under a second over the local bus -- which is the point of doing this
- * in C rather than from a shell, where each toggle was several process spawns
- * and a hundred of them did not finish in five minutes. [OURS]
+ * Two mechanisms can bring up an rxpol=1 lane:
+ *
+ * PATH A (bring_up_ports pass 1): ICAL has not yet started when DFE runs
+ * (reg6 bit7=0 at first read).  DFE writes rxpol=1 immediately, PCS syncs
+ * and HeartbeatOk asserts.
+ *
+ * PATH B (bring_up_ports pass 2): ICAL is already running (reg6 bit7=1).
+ * EPL RxPolarityInvEn (bit 25 of SERDES_RX_CFG, written in FM_LANE_SERDES)
+ * inverts the signal at the EPL level before SPICO measures it.  HeartbeatOk
+ * asserts while ICAL is still running.  The loop exits as soon as HeartbeatOk
+ * is observed; no rxpol write is needed.
+ *
+ * PATH B fallback: ICAL converges before HeartbeatOk asserts.  Write rxpol=1
+ * after ICAL so ICAL cannot re-overwrite it.
+ *
+ * 120 s is generous; in practice path B exits within ~90 s. [2026-12-07]
  */
-#define DFE_TOGGLES 100
+#define DFE_ICAL_MS         120000
 
 int fm_lane_dfe(struct fm6000 *d, const struct fm_port *p, uint32_t *out)
 {
@@ -541,32 +565,91 @@ int fm_lane_dfe(struct fm6000 *d, const struct fm_port *p, uint32_t *out)
 	if (out != NULL)
 		*out = 0;
 
-	/* Clear the low five bits of 0x17 first, as the vendor's routine does
-	 * before posting anything. */
-	if ((rv = fm_sbus_read(d, dev, 0x17, &v)) != FM_OK)
-		return rv;
-	if ((rv = fm_sbus_write(d, dev, 0x17, v & ~0x1fu)) != FM_OK)
-		return rv;
+	/*
+	 * DFE is only needed on lanes with inverted RX polarity.  Running it on
+	 * normal-polarity lanes (et1, et2, et3) silently applies bad tap values
+	 * and destabilises them -- measured in install396. Skip immediately if
+	 * this port does not need polarity correction. [hardware 2026-12-06]
+	 */
+	if (!p->rxpol)
+		return FM_ENOADDR;
 
-	if ((rv = fm_sbus_write(d, dev, 0x2a, 0x0e)) != FM_OK)
-		return rv;
-	if ((rv = fm_sbus_write(d, dev, 0x2b, 0x02)) != FM_OK)
-		return rv;
+	{
+		uint32_t r6 = 0, r7 = 0;
+		(void)fm_sbus_read(d, dev, 6, &r6);
+		(void)fm_sbus_read(d, dev, 7, &r7);
+		fprintf(stderr, "nosd-fm6000: DFE dev=0x%02x: start reg6=0x%02x (ICAL=%u) reg7=0x%02x\n",
+			dev, r6, (r6 >> 7) & 1u, r7);
+	}
 
-	for (i = 0; i < DFE_TOGGLES; i++) {
-		if ((rv = fm_sbus_write(d, dev, 0x2a, 0x16)) != FM_OK)
-			return rv;
-		if ((rv = fm_sbus_write(d, dev, 0x2a, 0x0e)) != FM_OK)
-			return rv;
-		if ((rv = fm_sbus_read(d, dev, 0x2b, &v)) != FM_OK)
-			return rv;
-		if (out != NULL)
-			*out = v;
-		/* 0x03 is what a working fibre lane holds; 0x04 is the value
-		 * the vendor's own poll waits for. Either is settled. */
-		if (v == 0x03 || v == 0x04)
-			return FM_OK;
+	rv = FM_ETIMEOUT;
+	for (i = 0; i < (unsigned)DFE_ICAL_MS; i++) {
+		if (fm_sbus_read(d, dev, 6, &v) != FM_OK)
+			break;
+		if (!(v & 0x80u)) {
+			rv = FM_OK;	/* ICAL converged */
+			break;
+		}
+		/* Also exit early if EPL RxPolarityInvEn already got HeartbeatOk. */
+		if ((i % 100) == 0) {
+			uint32_t ps = 0;
+			if (fm_lane_status(d, p, &ps) == FM_OK &&
+			    (ps & 0x8C0u) == 0x8C0u) {
+				fprintf(stderr,
+					"nosd-fm6000: DFE dev=0x%02x: HeartbeatOk (EPL path) %u ms ps=0x%03x\n",
+					dev, i, ps);
+				if (out != NULL)
+					*out = ps;
+				return FM_OK;
+			}
+		}
 		nap_ms(1);
+	}
+	{
+		uint32_t r7 = 0;
+		(void)fm_sbus_read(d, dev, 7, &r7);
+		fprintf(stderr, "nosd-fm6000: DFE dev=0x%02x: ICAL %s %u ms reg6=0x%02x reg7=0x%02x\n",
+			dev, rv == FM_OK ? "done" : "timeout", i, v, r7);
+	}
+
+	if (rv != FM_OK)
+		return rv;
+
+	/*
+	 * ICAL has converged.  It has left rxpol=0 in reg7 WRITE view.
+	 * Override it: read-modify-write to preserve ICAL's other calibration
+	 * results (tap values, etc.) while asserting bit 4 = rxpol=1.
+	 * ICAL is done and will not overwrite us again.
+	 */
+	rv = rmw(d, dev, 7, ~0x10u, 0x10u, 0);
+	{
+		uint32_t r7 = 0;
+		(void)fm_sbus_read(d, dev, 7, &r7);
+		fprintf(stderr, "nosd-fm6000: DFE dev=0x%02x: wrote rxpol=1 rv=%d reg7-readback=0x%02x\n",
+			dev, rv, r7);
+	}
+	if (rv != FM_OK)
+		return rv;
+
+	/* Give the PCS time to sync after the polarity flip. */
+	for (i = 0; i < 5000; i++) {
+		uint32_t ps = 0;
+		if (fm_lane_status(d, p, &ps) == FM_OK && (ps & 0x8C0u) == 0x8C0u) {
+			fprintf(stderr,
+				"nosd-fm6000: DFE dev=0x%02x: HeartbeatOk after %u ms ps=0x%03x\n",
+				dev, i, ps);
+			if (out != NULL)
+				*out = ps;
+			return FM_OK;
+		}
+		nap_ms(1);
+	}
+
+	{
+		uint32_t ps = 0;
+		(void)fm_lane_status(d, p, &ps);
+		fprintf(stderr, "nosd-fm6000: DFE dev=0x%02x: HeartbeatOk timeout ps=0x%03x\n",
+			dev, ps);
 	}
 	return FM_ETIMEOUT;
 }

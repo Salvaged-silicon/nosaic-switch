@@ -76,6 +76,7 @@ enum fm_lane_step {
 	FM_LANE_TXEQ,		/* regs 61, 62, 65 */
 	FM_LANE_DATAPATH,	/* reg 13: datapath enable */
 	FM_LANE_LOCK,		/* wait lane +0x38: receiver lock */
+	FM_LANE_DFE,		/* decision-feedback equaliser tuning */
 	FM_LANE__COUNT
 };
 
