@@ -8,8 +8,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 
+	"github.com/salvaged-silicon/nosaic-switch/internal/controller"
+	"github.com/salvaged-silicon/nosaic-switch/internal/frr"
 	nosdclient "github.com/salvaged-silicon/nosaic-switch/internal/nosd/client"
+	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
 
 // verify ports and verify routes: what Linux believes, set against what the
@@ -254,4 +258,53 @@ func verifyRoutes(c *nosdclient.Client) error {
 		return fmt.Errorf("%d route(s) the kernel has and the chip does not, and should", missing)
 	}
 	return nil
+}
+
+// verifyState cross-checks Desired state (from nosaicd's StateDB or saved
+// network.conf) against hardware ASIC state (nosd) and FRR EVPN state.
+func verifyState(c *nosdclient.Client) error {
+	var netText string
+	if _, err := os.Stat(controlSocketPath()); err == nil {
+		if b, err := controller.Dial(controlSocketPath()).Running(); err == nil && b.NetworkConf != "" {
+			netText = b.NetworkConf
+		}
+	}
+	if netText == "" {
+		if b, err := os.ReadFile(savedNetworkConfPath()); err == nil {
+			netText = string(b)
+		} else if b, err := os.ReadFile("/etc/nosaic/network.conf"); err == nil {
+			netText = string(b)
+		}
+	}
+	desired, _ := controller.ParseNetworkConf(netText)
+
+	vlans, err := c.VLANs()
+	if err != nil {
+		return fmt.Errorf("reading VLANs from nosd: %w", err)
+	}
+	var vxlanCfg *switchapi.VXLANConfig
+	if vx, verr := c.VXLAN(); verr == nil {
+		vxlanCfg = &vx
+	}
+	var frrVNIs []frr.EVPNVNI
+	if frr.Available() {
+		if out, ferr := frr.Exec("show evpn vni json"); ferr == nil {
+			if parsed, perr := frr.ParseEVPNVNIs([]byte(out)); perr == nil {
+				frrVNIs = parsed
+			}
+		}
+	}
+
+	drifts := controller.VerifyDrift(desired, vlans, vxlanCfg, frrVNIs)
+	if len(drifts) == 0 {
+		fmt.Println("state verified clean (desired <-> asic <-> frr)")
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "PLANE\tOBJECT\tEXPECTED\tACTUAL")
+	for _, d := range drifts {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", d.Plane, d.Object, d.Expected, d.Actual)
+	}
+	w.Flush()
+	return fmt.Errorf("%d drift(s) between desired state and switch planes", len(drifts))
 }

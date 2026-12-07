@@ -1,11 +1,15 @@
 package health
 
 import (
+	"context"
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/salvaged-silicon/nosaic-switch/internal/controller"
 	"github.com/salvaged-silicon/nosaic-switch/internal/nosd/mem"
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
@@ -77,6 +81,43 @@ func TestADatapathWithNoPortsIsNotHealthy(t *testing.T) {
 	if !strings.Contains(err.Error(), "no ports") {
 		t.Errorf("unhelpful message for the no-ports case: %v", err)
 	}
+}
+
+func TestCheckControllerHealthGate(t *testing.T) {
+	// Absent socket is a no-op (e.g. boards without nosaic serve).
+	if err := CheckController(filepath.Join(t.TempDir(), "missing.sock"), io.Discard); err != nil {
+		t.Fatalf("missing controller socket should skip cleanly: %v", err)
+	}
+
+	sock := filepath.Join(t.TempDir(), "nosaicd.sock")
+	ctrl := controller.New(controller.Options{Log: io.Discard})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ctrl.ServeUnix(ctx, sock) }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := controller.Dial(sock).Status(); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Unconverged controller must decline trial commit.
+	ctrl.DB.MarkConverged(42, errors.New("vlan 700 failed"))
+	if err := CheckController(sock, io.Discard); err == nil || !strings.Contains(err.Error(), "vlan 700 failed") {
+		t.Fatalf("expected unconverged controller to fail health check, got: %v", err)
+	}
+
+	// Converged controller must pass health check.
+	ctrl.DB.MarkConverged(42, nil)
+	if err := CheckController(sock, io.Discard); err != nil {
+		t.Fatalf("expected converged controller to pass health check, got: %v", err)
+	}
+
+	cancel()
+	<-done
 }
 
 // Ports configured up and none of them up is the definition of not forwarding.
