@@ -871,10 +871,14 @@ poweroff -f
 		 * A pass with nothing to do prints nothing, so a healthy switch
 		 * shows no periodic noise in its log.
 		 */
+		reconcileExec := "/bin/sh -c \"NOSAIC_NET_RECONCILE=30 NOSAIC_NET_WAIT=0 " +
+			"/etc/nosaic/apply-network.sh\""
+		if o.Arch.GoArch != "" {
+			reconcileExec = "/usr/bin/nosaic serve"
+		}
 		services = append(services, svcgen.Service{
-			Name: "network-reconcile",
-			Exec: "/bin/sh -c \"NOSAIC_NET_RECONCILE=30 NOSAIC_NET_WAIT=0 " +
-				"/etc/nosaic/apply-network.sh\"",
+			Name:    "network-reconcile",
+			Exec:    reconcileExec,
 			After:   []string{"network-config"},
 			Restart: "always",
 		})
