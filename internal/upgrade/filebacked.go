@@ -86,6 +86,7 @@ func Local() (Disk, error) {
 	// answer that cannot be wrong: whatever directory the initramfs mounted
 	// the active slot out of is the directory the next one belongs in.
 	st, err := readStateDir(dir)
+	foundFile := false
 	if err == nil {
 		active := strings.TrimSpace(st["active"])
 		if active == "" {
@@ -94,7 +95,26 @@ func Local() (Disk, error) {
 		for _, cand := range []string{bootloaderDir, data} {
 			if _, err := os.Stat(filepath.Join(cand, slotFileName(active))); err == nil {
 				d.Path = cand
+				foundFile = true
 				break
+			}
+		}
+	}
+	// If no file-backed slot image exists, check sysfs for real GPT slot
+	// partitions (nosaic-slot-a / nosaic-slot-b) so partitioned minimal boards
+	// (e.g. Dell S6000-ON) upgrade their GPT slots directly without falling
+	// back to writing a 64 MiB file onto the tiny /mnt/boot partition.
+	if !foundFile {
+		rootStart, hasRoot := rootPartitionStart()
+		dev, derr := findGPTDisk(sysBlockRoot, rootStart, hasRoot)
+		if derr != nil {
+			return Disk{}, derr
+		}
+		if dev != "" {
+			d.Path = dev
+			d.Files = false
+			if data == "/mnt/boot" {
+				d.OverlayDir = "/mnt/data"
 			}
 		}
 	}
@@ -292,24 +312,30 @@ func (d Disk) clearSlotOverlay(slot string) error {
 	if !d.fileBacked() && d.Data == "" {
 		return nil
 	}
-	dir := filepath.Join(d.dataDir(), "slot-"+slot)
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		// Nothing there. A slot that has never booted has no overlay, which is
-		// the normal case for a factory install.
-		return nil
+	dirs := []string{filepath.Join(d.dataDir(), "slot-"+slot)}
+	if d.OverlayDir != "" && d.OverlayDir != d.dataDir() {
+		dirs = append(dirs, filepath.Join(d.OverlayDir, "slot-"+slot))
 	}
-	for _, sub := range []string{"upper", "work"} {
-		p := filepath.Join(dir, sub)
-		if _, err := os.Stat(p); err != nil {
+	for _, dir := range dirs {
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 			continue
 		}
-		if err := os.RemoveAll(p); err != nil {
-			return fmt.Errorf("clearing slot %s's %s layer: %w", slot, sub, err)
+		for _, sub := range []string{"upper", "work"} {
+			p := filepath.Join(dir, sub)
+			if _, err := os.Stat(p); err != nil {
+				continue
+			}
+			if err := os.RemoveAll(p); err != nil {
+				return fmt.Errorf("clearing slot %s's %s layer: %w", slot, sub, err)
+			}
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				return err
+			}
+			d.logf("cleared slot %s's %s layer\n", slot, sub)
 		}
-		if err := os.MkdirAll(p, 0o755); err != nil {
+		if err := syncDir(dir); err != nil {
 			return err
 		}
-		d.logf("cleared slot %s's %s layer\n", slot, sub)
 	}
-	return syncDir(dir)
+	return nil
 }
