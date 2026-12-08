@@ -3506,10 +3506,11 @@ static int start_forwarding(struct fm6000 *d)
 				fc_mark(d, "299-cfg4-off");
 				bar0_mark(d, "cfg4-off");
 				ring_mark(d, "301-before-serdes");
-				/* install309: cold boot (SCD CHIP_RESET_N) wipes JSS/EPL state.
-				 * Re-run SerDes bring-up to restore front-panel links. LBUS-only;
-				 * BAR0 rescan follows below. */
-				bring_up_ports(d);
+				/* install309: bring_up_ports skipped here — calling it before
+				 * fm_replay_generate triggers a HARD FATAL (SRAM ECC wiped) that
+				 * kills the chip mid-replay.  The bring_up_ports at the end of
+				 * the boot sequence (after replay_generate) is sufficient. */
+				kmsg("nosd-fm6000: install309: late SerDes re-init skipped");
 				ring_mark(d, "301-after-serdes");
 				nap_ms(1000);
 				ring_mark(d, "301-after-serdes+1s");
@@ -4004,12 +4005,18 @@ static int start_forwarding(struct fm6000 *d)
 	}
 
 	/* Re-run FFU just before DMA init.  RESET_N (triggered by any chip
-	 * self-reset during the FATAL_COUNT stability wait above) wipes FFU SRAM.
-	 * pipeline_init() runs earlier (before the stability wait) and is itself
-	 * subject to those self-resets.  Running FFU here, after the chip has
-	 * been declared stable, ensures the forwarding rules survive into the
-	 * DMA-active window without being wiped by a subsequent self-reset. */
-	if (!g_player348) {
+	 * self-reset during the FATAL_COUNT stability wait above, or by the
+	 * SCD reset pulse in install286) wipes FFU SRAM.  pipeline_init() runs
+	 * earlier and is itself subject to those self-resets.  Running FFU here,
+	 * after the chip has been declared stable, ensures the forwarding rules
+	 * survive into the DMA-active window.
+	 *
+	 * g_player348=1 (fm_replay_generate ran) is NOT an excuse to skip this:
+	 * fm_replay_generate only loads a partial FFU (the routing scenario stage
+	 * via pipeline_ffu); fm_ffu_init restores the full 14 549-entry TCAM that
+	 * lets received frames be punted to the CPU.  Without it rx_frames = 0.
+	 * See ffu.c for the definitive description. */
+	{
 		int rv_ffu = fm_ffu_init(d);
 		if (rv_ffu != FM_OK) {
 			char buf_ffu[128];
@@ -4018,6 +4025,13 @@ static int start_forwarding(struct fm6000 *d)
 			kmsg(buf_ffu);
 		}
 	}
+	/* Re-run bring_up_ports when install286 ran: the SCD reset pulse in
+	 * that path drives RESET_N on the FM6000, resetting the EPL/SerDes
+	 * PLLs and SPICO ROM state.  Without this call the front-panel
+	 * SerDes remains in its post-reset default state and remote peers
+	 * cannot lock their CDRs (oper DOWN on the peer side). */
+	if (g_install286_ran)
+		bring_up_ports(d);
 	fc_mark(d, "pre-DMA");
 	bar0_mark(d, "pre-DMA");
 	if (d->pcie_regs) {
