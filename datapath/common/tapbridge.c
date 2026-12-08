@@ -129,6 +129,9 @@
 #include "gateway.h"
 
 #define TAP_MTU        9216
+/* Maximum IP MTU the tap bridge buffers can carry end-to-end: 14-byte Ethernet
+ * header + 4-byte 802.1Q tag + 4-byte tap_send headroom must fit in TAP_MTU. */
+#define TAP_MAX_IP_MTU (TAP_MTU - 14 - 4 - 4)
 #define MIN_FRAME      60
 /* Enough for every front-panel port on the largest board here, which is 52.
  * It was 8, sized for a two-port test on the 7050SX2, and a board asking for
@@ -1294,7 +1297,8 @@ int nosaic_tap_start(int unit, const struct tap_spec *specs, int n)
 		if (tap_frame_max(unit, specs[i].port, specs[i].mtu) != 0)
 			return -1;
 		taps[ntaps].vlan = specs[i].vlan;
-		taps[ntaps].mtu = specs[i].mtu;
+		if (specs[i].mtu > 0)
+			taps[ntaps].mtu = specs[i].mtu;
 		if (tap_vlan_setup(unit, &taps[ntaps], specs[i].vlan) != 0)
 			return -1;
 		printf("tap: %s <-> port %d\n", taps[ntaps].name, taps[ntaps].port);
@@ -1736,7 +1740,8 @@ int nosaic_tap_port_add(int unit, const char *name, int port, int vlan, int mtu,
 		return -1;
 	}
 	taps[slot].vlan = vlan;
-	taps[slot].mtu = mtu;
+	if (mtu > 0)
+		taps[slot].mtu = mtu;
 	if (tap_vlan_setup(unit, &taps[slot], vlan) != 0) {
 		close(taps[slot].fd);
 		taps[slot].fd = -1;
@@ -1780,6 +1785,183 @@ void nosaic_tap_port_del(int port, char *name_out, size_t name_len)
 		}
 	}
 	pthread_rwlock_unlock(&tap_lock);
+}
+
+static int set_if_mtu(const char *ifname, int mtu, char *err, size_t errlen)
+{
+	int sock;
+	struct ifreq ifr;
+
+	sock = socket(AF_INET, SOCK_DGRAM, 0);
+	if (sock < 0) {
+		snprintf(err, errlen, "socket(%s): %s", ifname, strerror(errno));
+		return -1;
+	}
+	memset(&ifr, 0, sizeof(ifr));
+	snprintf(ifr.ifr_name, IFNAMSIZ, "%s", ifname);
+	ifr.ifr_mtu = mtu;
+	if (ioctl(sock, SIOCSIFMTU, &ifr) != 0) {
+		int e = errno;
+		close(sock);
+		snprintf(err, errlen, "SIOCSIFMTU(%s, %d): %s", ifname, mtu, strerror(e));
+		return -1;
+	}
+	close(sock);
+	return 0;
+}
+
+/* Program frame_max on one hardware port. Accepts BCM_E_UNAVAIL like the boot
+ * path (tap_frame_max). Records old_fmax and whether a write occurred so the
+ * caller can roll back if the kernel ioctl fails. */
+static int set_port_fmax(int port, const char *name, int mtu,
+			 int *old_fmax, int *changed, char *err, size_t errlen)
+{
+	int cur = 0, rv;
+	int want = mtu + 14 + 4 + 4;
+
+	*old_fmax = 0;
+	*changed = 0;
+	if (bcm_port_frame_max_get(tap_unit, port, &cur) == BCM_E_NONE) {
+		*old_fmax = cur;
+		if (cur == want)
+			return 0;
+	}
+	rv = bcm_port_frame_max_set(tap_unit, port, want);
+	if (rv == BCM_E_UNAVAIL)
+		return 0;
+	if (rv != BCM_E_NONE) {
+		snprintf(err, errlen, "bcm_port_frame_max_set(%s, %d): %s",
+			 name, want, bcm_errmsg(rv));
+		return -1;
+	}
+	*changed = 1;
+	return 0;
+}
+
+int nosaic_tap_set_mtu(const char *name, int mtu, char *err, size_t errlen)
+{
+	int i, old_fmax = 0, changed = 0;
+	int lag_key = 0, lag_svc = 0;
+	bcm_pbmp_t lag_pbmp;
+
+	if (name == NULL || name[0] == '\0') {
+		snprintf(err, errlen, "port name is required");
+		return -1;
+	}
+	if (mtu < 68 || mtu > TAP_MAX_IP_MTU) {
+		snprintf(err, errlen, "MTU %d out of range (68..%d)", mtu, TAP_MAX_IP_MTU);
+		return -1;
+	}
+
+	/* 1. Front-panel physical port. */
+	pthread_rwlock_wrlock(&tap_lock);
+	for (i = 0; i < ntaps; i++) {
+		int cur_fmax = 0, grv;
+
+		if (taps[i].fd < 0 || strcmp(taps[i].name, name) != 0)
+			continue;
+		grv = bcm_port_frame_max_get(tap_unit, taps[i].port, &cur_fmax);
+		if (taps[i].mtu == mtu &&
+		    (grv == BCM_E_UNAVAIL || (grv == BCM_E_NONE && cur_fmax == mtu + 22))) {
+			pthread_rwlock_unlock(&tap_lock);
+			return 0;
+		}
+		if (set_port_fmax(taps[i].port, name, mtu, &old_fmax, &changed,
+				  err, errlen) != 0) {
+			pthread_rwlock_unlock(&tap_lock);
+			return -1;
+		}
+		if (set_if_mtu(name, mtu, err, errlen) != 0) {
+			if (changed && old_fmax > 0)
+				(void)bcm_port_frame_max_set(tap_unit, taps[i].port, old_fmax);
+			pthread_rwlock_unlock(&tap_lock);
+			return -1;
+		}
+		taps[i].mtu = mtu;
+		pthread_rwlock_unlock(&tap_lock);
+		printf("tap: %s mtu set to %d (fmax %d)\n", name, mtu, mtu + 22);
+		fflush(stdout);
+		return 0;
+	}
+	pthread_rwlock_unlock(&tap_lock);
+
+	/* 2. LAG (apply to every member port + the LAG tap po<N>). */
+	BCM_PBMP_CLEAR(lag_pbmp);
+	if (nosaic_lag_iface(name, &lag_key, &lag_pbmp, &lag_svc) == 0) {
+		bcm_port_t p;
+		int any_changed = 0;
+
+		pthread_rwlock_wrlock(&tap_lock);
+		BCM_PBMP_ITER(lag_pbmp, p) {
+			for (i = 0; i < ntaps; i++) {
+				if (taps[i].fd < 0 || taps[i].port != p)
+					continue;
+				if (set_port_fmax(p, taps[i].name, mtu, &old_fmax, &changed,
+						  err, errlen) != 0) {
+					pthread_rwlock_unlock(&tap_lock);
+					return -1;
+				}
+				if (taps[i].mtu != mtu) {
+					if (set_if_mtu(taps[i].name, mtu, err, errlen) != 0) {
+						if (changed && old_fmax > 0)
+							(void)bcm_port_frame_max_set(tap_unit, p, old_fmax);
+						pthread_rwlock_unlock(&tap_lock);
+						return -1;
+					}
+					taps[i].mtu = mtu;
+					any_changed = 1;
+				}
+				if (changed)
+					any_changed = 1;
+			}
+		}
+		pthread_rwlock_unlock(&tap_lock);
+
+		pthread_rwlock_wrlock(&svi_lock);
+		for (i = 0; i < nsvi; i++) {
+			if (svis[i].fd >= 0 && strcmp(svis[i].name, name) == 0) {
+				if (svis[i].mtu != mtu) {
+					if (set_if_mtu(name, mtu, err, errlen) != 0) {
+						pthread_rwlock_unlock(&svi_lock);
+						return -1;
+					}
+					svis[i].mtu = mtu;
+					any_changed = 1;
+				}
+				break;
+			}
+		}
+		pthread_rwlock_unlock(&svi_lock);
+		if (any_changed) {
+			printf("tap: %s (LAG) mtu set to %d\n", name, mtu);
+			fflush(stdout);
+		}
+		return 0;
+	}
+
+	/* 3. SVI tap (vlan<VID>). */
+	pthread_rwlock_wrlock(&svi_lock);
+	for (i = 0; i < nsvi; i++) {
+		if (svis[i].fd < 0 || strcmp(svis[i].name, name) != 0)
+			continue;
+		if (svis[i].mtu == mtu) {
+			pthread_rwlock_unlock(&svi_lock);
+			return 0;
+		}
+		if (set_if_mtu(name, mtu, err, errlen) != 0) {
+			pthread_rwlock_unlock(&svi_lock);
+			return -1;
+		}
+		svis[i].mtu = mtu;
+		pthread_rwlock_unlock(&svi_lock);
+		printf("tap: %s mtu set to %d\n", name, mtu);
+		fflush(stdout);
+		return 0;
+	}
+	pthread_rwlock_unlock(&svi_lock);
+
+	snprintf(err, errlen, "no such port \"%s\"", name);
+	return -1;
 }
 
 int nosaic_tap_svi_add(int vid, const char *name, unsigned char mac[6])

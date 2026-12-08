@@ -59,12 +59,16 @@ Both CLIs. Persisted as the setting `acl_<seq>`. [acl.md](acl.md).
     vlan del <vid>
     switchport <port> access <vid>
     switchport <port> trunk <vid>[,<vid>...] [native <vid>]
+    switchport <port> trunk add|del <vid>[,<vid>...]
     switchport <port> none
     svi add <vid>
     svi del <vid>
 
-Both CLIs. `switchport` states the port's whole membership. The same
-statements go in `network.conf`. [vlan.md](vlan.md).
+Both CLIs. `switchport access`, `trunk <vid,...>`, `tunnel`, and `none` state
+the port's whole membership and are the forms that belong in `network.conf`.
+`switchport <port> trunk add|del <vid,...>` (Go CLI) are incremental interactive
+helpers that preserve the port's other memberships and refuse to silently retag
+an existing untagged (native/access) VLAN. [vlan.md](vlan.md).
 
 ### LAGs
 
