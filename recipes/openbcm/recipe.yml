@@ -69,6 +69,30 @@ build:
     - LINUX_MAKE_USER=1
     - LINUX_MAKE_SHARED_LIB=0
     - SHAREDLIBVER=1
+    # phy84328.c (BCM84328 retimer driver) gates its own local-fault
+    # suppression on this define: without it, SOC_MAC_CONTROL_FAULT_LOCAL_
+    # ENABLE is never cleared while a cage's RX is still training, so the
+    # MAC reports LOCAL_FAULT straight through an ordinary CDR-lock-then-
+    # settle sequence instead of only once it genuinely fails to link. The
+    # SDK does not define this by default on any platform -- confirmed by
+    # grepping the whole tree -- so a board that needs it has to ask, which
+    # this board does: a 40G cage here (port 53, SR4/fiber) shows real RX
+    # adaptation and a LOCAL fault that never clears, while the same cage
+    # under stock NX-OS links. ADD_TO_CFLAGS is the SDK's own hook for this
+    # (systems/linux/user/common/Makefile: CFLAGS += $(ADD_TO_CFLAGS)).
+    #
+    # ⚠ THAT SAME MAKEFILE ALSO APPENDS TO ADD_TO_CFLAGS, AND A COMMAND-LINE
+    # ASSIGNMENT WINS OVER ITS `+=` SILENTLY.
+    #
+    # Line ~292 there does `ADD_TO_CFLAGS += -DLINUX_SAL_DMA_ALLOC_OVERRIDE`,
+    # which renames the SDK's own sal_dma_alloc/sal_dma_free so they don't
+    # collide with the ones our bde.c provides. GNU Make gives a command-line
+    # variable assignment priority over every in-makefile assignment to the
+    # same name, `+=` included, with no warning -- so setting ADD_TO_CFLAGS
+    # here to just our define silently drops that rename, and linking
+    # nosd-td2 fails with "multiple definition of `sal_dma_alloc'" against
+    # libsal_core_plat.a. Both defines have to be given here together.
+    - ADD_TO_CFLAGS=-DLINUX_SAL_DMA_ALLOC_OVERRIDE -DSW_RX_LOS_FLAP_CHECK
     # Both, in this order, as the working build on this hardware does.
     # user_libs alone builds only systems/bde/linux/user and produces no SDK
     # libraries at all -- it succeeds having compiled nothing, which is worse

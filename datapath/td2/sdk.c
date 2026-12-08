@@ -848,6 +848,7 @@ static void bring_up_40g(int unit, bcm_port_t port)
 	{
 		bcm_port_if_t have_if;
 		int have_speed = 0, have_duplex = 0, have_an = 0, wrote = 0;
+		int want_cr4;
 
 		/*
 		 * ⚠ DO NOT bcm_port_probe A CAGE HERE. IT UNDOES THE FIRMWARE.
@@ -903,14 +904,50 @@ static void bring_up_40g(int unit, bcm_port_t port)
 		 * them is ours to second-guess; the sibling board reached the same
 		 * conclusion the hard way and stopped writing this at all.
 		 */
+		/*
+		 * ⚠ THE CHIP'S OWN "ALREADY 40G" DEFAULT IS SR4, EVEN FOR A
+		 * CAGE WIRED WITH A DAC.
+		 *
+		 * The comment above is correct for every cage with an SR4/AOC
+		 * optic -- SR4 (28) is what the chip brings a cage up as, and
+		 * leaving it alone is right. It stops being right for a cage
+		 * that is permanently wired with a passive copper DAC: the chip
+		 * still defaults to SR4 there too (confirmed live: port 49
+		 * reads "interface 28 is 40G already, left alone" at boot, on
+		 * a cage that only ever carries a DAC), and SR4 on a DAC cage
+		 * is a real mismatch that the "already 40G" check cannot see,
+		 * because SR4 passes if_is_40g().
+		 *
+		 * There is no live module/medium read in this driver to settle
+		 * CR4 vs SR4 per cage automatically (that is what NX-OS's own,
+		 * richer driver does -- its `show interface transceiver`
+		 * correctly names the DAC and the chip there runs that same
+		 * cage as CR4). Short of porting that detection, which port is
+		 * wired which way is a fact about this board's cabling, not
+		 * about the silicon, so it is declared the same way the
+		 * retimer tuning and the port map itself are: a property this
+		 * board's own config supplies, not a default this code guesses
+		 * at. `qsfp_cr4_<port>=1` means "this cage is a DAC; put it in
+		 * CR4 even if the chip is already satisfied with SR4."
+		 */
+		{
+			char key[32];
+			snprintf(key, sizeof(key), "qsfp_cr4_%d", port);
+			want_cr4 = nosaic_props_get_unit(key, unit) != NULL;
+		}
+
 		if (bcm_port_interface_get(unit, port, &have_if) == BCM_E_NONE &&
-		    !if_is_40g(have_if)) {
-			/* Not a 40G interface at all, which is a real mismatch. SR4
-			 * rather than a generic choice because that is what this
-			 * board's own serdes_fiber_pref says the cages are. */
-			rv = bcm_port_interface_set(unit, port, BCM_PORT_IF_SR4);
-			printf("port %d: interface %d is not 40G -> SR4 (rv %d)\n",
-			       port, have_if, rv);
+		    (!if_is_40g(have_if) ||
+		     (want_cr4 && have_if != BCM_PORT_IF_CR4))) {
+			bcm_port_if_t want = want_cr4 ? BCM_PORT_IF_CR4 : BCM_PORT_IF_SR4;
+			/* Not a 40G interface at all, or a DAC cage the chip left
+			 * at its SR4 default: a real mismatch either way. SR4 is
+			 * the fallback because that is what this board's own
+			 * serdes_fiber_pref says the cages are by default; CR4 is
+			 * only ever explicit, from qsfp_cr4_<port> above. */
+			rv = bcm_port_interface_set(unit, port, want);
+			printf("port %d: interface %d -> %s (rv %d)\n",
+			       port, have_if, want_cr4 ? "CR4" : "SR4", rv);
 			wrote++;
 		} else {
 			printf("port %d: interface %d is 40G already, left alone\n",

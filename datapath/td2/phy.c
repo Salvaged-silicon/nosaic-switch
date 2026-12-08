@@ -497,10 +497,33 @@ static void phy_cage_tune(int unit, int port, uint16 addr);
 int nosaic_phy_cage_enable(int unit, int port)
 {
 	uint16 addr = 0, v = 0;
+	bcm_port_if_t iface;
 
 	if (soc_phy_cfg_addr_get(unit, port, 0, &addr) < 0 || addr == 0) {
 		return -1;
 	}
+
+	/*
+	 * ⚠ BIT 15 IS AN SR4/OPTICAL ENABLE, NOT A GENERIC "CAGE ON" BIT.
+	 *
+	 * Found doing the DAC-cabled cage (port 49, CR4) the same correlation
+	 * this function's header comment describes for an SR4 cage: dump this
+	 * register under NX-OS with that cage UP. There, bit 15 reads clear
+	 * (1.0xc8e4 = 0x0cc4) -- the opposite of the SR4 finding above
+	 * (0x8cc4) on the same board, same register, both cages linked. Live
+	 * capture, same box, same boot: port 49 (CR4, up) = 0x0cc4; port 53
+	 * (SR4, up) = 0x8cc4. Forcing the bit on every 40G cage regardless of
+	 * interface, as this function used to, sets it on CR4 too -- which is
+	 * not what the vendor OS does for that mode, and the leading
+	 * explanation for why port 49 stayed dark under every other fix tried
+	 * (the retimer tuning in phy_cage_tune reads back correct either way).
+	 */
+	if (bcm_port_interface_get(unit, port, &iface) == BCM_E_NONE &&
+	    iface == BCM_PORT_IF_CR4) {
+		phy_cage_tune(unit, port, addr);
+		return 0;
+	}
+
 	if (soc_miimc45_read(unit, addr, 1, PHY_84328_CAGE_ENABLE_REG, &v) < 0) {
 		printf("phy: port %d: cannot read the cage enable register; "
 		       "this cage will not link\n", port);
