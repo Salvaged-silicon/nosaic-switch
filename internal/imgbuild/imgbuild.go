@@ -861,10 +861,11 @@ poweroff -f
 		 * silently stops routing at a moment nothing logged -- which is how
 		 * it was found: twice, both times read as something else.
 		 *
-		 * So this asks what the state IS on a timer rather than waiting for
-		 * an event, which is the same conclusion the 7050TX-64's port
-		 * hotplug reached: an event can be missed entirely, and reacting to
-		 * one is not enough on its own.
+		 * So kernel state (apply_vrfs, apply_ifaces, apply_routes) is
+		 * level-triggered on a timer -- asking what the state IS and putting
+		 * back anything missing -- while datapath CLI state (apply_vlans,
+		 * apply_ports) is re-applied (and retried until converged) when nosd
+		 * restarts, so healthy live CLI edits are never overwritten every 30s.
 		 *
 		 * NOSAIC_NET_WAIT=0 because the waiting was the boot-time job and
 		 * is already over; this converges in one pass and then reconciles.

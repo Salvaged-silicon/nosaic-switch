@@ -74,15 +74,19 @@ POLL_SECS=5
 # addresses only until the first time the daemon exits, and an operator sees a
 # box that boots correctly and later routes nothing, with no event to point at.
 #
-# So the answer is a timer rather than an event: ask what the state IS and put
-# back whatever is missing. That is the same conclusion the 7050TX-64's
-# hotplug work reached about ports -- level-triggered, not edge-triggered,
-# because the event can be missed entirely and the state cannot.
-#
-# Re-running is free by construction. apply_ifaces() skips anything already in
-# the state the file asks for -- that test is load-bearing and documented
+# So kernel state (apply_vrfs, apply_ifaces, apply_routes) stays level-triggered
+# on a timer: ask what the kernel state IS and put back whatever is missing.
+# Re-running those is free by construction: apply_ifaces() skips anything already
+# in the state the file asks for -- that test is load-bearing and documented
 # below -- and apply_routes() skips a route already installed, so a pass with
 # nothing to do prints nothing and touches nothing.
+#
+# Datapath CLI state (apply_vlans, apply_ports -- VLANs, switchports, LAGs,
+# MLAG, STP, VXLAN, port admin) is different: re-running full-state switchport
+# and lag commands on every tick would silently overwrite live operator CLI
+# edits within 30 s. Those passes therefore run on initial convergence and
+# whenever nosd restarts (new supervisor/oldest PID), retrying on every tick
+# until nosd answers and all configured interfaces have converged.
 #
 # Unset means converge once and exit, which is what the boot-time oneshot
 # wants. A number means keep going, that many seconds apart.
@@ -504,6 +508,58 @@ while read -r kind dest via gw rest; do
 done < "$CONF"
 }
 
+# Return the PID of the running nosd daemon, or "" if none is running.
+# Prefer the init supervisor (s6-svstat or systemctl) so short-lived forked
+# children (e.g. system()/popen() before exec) are never mistaken for a new
+# nosd instance; fall back to the oldest matching /proc entry by starttime.
+nosd_pid() {
+    svcdir="${NOSAIC_S6_NOSD_DIR:-/run/service/nosd}"
+    if command -v s6-svstat >/dev/null 2>&1 && [ -d "$svcdir" ]; then
+        p=$(s6-svstat -p "$svcdir" 2>/dev/null || true)
+        case "$p" in
+            ""|*[!0-9]*) ;;
+            *) [ "$p" -gt 0 ] 2>/dev/null && { echo "$p"; return 0; } ;;
+        esac
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        p=$(systemctl show -p MainPID --value nosd 2>/dev/null || true)
+        case "$p" in
+            ""|0|*[!0-9]*) ;;
+            *) echo "$p"; return 0 ;;
+        esac
+    fi
+    best_pid=""
+    best_start=""
+    for p in /proc/[0-9]*/comm; do
+        [ -r "$p" ] || continue
+        comm=""
+        { read -r comm < "$p"; } 2>/dev/null || continue
+        case "$comm" in
+            nosd|nosd-*)
+                pid=${p#/proc/}
+                pid=${pid%/comm}
+                statfile="/proc/$pid/stat"
+                st=""
+                { read -r st < "$statfile"; } 2>/dev/null || continue
+                # Field 22 of /proc/<pid>/stat (after closing ")" of comm) is starttime.
+                after=${st##*) }
+                start=$(echo "$after" | awk '{print $20}')
+                case "$start" in ""|*[!0-9]*) continue ;; esac
+                if [ -z "$best_start" ] || [ "$start" -lt "$best_start" ]; then
+                    best_start="$start"
+                    best_pid="$pid"
+                fi
+                ;;
+        esac
+    done
+    [ -n "$best_pid" ] && echo "$best_pid"
+    return 0
+}
+
+# Capture the baseline nosd PID BEFORE initial convergence so a crash during
+# the first pass is detected on the very first reconcile tick.
+LAST_NOSD_PID=$(nosd_pid)
+
 ABSENT=$(mktemp 2>/dev/null || echo /tmp/nosaic-net-absent)
 deadline=$(( $(date +%s) + WAIT_SECS ))
 announced=""
@@ -547,8 +603,10 @@ apply_routes
 apply_vlans
 apply_ifaces >/dev/null 2>&1 || :
 
+NEED_DATAPATH_REAPPLY=0
 if [ -s "$ABSENT_FINAL" ]; then
     say "never appeared after ${WAIT_SECS}s: $(tr "\n" " " < "$ABSENT_FINAL")"
+    NEED_DATAPATH_REAPPLY=1
 fi
 rm -f "$ABSENT_FINAL"
 
@@ -581,14 +639,34 @@ if [ "$RECONCILE_SECS" -gt 0 ] 2>/dev/null; then
     say "reconciling every ${RECONCILE_SECS}s"
     while : ; do
         sleep "$RECONCILE_SECS"
-        # NOT silenced. A pass with nothing to do already prints nothing,
-        # so anything this says is an address or a route that had gone --
-        # which is the one thing an operator needs to see in the log.
+        # Kernel state stays level-triggered on every pass (idempotent, silent
+        # when already converged, restores flushed routes / late interfaces /
+        # boards without nosd).
         apply_vrfs
-        apply_vlans
-        apply_ifaces || :
+        apply_ifaces
+        missing=$?
         apply_routes
-        apply_ports
+
+        # Datapath CLI state (apply_vlans / apply_ports) only runs when nosd
+        # restarts (or initial convergence had absent ports), and keeps retrying
+        # on subsequent ticks until nosd answers and all interfaces converge so
+        # live operator CLI edits are never overwritten while nosd is healthy.
+        CUR_NOSD_PID=$(nosd_pid)
+        if [ -n "$CUR_NOSD_PID" ] && [ "$CUR_NOSD_PID" != "$LAST_NOSD_PID" ]; then
+            LAST_NOSD_PID="$CUR_NOSD_PID"
+            NEED_DATAPATH_REAPPLY=1
+            say "nosd restarted (pid $CUR_NOSD_PID), re-applying datapath state"
+        fi
+        if [ "$NEED_DATAPATH_REAPPLY" -ne 0 ]; then
+            apply_vlans
+            apply_ifaces
+            missing=$?
+            apply_routes
+            apply_ports
+            if [ "$missing" -eq 0 ] && { ! command -v nosaic >/dev/null 2>&1 || nosaic show caps >/dev/null 2>&1; }; then
+                NEED_DATAPATH_REAPPLY=0
+            fi
+        fi
     done
 fi
 `
