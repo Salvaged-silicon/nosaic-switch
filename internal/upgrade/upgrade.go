@@ -80,16 +80,118 @@ type Disk struct {
 // silently rolled back on every single boot.
 func (d Disk) Override(path string) Disk {
 	d.Path = path
+	if fi, err := os.Stat(path); err == nil && fi.Mode()&os.ModeDevice != 0 {
+		d.Files = false
+	}
 	return d
 }
 
 type partition struct {
-	Start int64  `json:"start"`
-	Size  int64  `json:"size"`
-	Name  string `json:"name"`
+	Start   int64  `json:"start"`
+	Size    int64  `json:"size"`
+	Name    string `json:"name"`
+	DevPath string `json:"-"`
+}
+
+// sysBlockRoot is the sysfs block directory, overridden in unit tests.
+var sysBlockRoot = "/sys/block"
+
+// readSysfsPartitions reads a block device's partition table from Linux sysfs
+// (/sys/block/<disk>/<part>/{start,size,uevent}) so online upgrades on minimal
+// images work without sfdisk installed.
+func readSysfsPartitions(sysRoot, devPath string) ([]partition, bool, error) {
+	base := filepath.Base(devPath)
+	diskDir := filepath.Join(sysRoot, base)
+	fi, err := os.Stat(diskDir)
+	if err != nil || !fi.IsDir() {
+		return nil, false, nil
+	}
+	entries, err := os.ReadDir(diskDir)
+	if err != nil {
+		return nil, true, err
+	}
+	var parts []partition
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), base) || e.Name() == base {
+			continue
+		}
+		pdir := filepath.Join(diskDir, e.Name())
+		startBytes, err1 := os.ReadFile(filepath.Join(pdir, "start"))
+		sizeBytes, err2 := os.ReadFile(filepath.Join(pdir, "size"))
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		start, err1 := strconv.ParseInt(strings.TrimSpace(string(startBytes)), 10, 64)
+		size, err2 := strconv.ParseInt(strings.TrimSpace(string(sizeBytes)), 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		p := partition{
+			Start:   start,
+			Size:    size,
+			DevPath: filepath.Join("/dev", e.Name()),
+		}
+		if ue, err := os.ReadFile(filepath.Join(pdir, "uevent")); err == nil {
+			for _, line := range strings.Split(string(ue), "\n") {
+				if k, v, ok := strings.Cut(line, "="); ok {
+					switch k {
+					case "PARTNAME":
+						p.Name = strings.TrimSpace(v)
+					case "DEVNAME":
+						if dv := strings.TrimSpace(v); dv != "" {
+							p.DevPath = filepath.Join("/dev", dv)
+						}
+					}
+				}
+			}
+		}
+		parts = append(parts, p)
+	}
+	// Sort by sector start so fallback partition indices match disk order.
+	for i := 0; i < len(parts); i++ {
+		for j := i + 1; j < len(parts); j++ {
+			if parts[j].Start < parts[i].Start {
+				parts[i], parts[j] = parts[j], parts[i]
+			}
+		}
+	}
+	return parts, true, nil
+}
+
+// findGPTDisk scans sysfs for a block device containing a NOSaic GPT slot
+// partition (nosaic-slot-a or nosaic-slot-b) and returns its /dev path.
+func findGPTDisk(sysRoot string) string {
+	entries, err := os.ReadDir(sysRoot)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, "loop") || strings.HasPrefix(name, "ram") {
+			continue
+		}
+		parts, ok, err := readSysfsPartitions(sysRoot, filepath.Join("/dev", name))
+		if err != nil || !ok {
+			continue
+		}
+		for _, p := range parts {
+			if p.Name == "nosaic-slot-a" || p.Name == "nosaic-slot-b" {
+				return filepath.Join("/dev", name)
+			}
+		}
+	}
+	return ""
 }
 
 func (d Disk) partitions() ([]partition, error) {
+	if parts, ok, err := readSysfsPartitions(sysBlockRoot, d.Path); ok {
+		if err != nil {
+			return nil, fmt.Errorf("reading sysfs partitions of %s: %w", d.Path, err)
+		}
+		if len(parts) > 0 {
+			return parts, nil
+		}
+	}
 	out, err := exec.Command("sfdisk", "--json", d.Path).Output()
 	if err != nil {
 		return nil, fmt.Errorf("reading the partition table of %s: %w", d.Path, err)
@@ -223,14 +325,27 @@ func Install(d Disk, slot, image string) error {
 			float64(fi.Size())/(1<<20), slot, float64(limit)/(1<<20))
 	}
 
-	dst, err := os.OpenFile(d.Path, os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
+	var dst *os.File
+	if target.DevPath != "" {
+		if _, statErr := os.Stat(target.DevPath); statErr == nil {
+			dst, err = os.OpenFile(target.DevPath, os.O_WRONLY, 0o644)
+			if err != nil {
+				return err
+			}
+			d.logf("writing slot %s to %s (%.1f MiB)\n", slot, target.DevPath, float64(fi.Size())/(1<<20))
+		}
+	}
+	if dst == nil {
+		dst, err = os.OpenFile(d.Path, os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		if _, err := dst.Seek(target.Start*512, io.SeekStart); err != nil {
+			dst.Close()
+			return err
+		}
 	}
 	defer dst.Close()
-	if _, err := dst.Seek(target.Start*512, io.SeekStart); err != nil {
-		return err
-	}
 	if _, err := io.Copy(dst, src); err != nil {
 		return err
 	}
@@ -388,9 +503,22 @@ func debugfsRun(fsPath string, write bool, request string) (string, error) {
 	return string(out), nil
 }
 
-func (d Disk) readState() (map[string]string, error) {
+func (d Disk) mountedStateDir() string {
 	if d.fileBacked() {
-		return readStateDir(filepath.Join(d.dataDir(), "boot"))
+		return filepath.Join(d.dataDir(), "boot")
+	}
+	if d.Data != "" {
+		p := filepath.Join(d.Data, "boot")
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+func (d Disk) readState() (map[string]string, error) {
+	if dir := d.mountedStateDir(); dir != "" {
+		return readStateDir(dir)
 	}
 	out := map[string]string{}
 	err := d.withData(false, func(fs string) error {
@@ -419,8 +547,8 @@ func (d Disk) readState() (map[string]string, error) {
 }
 
 func (d Disk) writeState(files map[string]string) error {
-	if d.fileBacked() {
-		return writeStateDir(filepath.Join(d.dataDir(), "boot"), files)
+	if dir := d.mountedStateDir(); dir != "" {
+		return writeStateDir(dir, files)
 	}
 	return d.withData(true, func(fs string) error {
 		for name, content := range files {
