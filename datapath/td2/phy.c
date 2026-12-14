@@ -520,6 +520,7 @@ int nosaic_phy_cage_enable(int unit, int port)
 	 */
 	if (bcm_port_interface_get(unit, port, &iface) == BCM_E_NONE &&
 	    iface == BCM_PORT_IF_CR4) {
+		printf("phy: port %d: CR4 cage, retimer tune only\n", port);
 		phy_cage_tune(unit, port, addr);
 		return 0;
 	}

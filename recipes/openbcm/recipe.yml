@@ -92,8 +92,17 @@ build:
     # here to just our define silently drops that rename, and linking
     # nosd-td2 fails with "multiple definition of `sal_dma_alloc'" against
     # libsal_core_plat.a. Both defines have to be given here together.
-    - ADD_TO_CFLAGS=-DLINUX_SAL_DMA_ALLOC_OVERRIDE -DSW_RX_LOS_FLAP_CHECK
-    # Both, in this order, as the working build on this hardware does.
+    #
+    # ⚠ THE SAME RULE ALSO CLOBBERS THIS RECIPE'S OWN env.ADD_TO_CFLAGS BELOW.
+    #
+    # A command-line make variable (what `targets:` entries become, per
+    # internal/pkgbuild/build.go) outranks an environment variable of the
+    # same name too -- not just an in-makefile one -- so the -Wno-* warning
+    # suppressions in build.env further down never reach the compiler for
+    # this platform; they're silently replaced by this line, not added to
+    # it. They have to be repeated here, in the one assignment that wins.
+    - ADD_TO_CFLAGS=-DLINUX_SAL_DMA_ALLOC_OVERRIDE -DSW_RX_LOS_FLAP_CHECK -Wno-error -Wno-cpp -Wno-address-of-packed-member -Wno-stringop-overflow -Wno-stringop-truncation -Wno-array-bounds
+    # Both defines, and all the warning suppressions, in this one assignment.
     # user_libs alone builds only systems/bde/linux/user and produces no SDK
     # libraries at all -- it succeeds having compiled nothing, which is worse
     # than failing. bcm is what pulls in libsoc, libbcm and the chip archives.
@@ -223,6 +232,13 @@ build:
 
   env:
     # A decade of new diagnostics on code that cannot be revised upstream.
+    #
+    # This reaches the powerpc and armhf arch builds above, neither of which
+    # sets ADD_TO_CFLAGS on the command line. It does NOT reach the default
+    # x86-64-fc28 build: that target block's own ADD_TO_CFLAGS= entry wins
+    # over this environment variable (same command-line-beats-env rule as
+    # the comment on that line explains), so these flags are repeated there
+    # too, in the one assignment that actually applies for that platform.
     ADD_TO_CFLAGS: >-
       -Wno-error -Wno-cpp -Wno-address-of-packed-member
       -Wno-stringop-overflow -Wno-stringop-truncation -Wno-array-bounds
