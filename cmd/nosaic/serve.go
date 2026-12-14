@@ -16,10 +16,19 @@ import (
 	nosdclient "github.com/salvaged-silicon/nosaic-switch/internal/nosd/client"
 )
 
+func controlSocketPath() string {
+	if s := os.Getenv("NOSAICD_SOCKET"); s != "" {
+		return s
+	}
+	return controller.DefaultControlSocket
+}
+
 func serveCmd(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	confPath := fs.String("config", "", "network.conf path (default: /mnt/data/config/network.conf, fallback /etc/nosaic/network.conf)")
+	frrPath := fs.String("frr-config", savedFRRConfPath(), "frr.conf path")
 	sockPath := fs.String("socket", os.Getenv("NOSD_SOCKET"), "nosd control socket path")
+	ctlSock := fs.String("ctl-socket", controlSocketPath(), "nosaicd Unix control socket path")
 	pollEvery := fs.Duration("poll", 5*time.Second, "interval to check for nosd restarts")
 	once := fs.Bool("once", false, "reconcile once and exit")
 	if err := fs.Parse(args); err != nil {
@@ -36,7 +45,9 @@ func serveCmd(args []string) error {
 	}
 
 	ctrl := controller.New(controller.Options{
-		ConfigPath: cfgFile,
+		ConfigPath:    cfgFile,
+		FRRConfigPath: *frrPath,
+		ControlSocket: *ctlSock,
 		DialSwitch: func() (controller.SwitchClient, io.Closer, error) {
 			c, err := nosdclient.Dial(*sockPath)
 			if err != nil {
@@ -60,6 +71,17 @@ func serveCmd(args []string) error {
 		return ctrl.ReconcileOnce(ctx)
 	}
 
-	fmt.Printf("nosaic serve: watching %s (poll %s)\n", cfgFile, pollEvery.String())
-	return ctrl.Run(ctx)
+	fmt.Printf("nosaic serve: watching %s (ctl %s, poll %s)\n", cfgFile, *ctlSock, pollEvery.String())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- ctrl.ServeUnix(ctx, *ctlSock)
+	}()
+
+	runErr := ctrl.Run(ctx)
+	stop()
+	srvErr := <-errCh
+	if runErr != nil {
+		return runErr
+	}
+	return srvErr
 }
