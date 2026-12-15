@@ -3,6 +3,7 @@ package nosd_test
 import (
 	"errors"
 	"net/netip"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -123,5 +124,63 @@ func TestRoutesRoundTrip(t *testing.T) {
 	// correct and quietly halve the paths, which is the ECMP bug again.
 	if len(got[0].NextHops) != 2 {
 		t.Fatalf("expected 2 next-hops, got %d", len(got[0].NextHops))
+	}
+}
+
+// A long-lived persistent client (such as `nosaic gnmi run`) holding its
+// socket open must never block subsequent clients (CLI, `upgrade confirm`).
+func TestConcurrentPersistentClients(t *testing.T) {
+	sw := mem.New(mem.Config{Ports: 4, Caps: mem.DefaultCaps()})
+	sock := filepath.Join(t.TempDir(), "nosd.sock")
+	go func() { _ = server.New(sw, nil).Listen(sock) }()
+
+	var persistent *client.Client
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := client.Dial(sock)
+		if err == nil {
+			persistent = c
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("nosd did not start: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	defer persistent.Close()
+
+	// Issue one query on persistent client and leave it open idle.
+	if _, err := persistent.Ports(); err != nil {
+		t.Fatalf("persistent client initial query failed: %v", err)
+	}
+
+	// Second client must connect and complete queries immediately.
+	second, err := client.Dial(sock)
+	if err != nil {
+		t.Fatalf("second client blocked by persistent client: %v", err)
+	}
+	defer second.Close()
+	if ports, err := second.Ports(); err != nil || len(ports) != 4 {
+		t.Fatalf("second client Ports() failed: ports=%d err=%v", len(ports), err)
+	}
+}
+
+// Compile and run datapath/common/query_test.c against querysrv.h so the C
+// datapath's multi-client /run/nosd.sock loop is regression-tested in CI.
+func TestCQueryMultiClient(t *testing.T) {
+	cc, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("no C compiler in PATH")
+	}
+	commonDir := filepath.Join("..", "..", "datapath", "common")
+	bin := filepath.Join(t.TempDir(), "query_test")
+	cmd := exec.Command(cc, "-Wall", "-Wextra", "-I", commonDir, "-pthread",
+		"-o", bin, filepath.Join(commonDir, "query_test.c"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("compile query_test.c failed: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("query_test failed: %v\n%s", err, out)
 	}
 }
