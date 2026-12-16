@@ -8,6 +8,10 @@ FROM ${UBUNTU_REF}
 
 ARG GO_VERSION=1.27.0
 ARG GO_SHA256=675c26c449cbb18fc24b74650de1eabbae6e16f64326fd85a283fb3b58280685
+ARG BUF_VERSION=1.57.0
+ARG BUF_SHA256=2fa1a660de1d94eb975e49b89ef9ab5c2f9f58d26da518eecec22375351180a7
+ARG PROTOC_GEN_GO_VERSION=v1.36.11
+ARG PROTOC_GEN_CONNECT_GO_VERSION=v1.21.1
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV LANG=C.UTF-8
@@ -66,6 +70,18 @@ RUN curl -fsSL -o /tmp/go.tar.gz \
  && rm /tmp/go.tar.gz
 ENV PATH=/usr/local/go/bin:/root/go/bin:$PATH
 ENV GOTOOLCHAIN=local
+
+# buf + local Go/Connect protoc plugins, installed into /usr/local/bin so they
+# are baked into the builder image and never shadowed by the /root/go/pkg/mod
+# volume mount. Using local plugins keeps `make proto` and `make check` offline
+# and deterministic.
+RUN curl -fsSL -o /usr/local/bin/buf \
+      "https://github.com/bufbuild/buf/releases/download/v${BUF_VERSION}/buf-Linux-x86_64" \
+ && echo "${BUF_SHA256}  /usr/local/bin/buf" | sha256sum -c - \
+ && chmod +x /usr/local/bin/buf \
+ && GOBIN=/usr/local/bin go install "google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}" \
+ && GOBIN=/usr/local/bin go install "connectrpc.com/connect/cmd/protoc-gen-connect-go@${PROTOC_GEN_CONNECT_GO_VERSION}" \
+ && rm -rf /root/go/pkg /root/.cache/go-build
 
 # The repository is bind-mounted from a host whose UID need not match the
 # container's. Without this, every git invocation inside the container fails

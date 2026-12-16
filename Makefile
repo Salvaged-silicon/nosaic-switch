@@ -94,6 +94,10 @@ builder:
 	  --build-arg UBUNTU_REF=$(UBUNTU_REF) \
 	  --build-arg GO_VERSION=$(GO_VERSION) \
 	  --build-arg GO_SHA256=$(GO_SHA256) \
+	  --build-arg BUF_VERSION=$(BUF_VERSION) \
+	  --build-arg BUF_SHA256=$(BUF_SHA256) \
+	  --build-arg PROTOC_GEN_GO_VERSION=$(PROTOC_GEN_GO_VERSION) \
+	  --build-arg PROTOC_GEN_CONNECT_GO_VERSION=$(PROTOC_GEN_CONNECT_GO_VERSION) \
 	  -t $(BUILDER_IMAGE) -f builder/Dockerfile.build builder/
 
 # Targets that run in the container need it to exist first.
@@ -107,8 +111,16 @@ builder-if-missing:
 	@docker image inspect $(BUILDER_IMAGE) >/dev/null 2>&1 || $(MAKE) builder
 
 ## check: validate the repo against the design invariants
-check: $(BUILDER_DEP) fmt-check vet test
+check: $(BUILDER_DEP) fmt-check proto-check vet test
 	@$(RUN) go run ./cmd/nosaic check
+
+## proto: lint and regenerate protobuf + Connect-RPC stubs from proto/
+proto: $(BUILDER_DEP)
+	@mkdir -p internal/mgmtapi
+	@$(RUN) sh -eu -c 'buf lint proto && rm -rf internal/mgmtapi/mgmtv1 && buf generate proto --template proto/buf.gen.yaml && chown -R $(shell id -u):$(shell id -g) internal/mgmtapi/mgmtv1'
+
+proto-check: $(BUILDER_DEP)
+	@$(RUN) sh -eu -c 'buf lint proto && tmp=$$(mktemp -d) && trap "rm -rf \"$$tmp\"" EXIT && buf generate proto --template proto/buf.gen.yaml -o "$$tmp" && diff -ruN internal/mgmtapi/mgmtv1 "$$tmp/internal/mgmtapi/mgmtv1" || { echo "proto stubs are out of date — run: make proto"; exit 1; }'
 
 ## test: run unit tests
 test: $(BUILDER_DEP) datapath-test
