@@ -208,3 +208,84 @@ func TestListenRejectsUnknownVRF(t *testing.T) {
 		t.Fatalf("expected SO_BINDTODEVICE context in error, got: %v", err)
 	}
 }
+
+// A bad configuration change (e.g. typo'd VRF or missing TLS cert) must leave
+// the previously-working listener up rather than tearing it down first.
+func TestSuperviseKeepsOldListenerOnInvalidChange(t *testing.T) {
+	tokPath := filepath.Join(t.TempDir(), "tokens")
+	log := &syncBuf{}
+
+	var mu sync.Mutex
+	var boundAddr string
+	cur := Settings{Listen: "127.0.0.1:0", Insecure: true, TokensPath: tokPath}
+
+	listenCapture := func(ctx context.Context, addr, vrf string) (net.Listener, error) {
+		l, err := Listen(ctx, addr, vrf)
+		if err == nil {
+			mu.Lock()
+			boundAddr = l.Addr().String()
+			mu.Unlock()
+		}
+		return l, err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- supervise(ctx, testBuilder, 10*time.Millisecond, log, func() (Settings, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return cur, nil
+		}, listenCapture)
+	}()
+
+	// Wait for initial listener.
+	deadline := time.Now().Add(time.Second)
+	for {
+		mu.Lock()
+		addr := boundAddr
+		mu.Unlock()
+		if addr != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("initial listener never started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Switch to an invalid VRF name -- listen() will fail, old listener must stay up.
+	mu.Lock()
+	cur.VRF = "nosaic-nonexistent-vrf0"
+	addr := boundAddr
+	mu.Unlock()
+	time.Sleep(40 * time.Millisecond)
+
+	resp, err := http.Get("http://" + addr + "/healthz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("old listener died after invalid VRF change: resp=%v err=%v\nlog:\n%s", resp, err, log.String())
+	}
+	resp.Body.Close()
+
+	// Switch to TLS with missing cert files -- Validate/tlsConfig fails, old listener must stay up.
+	mu.Lock()
+	cur = Settings{
+		Listen:     addr,
+		CertPath:   "/nonexistent/server.crt",
+		KeyPath:    "/nonexistent/server.key",
+		TokensPath: tokPath,
+	}
+	mu.Unlock()
+	time.Sleep(40 * time.Millisecond)
+
+	resp, err = http.Get("http://" + addr + "/healthz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("old listener died after invalid TLS change: resp=%v err=%v\nlog:\n%s", resp, err, log.String())
+	}
+	resp.Body.Close()
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

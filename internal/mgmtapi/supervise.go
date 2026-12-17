@@ -155,11 +155,10 @@ func supervise(
 		if want == cur && srv != nil {
 			return
 		}
-		if srv != nil {
-			fmt.Fprintln(log, "api: configuration changed; restarting the listener")
-			stop()
-		}
 
+		// Validate the new configuration and load TLS material BEFORE stopping
+		// any currently-running listener so a typo (bad VRF, missing cert,
+		// invalid CA, empty token file) leaves the existing working API up.
 		tokens := NewTokenStore(want.TokensPath)
 		tokenCount, err := tokens.Count()
 		if err != nil {
@@ -180,10 +179,25 @@ func supervise(
 			}
 		}
 
+		// When the bind target (listen address or VRF) changed, open the new
+		// socket BEFORE tearing down the old server so bind errors (e.g. an
+		// unknown VRF name) never take down a working listener. When rebinding
+		// the exact same addr+VRF (e.g. cert rotation or insecure toggle),
+		// stop the old listener first to free the port.
+		sameBind := srv != nil && want.Listen == cur.Listen && want.VRF == cur.VRF
+		if sameBind {
+			fmt.Fprintln(log, "api: configuration changed; restarting the listener")
+			stop()
+		}
+
 		l, err := listen(ctx, want.Listen, want.VRF)
 		if err != nil {
 			fmt.Fprintf(log, "api: listen %s: %v\n", want.Listen, err)
 			return
+		}
+		if srv != nil {
+			fmt.Fprintln(log, "api: configuration changed; restarting the listener")
+			stop()
 		}
 
 		protos := new(http.Protocols)

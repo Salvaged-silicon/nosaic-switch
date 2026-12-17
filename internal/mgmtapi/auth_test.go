@@ -180,7 +180,7 @@ func TestAuthTokenMTLSAndRoles(t *testing.T) {
 	srv := NewServer(authCfg)
 	fakeSys := &fakeSystemHandler{}
 	sysPath, sysHandler := mgmtv1connect.NewSystemServiceHandler(fakeSys, srv.HandlerOptions()...)
-	srv.Handle(sysPath, sysHandler)
+	srv.HandleConnect(sysPath, sysHandler)
 
 	// Mount a mutating Connect unary procedure (IdempotencyUnknown) to test
 	// viewer vs admin role enforcement.
@@ -192,12 +192,13 @@ func TestAuthTokenMTLSAndRoles(t *testing.T) {
 		},
 		srv.HandlerOptions()...,
 	)
-	srv.Handle(mutateProc, mutateHandler)
+	srv.HandleConnect(mutateProc, mutateHandler)
 
-	// Mount a raw admin HTTP endpoint (e.g. firmware upload pattern).
-	srv.Handle("PUT /v1/raw-admin", RequireHTTPAuth(authCfg, false, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	// Mount a raw HTTP endpoint directly via srv.Handle (must enforce admin
+	// auth automatically without callers remembering RequireHTTPAuth).
+	srv.Handle("PUT /v1/raw-admin", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-	})))
+	}))
 
 	ts := httptest.NewUnstartedServer(srv.Handler())
 	ts.TLS = &tls.Config{
@@ -305,12 +306,20 @@ func TestAuthTokenMTLSAndRoles(t *testing.T) {
 	if _, err := mtlsViewerMut.CallUnary(context.Background(), connect.NewRequest(&mgmtv1.GetSystemInfoRequest{})); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("mTLS viewer Mutate code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
+
+	// 7. mTLS client whose HTTP stack attaches a non-Bearer Authorization
+	// header still authenticates via its verified client certificate.
+	nonBearerReq := connect.NewRequest(&mgmtv1.GetSystemInfoRequest{})
+	nonBearerReq.Header().Set("Authorization", "Basic dXNlcjpwYXNz")
+	if _, err := mtlsViewerSys.GetSystemInfo(context.Background(), nonBearerReq); err != nil {
+		t.Fatalf("mTLS with non-Bearer Authorization header failed: %v", err)
+	}
 }
 
 func TestAuthInsecureLabMode(t *testing.T) {
 	srv := NewServer(AuthConfig{Insecure: true})
 	path, handler := mgmtv1connect.NewSystemServiceHandler(&fakeSystemHandler{}, srv.HandlerOptions()...)
-	srv.Handle(path, handler)
+	srv.HandleConnect(path, handler)
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -318,5 +327,32 @@ func TestAuthInsecureLabMode(t *testing.T) {
 	client := mgmtv1connect.NewSystemServiceClient(ts.Client(), ts.URL)
 	if _, err := client.GetSystemInfo(context.Background(), connect.NewRequest(&mgmtv1.GetSystemInfoRequest{})); err != nil {
 		t.Fatalf("insecure GetSystemInfo failed: %v", err)
+	}
+}
+
+func TestConnectCodeToHTTPStatus(t *testing.T) {
+	cases := []struct {
+		code connect.Code
+		want int
+	}{
+		{connect.CodeCanceled, http.StatusRequestTimeout},
+		{connect.CodeInvalidArgument, http.StatusBadRequest},
+		{connect.CodeOutOfRange, http.StatusBadRequest},
+		{connect.CodeDeadlineExceeded, http.StatusGatewayTimeout},
+		{connect.CodeNotFound, http.StatusNotFound},
+		{connect.CodeAlreadyExists, http.StatusConflict},
+		{connect.CodeAborted, http.StatusConflict},
+		{connect.CodePermissionDenied, http.StatusForbidden},
+		{connect.CodeResourceExhausted, http.StatusTooManyRequests},
+		{connect.CodeFailedPrecondition, http.StatusPreconditionFailed},
+		{connect.CodeUnimplemented, http.StatusNotImplemented},
+		{connect.CodeUnavailable, http.StatusServiceUnavailable},
+		{connect.CodeUnauthenticated, http.StatusUnauthorized},
+		{connect.CodeInternal, http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		if got := connectCodeToHTTPStatus(tc.code); got != tc.want {
+			t.Errorf("connectCodeToHTTPStatus(%v) = %d, want %d", tc.code, got, tc.want)
+		}
 	}
 }

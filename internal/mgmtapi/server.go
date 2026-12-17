@@ -15,16 +15,16 @@ type Server struct {
 	auth AuthConfig
 }
 
-// NewServer builds a Server with /healthz mounted and Connect interceptors
-// configured from auth.
+// NewServer builds a Server with /healthz mounted publicly and Connect
+// interceptors configured from auth.
 func NewServer(auth AuthConfig) *Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	s := &Server{mux: http.NewServeMux(), auth: auth}
+	s.HandlePublic("GET /healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}` + "\n"))
-	})
-	return &Server{mux: mux, auth: auth}
+	}))
+	return s
 }
 
 // AuthConfig returns the server's active authentication configuration.
@@ -38,8 +38,31 @@ func (s *Server) HandlerOptions() []connect.HandlerOption {
 	}
 }
 
-// Handle mounts a Connect service or raw HTTP handler on the shared mux.
+// Handle mounts a raw HTTP endpoint and enforces admin authentication by
+// default, so callers cannot accidentally ship an unauthenticated endpoint
+// (such as a firmware upload handler). Use HandleReadOnly for viewer-accessible
+// raw endpoints, HandleConnect for generated Connect services (which enforce
+// auth via HandlerOptions), or HandlePublic for intentionally unauthenticated
+// probes like /healthz.
 func (s *Server) Handle(pattern string, handler http.Handler) {
+	s.mux.Handle(pattern, RequireHTTPAuth(s.auth, false, handler))
+}
+
+// HandleReadOnly mounts a raw HTTP endpoint accessible to both viewer and admin
+// callers.
+func (s *Server) HandleReadOnly(pattern string, handler http.Handler) {
+	s.mux.Handle(pattern, RequireHTTPAuth(s.auth, true, handler))
+}
+
+// HandleConnect mounts a Connect-RPC service handler constructed with
+// s.HandlerOptions().
+func (s *Server) HandleConnect(pattern string, handler http.Handler) {
+	s.mux.Handle(pattern, handler)
+}
+
+// HandlePublic mounts an intentionally unauthenticated HTTP endpoint (such as
+// /healthz).
+func (s *Server) HandlePublic(pattern string, handler http.Handler) {
 	s.mux.Handle(pattern, handler)
 }
 

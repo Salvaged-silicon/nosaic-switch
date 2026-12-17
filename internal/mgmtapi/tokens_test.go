@@ -4,9 +4,11 @@ package mgmtapi
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -91,5 +93,38 @@ func TestTokenStoreLifecycleAndReload(t *testing.T) {
 	}
 	if _, ok, err := reader.Authenticate(viewerTok); err != nil || ok {
 		t.Fatalf("deleted token still authenticated: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestTokenStoreConcurrentAddAcrossInstances(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets", "tokens")
+	const workers = 12
+
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			// Separate TokenStore per goroutine mimics concurrent CLI
+			// invocations sharing only the on-disk flock.
+			store := NewTokenStore(path)
+			if _, _, err := store.Add(fmt.Sprintf("tok-%02d", i), RoleAdmin); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Add failed: %v", err)
+	}
+
+	got, err := NewTokenStore(path).List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != workers {
+		t.Fatalf("expected %d persisted tokens after concurrent Adds, got %d", workers, len(got))
 	}
 }

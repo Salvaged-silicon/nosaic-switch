@@ -69,17 +69,15 @@ func defaultCertRole(cert *x509.Certificate) Role {
 }
 
 func (c AuthConfig) authenticate(ctx context.Context, authHeader string) (Principal, error) {
-	if authHeader != "" {
-		scheme, token, ok := strings.Cut(authHeader, " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(token) == "" {
-			return Principal{}, connect.NewError(connect.CodeUnauthenticated,
-				errors.New("expected Authorization: Bearer <token>"))
-		}
+	scheme, rawToken, hasSpace := strings.Cut(strings.TrimSpace(authHeader), " ")
+	isBearer := hasSpace && strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(rawToken) != ""
+
+	if isBearer {
 		if c.Tokens == nil {
 			return Principal{}, connect.NewError(connect.CodeUnauthenticated,
 				errors.New("bearer tokens are not configured"))
 		}
-		info, valid, err := c.Tokens.Authenticate(strings.TrimSpace(token))
+		info, valid, err := c.Tokens.Authenticate(strings.TrimSpace(rawToken))
 		if err != nil {
 			return Principal{}, connect.NewError(connect.CodeInternal,
 				fmt.Errorf("verifying bearer token: %w", err))
@@ -109,6 +107,11 @@ func (c AuthConfig) authenticate(ctx context.Context, authHeader string) (Princi
 			}
 			return Principal{Subject: subj, Method: "mtls", Role: role}, nil
 		}
+	}
+
+	if authHeader != "" {
+		return Principal{}, connect.NewError(connect.CodeUnauthenticated,
+			errors.New("expected Authorization: Bearer <token>"))
 	}
 
 	if c.Insecure {
@@ -192,24 +195,40 @@ func RequireHTTPAuth(cfg AuthConfig, readOnly bool, next http.Handler) http.Hand
 	})
 }
 
+func connectCodeToHTTPStatus(c connect.Code) int {
+	switch c {
+	case connect.CodeCanceled:
+		return http.StatusRequestTimeout
+	case connect.CodeInvalidArgument, connect.CodeOutOfRange:
+		return http.StatusBadRequest
+	case connect.CodeDeadlineExceeded:
+		return http.StatusGatewayTimeout
+	case connect.CodeNotFound:
+		return http.StatusNotFound
+	case connect.CodeAlreadyExists, connect.CodeAborted:
+		return http.StatusConflict
+	case connect.CodePermissionDenied:
+		return http.StatusForbidden
+	case connect.CodeResourceExhausted:
+		return http.StatusTooManyRequests
+	case connect.CodeFailedPrecondition:
+		return http.StatusPreconditionFailed
+	case connect.CodeUnimplemented:
+		return http.StatusNotImplemented
+	case connect.CodeUnavailable:
+		return http.StatusServiceUnavailable
+	case connect.CodeUnauthenticated:
+		return http.StatusUnauthorized
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
 func writeHTTPError(w http.ResponseWriter, err error) {
 	code := http.StatusInternalServerError
 	var ce *connect.Error
 	if errors.As(err, &ce) {
-		switch ce.Code() {
-		case connect.CodeUnauthenticated:
-			code = http.StatusUnauthorized
-		case connect.CodePermissionDenied:
-			code = http.StatusForbidden
-		case connect.CodeInvalidArgument:
-			code = http.StatusBadRequest
-		case connect.CodeNotFound:
-			code = http.StatusNotFound
-		case connect.CodeUnimplemented:
-			code = http.StatusNotImplemented
-		case connect.CodeUnavailable:
-			code = http.StatusServiceUnavailable
-		}
+		code = connectCodeToHTTPStatus(ce.Code())
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)

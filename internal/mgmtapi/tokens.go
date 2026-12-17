@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -162,6 +163,34 @@ func hashToken(saltHex, secret string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// lockFile acquires an exclusive cross-process flock on a stable sidecar lock
+// file (s.path + ".lock"). Flocking a sidecar rather than s.path itself keeps
+// the lock valid across saveLocked()'s atomic os.Rename().
+func (s *TokenStore) lockFile() (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(s.path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			f.Close()
+			return nil, fmt.Errorf("locking %s: %w", s.path+".lock", err)
+		}
+		break
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
+}
+
 // Add generates a new high-entropy bearer token, stores its salted hash, and
 // returns the plaintext token once.
 func (s *TokenStore) Add(name string, role Role) (string, TokenInfo, error) {
@@ -186,6 +215,12 @@ func (s *TokenStore) Add(name string, role Role) (string, TokenInfo, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	unlock, err := s.lockFile()
+	if err != nil {
+		return "", TokenInfo{}, err
+	}
+	defer unlock()
+	s.loaded = false // force fresh disk read under flock
 	if err := s.reloadLocked(); err != nil {
 		return "", TokenInfo{}, err
 	}
@@ -213,6 +248,12 @@ func (s *TokenStore) Add(name string, role Role) (string, TokenInfo, error) {
 func (s *TokenStore) Delete(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	unlock, err := s.lockFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s.loaded = false // force fresh disk read under flock
 	if err := s.reloadLocked(); err != nil {
 		return err
 	}
