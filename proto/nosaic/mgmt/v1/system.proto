@@ -1,0 +1,85 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// SystemService reports switch identity, hardware capabilities, and controller
+// convergence state.
+service SystemService {
+  rpc GetSystemInfo(GetSystemInfoRequest) returns (GetSystemInfoResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+message GetSystemInfoRequest {}
+
+message GetSystemInfoResponse {
+  string version = 1;
+  string commit = 2;
+  string board_id = 3;
+  string hostname = 4;
+  bool ram_booted = 5;
+  Capabilities capabilities = 6;
+  ControllerStatus controller = 7;
+}
+
+// Capabilities mirrors internal/switchapi.Capabilities.
+message Capabilities {
+  string contract = 1;
+  string driver = 2;
+  int32 max_ports = 3;
+
+  bool vlans = 4;
+  int32 max_vlans = 5;
+  bool svis = 6;
+
+  bool lags = 7;
+  int32 max_lags = 8;
+  int32 max_lag_members = 9;
+  bool lacp = 10;
+
+  bool stp = 11;
+  bool mlag = 12;
+  bool virtual_gateway = 13;
+  bool virtual_gateway6 = 14;
+  bool mac_aging = 15;
+  bool qinq = 16;
+
+  bool l2_learning = 17;
+  int32 max_fdb = 18;
+
+  bool l3 = 19;
+  int32 max_v4 = 20;
+  int32 max_v6 = 21;
+  bool ipv6 = 22;
+  bool ecmp = 23;
+  int32 max_ecmp = 24;
+
+  bool acl = 25;
+  int32 acl_slices = 26;
+  int32 acl_entries = 27;
+  bool acl6 = 28;
+  int32 acl6_entries = 29;
+
+  bool counters = 30;
+  bool sfp = 31;
+  bool breakout = 32;
+  bool vxlan = 33;
+  bool cpu_counters = 34;
+}
+
+// ControllerStatus mirrors internal/controller.Status.
+message ControllerStatus {
+  bool running = 1;
+  bool converged = 2;
+  google.protobuf.Timestamp last_applied = 3;
+  int32 last_nosd_pid = 4;
+  int32 reconciles = 5;
+  int32 revision = 6;
+  string last_error = 7;
+  bool confirm_pending = 8;
+  google.protobuf.Timestamp confirm_deadline = 9;
+}

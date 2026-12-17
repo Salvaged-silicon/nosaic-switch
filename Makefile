@@ -94,6 +94,10 @@ builder:
 	  --build-arg UBUNTU_REF=$(UBUNTU_REF) \
 	  --build-arg GO_VERSION=$(GO_VERSION) \
 	  --build-arg GO_SHA256=$(GO_SHA256) \
+	  --build-arg BUF_VERSION=$(BUF_VERSION) \
+	  --build-arg BUF_SHA256=$(BUF_SHA256) \
+	  --build-arg PROTOC_GEN_GO_VERSION=$(PROTOC_GEN_GO_VERSION) \
+	  --build-arg PROTOC_GEN_CONNECT_GO_VERSION=$(PROTOC_GEN_CONNECT_GO_VERSION) \
 	  -t $(BUILDER_IMAGE) -f builder/Dockerfile.build builder/
 
 # Targets that run in the container need it to exist first.
@@ -107,8 +111,39 @@ builder-if-missing:
 	@docker image inspect $(BUILDER_IMAGE) >/dev/null 2>&1 || $(MAKE) builder
 
 ## check: validate the repo against the design invariants
-check: $(BUILDER_DEP) fmt-check vet test
+check: $(BUILDER_DEP) fmt-check proto-check vet test
 	@$(RUN) go run ./cmd/nosaic check
+
+# Verify the active buf / protoc plugin versions match builder/images.env so
+# NATIVE=1 host runs (and stale local builder containers) cannot silently
+# diverge from CI's pinned toolchain.
+proto-tools-check: $(BUILDER_DEP)
+	@$(RUN) sh -eu -c ' \
+	  got_buf=$$(buf --version); \
+	  [ "$$got_buf" = "$(BUF_VERSION)" ] || { echo "buf version mismatch: got $$got_buf, want $(BUF_VERSION) (see builder/images.env; omit NATIVE=1 or rebuild builder)"; exit 1; }; \
+	  got_go=$$(protoc-gen-go --version | awk "{print \$$2}"); \
+	  [ "$$got_go" = "$(PROTOC_GEN_GO_VERSION)" ] || { echo "protoc-gen-go version mismatch: got $$got_go, want $(PROTOC_GEN_GO_VERSION) (see builder/images.env; omit NATIVE=1 or rebuild builder)"; exit 1; }; \
+	  got_conn=$$(protoc-gen-connect-go --version); \
+	  want_conn=$(patsubst v%,%,$(PROTOC_GEN_CONNECT_GO_VERSION)); \
+	  [ "$$got_conn" = "$$want_conn" ] || { echo "protoc-gen-connect-go version mismatch: got $$got_conn, want $$want_conn (see builder/images.env; omit NATIVE=1 or rebuild builder)"; exit 1; }'
+
+## proto: lint and regenerate protobuf + Connect-RPC stubs from proto/
+proto: $(BUILDER_DEP) proto-tools-check
+	@mkdir -p internal/mgmtapi/mgmtv1
+	@$(RUN) sh -eu -c ' \
+	  buf lint proto; \
+	  find internal/mgmtapi/mgmtv1 -type f \( -name "*.pb.go" -o -name "*.connect.go" \) -delete; \
+	  buf generate proto --template proto/buf.gen.yaml; \
+	  chown -R $(shell id -u):$(shell id -g) internal/mgmtapi/mgmtv1'
+
+proto-check: $(BUILDER_DEP) proto-tools-check
+	@$(RUN) sh -eu -c ' \
+	  buf lint proto; \
+	  tmp=$$(mktemp -d); \
+	  trap "rm -rf \"$$tmp\"" EXIT; \
+	  buf generate proto --template proto/buf.gen.yaml -o "$$tmp"; \
+	  diff -ruN -x README.md internal/mgmtapi/mgmtv1 "$$tmp/internal/mgmtapi/mgmtv1" \
+	    || { echo "proto stubs are out of date — run: make proto"; exit 1; }'
 
 ## test: run unit tests
 test: $(BUILDER_DEP) datapath-test

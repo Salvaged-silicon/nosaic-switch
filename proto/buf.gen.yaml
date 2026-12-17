@@ -1,0 +1,10 @@
+version: v2
+plugins:
+  - local: protoc-gen-go
+    out: .
+    opt:
+      - module=github.com/salvaged-silicon/nosaic-switch
+  - local: protoc-gen-connect-go
+    out: .
+    opt:
+      - module=github.com/salvaged-silicon/nosaic-switch
