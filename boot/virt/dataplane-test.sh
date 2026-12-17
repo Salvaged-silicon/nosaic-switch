@@ -387,4 +387,30 @@ else
 fi
 
 echo
+echo "=== management API (Connect-RPC) over the veth datapath ==="
+if command -v curl >/dev/null; then
+    APIDIR=$(mktemp -d)
+    NOSAIC_SITE_DIR="$APIDIR/config" NOSAIC_API_TOKENS="$APIDIR/tokens" ./out/nosaic api listen 127.0.0.1:18443
+    NOSAIC_SITE_DIR="$APIDIR/config" NOSAIC_API_TOKENS="$APIDIR/tokens" ./out/nosaic api insecure on
+    NOSAIC_SITE_DIR="$APIDIR/config" NOSAIC_API_TOKENS="$APIDIR/tokens" ./out/nosaic api run --interval 1 >/tmp/nosaic-api.log 2>&1 &
+    APIPID=$!
+    trap 'kill $APIPID $NOSD 2>/dev/null || true; rm -rf "$APIDIR"' EXIT
+    for _ in $(seq 1 20); do curl -fsS http://127.0.0.1:18443/healthz >/dev/null 2>&1 && break; sleep 0.2; done
+    curl -fsS http://127.0.0.1:18443/healthz | grep -q '"ok":true' || { echo "api /healthz failed"; cat /tmp/nosaic-api.log; exit 1; }
+    curl -fsS -H 'Content-Type: application/json' -d '{}' \
+        http://127.0.0.1:18443/nosaic.mgmt.v1.SystemService/GetSystemInfo | grep -q '"driver":"virt"' \
+        || { echo "GetSystemInfo did not report virt driver"; exit 1; }
+    curl -fsS -H 'Content-Type: application/json' -d '{}' \
+        http://127.0.0.1:18443/nosaic.mgmt.v1.PortService/ListPorts | grep -q '"name":"swp1"' \
+        || { echo "ListPorts did not include swp1"; exit 1; }
+    curl -sS -H 'Content-Type: application/json' -d '{"name":"swp1"}' \
+        http://127.0.0.1:18443/nosaic.mgmt.v1.PortService/GetPortCPUCounters | grep -q '"code":"unimplemented"' \
+        || { echo "virt GetPortCPUCounters did not return unimplemented"; exit 1; }
+    kill "$APIPID" 2>/dev/null || true
+    wait "$APIPID" 2>/dev/null || true
+    rm -rf "$APIDIR"
+    echo "    api: /healthz, SystemService, PortService, and unimplemented CPU counters verified"
+fi
+
+echo
 echo "OK - the CLI, the socket, the contract and the kernel agree"

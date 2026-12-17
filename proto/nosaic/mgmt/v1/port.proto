@@ -1,0 +1,93 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// PortService exposes front-panel port state and point-in-time ASIC / CPU-punt
+// counters. Continuous collector streaming lives in internal/gnmi.
+service PortService {
+  rpc ListPorts(ListPortsRequest) returns (ListPortsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPort(GetPortRequest) returns (GetPortResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPortCounters(GetPortCountersRequest) returns (GetPortCountersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPortCPUCounters(GetPortCPUCountersRequest) returns (GetPortCPUCountersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+message PortStatus {
+  string name = 1;
+  bool admin_up = 2;
+  bool oper_up = 3;
+  int32 speed_mbps = 4;
+  bool full_duplex = 5;
+  int32 mtu = 6;
+}
+
+message Counters {
+  uint64 rx_packets = 1;
+  uint64 tx_packets = 2;
+  uint64 rx_bytes = 3;
+  uint64 tx_bytes = 4;
+  uint64 rx_errors = 5;
+  uint64 tx_errors = 6;
+  uint64 rx_drops = 7;
+  uint64 tx_drops = 8;
+}
+
+message CPUCounters {
+  uint64 to_cpu_packets = 1;
+  uint64 to_cpu_bytes = 2;
+  uint64 from_cpu_packets = 3;
+  uint64 from_cpu_bytes = 4;
+  uint64 to_cpu_drops = 5;
+  uint64 from_cpu_errors = 6;
+}
+
+message ListPortsRequest {}
+
+message ListPortsResponse {
+  repeated PortStatus ports = 1;
+}
+
+message GetPortRequest {
+  string name = 1;
+}
+
+message GetPortResponse {
+  PortStatus port = 1;
+}
+
+message GetPortCountersRequest {
+  // Empty requests counters for every front-panel port.
+  string name = 1;
+}
+
+message PortCountersEntry {
+  string name = 1;
+  Counters counters = 2;
+}
+
+message GetPortCountersResponse {
+  repeated PortCountersEntry ports = 1;
+}
+
+message GetPortCPUCountersRequest {
+  // Empty requests CPU-punt counters for every front-panel port.
+  string name = 1;
+}
+
+message PortCPUCountersEntry {
+  string name = 1;
+  CPUCounters counters = 2;
+}
+
+message GetPortCPUCountersResponse {
+  repeated PortCPUCountersEntry ports = 1;
+}

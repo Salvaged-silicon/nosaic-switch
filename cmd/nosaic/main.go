@@ -57,7 +57,7 @@ building (on a build host)
   docs index                   regenerate the board index
 
 on a running switch
-  show ports | counters | cpu | routes | vlans | lags | stp | mac | mlag | gateways | lldp | vxlan | gnmi | acl | caps
+  show ports | counters | cpu | routes | vlans | lags | stp | mac | mlag | gateways | lldp | vxlan | gnmi | api | acl | caps
                                what the datapath is doing
   interface <name> up|down     administrative state
   interface <name> mtu <n>     set the MTU
@@ -97,6 +97,8 @@ on a running switch
   bfd <profile|peer> ...       BFD fast-failover timers and peers (FRR)
   gnmi listen <addr:port> | tls cert <path> key <path> | insecure on|off | run
                                stream port stats off the box over gNMI; see docs/portstats.md
+  api listen <addr:port>|off | vrf <name>|none | tls ... | insecure on|off | token ... | run
+                               Connect-RPC management API; see docs/api.md
   verify contract              run the switchapi conformance suite on this datapath
   verify ports                 what Linux believes against what the chip holds, per port
   verify routes                the kernel's routing table against the chip's forwarding table
@@ -245,6 +247,12 @@ func main() {
 
 	case "gnmi":
 		if err := gnmiCmd(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "api":
+		if err := apiCmd(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "nosaic: %v\n", err)
 			os.Exit(1)
 		}
@@ -830,6 +838,16 @@ func upgradeCmd(args []string) error {
 // work against an in-process datapath. What a user types does not depend on
 // which chip is underneath — that is the whole point of the contract.
 func switchCmd(args []string) error {
+	// `show api` reads local configuration and token metadata only, so it
+	// works even when nosd is stopped.
+	if args[0] == "show" && len(args) >= 2 && args[1] == "api" {
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		if err := showAPICmd(w); err != nil {
+			return err
+		}
+		return w.Flush()
+	}
+
 	c, err := nosdclient.Dial(os.Getenv("NOSD_SOCKET"))
 	if err != nil {
 		return err
@@ -1231,6 +1249,9 @@ func showCmd(c *nosdclient.Client, what string, rest []string) error {
 
 	case "gnmi":
 		return showGNMICmd(w)
+
+	case "api":
+		return showAPICmd(w)
 
 	case "routes":
 		routes, err := c.Routes()

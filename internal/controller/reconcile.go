@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/salvaged-silicon/nosaic-switch/internal/config"
 	"github.com/salvaged-silicon/nosaic-switch/internal/frr"
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
@@ -429,6 +431,7 @@ type Options struct {
 	ReadFRR       func() (string, error)
 	ApplyFRR      func(target string) ([]string, error)
 	SaveFRR       func(dst string) error
+	SetSetting    func(name string, value *string) error
 	PollEvery     time.Duration
 	SelfHealEvery time.Duration
 	Log           io.Writer
@@ -483,6 +486,9 @@ func New(opts Options) *Controller {
 			}
 			return frr.SaveConfig(dst)
 		}
+	}
+	if opts.SetSetting == nil {
+		opts.SetSetting = config.Set
 	}
 	if opts.PollEvery <= 0 {
 		opts.PollEvery = 5 * time.Second
@@ -539,9 +545,36 @@ func (c *Controller) ReconcileOnce(ctx context.Context) error {
 			defer closer.Close()
 		}
 	}
-	err := Reconcile(ctx, sw, c.opts.NetOps, c.DB.Running(), c.opts.Log)
+	running := c.DB.Running()
+	err := Reconcile(ctx, sw, c.opts.NetOps, running, c.opts.Log)
+	if len(running.LocalSettings) > 0 && c.opts.SetSetting != nil {
+		if serr := applyLocalSettings(running.LocalSettings, c.opts.SetSetting); serr != nil {
+			err = errors.Join(err, serr)
+		}
+	}
 	c.DB.MarkConverged(pid, err)
 	return err
+}
+
+func applyLocalSettings(settings map[string]string, set func(string, *string) error) error {
+	keys := make([]string, 0, len(settings))
+	for k := range settings {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var errs []error
+	for _, k := range keys {
+		v := settings[k]
+		var ptr *string
+		if v != "" {
+			val := v
+			ptr = &val
+		}
+		if err := set(k, ptr); err != nil {
+			errs = append(errs, fmt.Errorf("setting %s: %w", k, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Run performs initial convergence, watches for nosd restarts (replaying

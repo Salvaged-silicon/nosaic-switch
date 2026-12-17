@@ -1,0 +1,76 @@
+# Management API (Connect-RPC)
+
+NOSaic exposes a strongly-typed management API over **Connect-RPC**
+(`proto/nosaic/mgmt/v1/`). A single listener serves **Connect JSON** (plain
+HTTP/1.1, usable with `curl`), **gRPC**, and **gRPC-Web**, plus `GET /healthz`.
+
+The `api` service runs on every board that ships the Go CLI (`x86_64`,
+`aarch64`, `armhf`, `virt-x86_64`) and stays idle until `api_listen` is
+configured. 32-bit big-endian PowerPC (`AS5610-52X`) has no Go target and
+omits the service, matching `gnmi` ([docs/portstats.md](portstats.md)).
+
+## Configuring it
+
+```sh
+nosaic api listen 0.0.0.0:8443
+nosaic api vrf mgmt
+nosaic api tls cert /mnt/data/secrets/api/server.crt key /mnt/data/secrets/api/server.key
+nosaic api tls client-ca /mnt/data/secrets/api/ca.crt      # optional mTLS
+nosaic api token add ops role admin                        # prints token once
+nosaic api token add monitor role viewer                   # read-only role
+nosaic show api
+```
+
+For a lab box without certificates:
+
+```sh
+nosaic api listen 0.0.0.0:8443
+nosaic api insecure on
+```
+
+To survive reboots, place the non-secret settings in `/mnt/data/config/network.conf`:
+
+```text
+api listen 0.0.0.0:8443
+api vrf mgmt
+api tls cert /mnt/data/secrets/api/server.crt key /mnt/data/secrets/api/server.key
+api tls client-ca /mnt/data/secrets/api/ca.crt
+```
+
+## Security model
+
+- **Fail-closed by default:** `nosaic api run` refuses to bind unless both TLS
+  (`cert` + `key`) and at least one authentication method (a bearer token or a
+  `client-ca` for mTLS) are configured, or `nosaic api insecure on` is
+  explicitly set.
+- **Management VRF isolation:** `api vrf mgmt` binds the listening socket via
+  `SO_BINDTODEVICE`, preventing `tcp_l3mdev_accept=1` from exposing the API on
+  front-panel routed ports.
+- **Secrets stay off `network.conf`:** bearer tokens are stored as salted
+  SHA-256 hashes in `/mnt/data/secrets/api/tokens` (mode `0600`), surviving A/B
+  upgrades and rollbacks without appearing in `config running` or `config save`.
+- **Roles:** `viewer` tokens (and mTLS certificates with `OU=viewer`) may call
+  read-only RPCs (`option idempotency_level = NO_SIDE_EFFECTS`); mutating RPCs
+  require `admin`.
+- **Honest capabilities:** operations unsupported by the running datapath
+  (`switchapi.ErrUnsupported`) return `unimplemented` (HTTP 501 / gRPC
+  `UNIMPLEMENTED`).
+
+## Phase 1 services (read-only)
+
+- **`nosaic.mgmt.v1.SystemService`**: `GetSystemInfo` (version, commit, board
+  ID, hostname, `Capabilities`, `ControllerStatus`).
+- **`nosaic.mgmt.v1.PortService`**: `ListPorts`, `GetPort`, `GetPortCounters`,
+  `GetPortCPUCounters` (continuous streaming telemetry remains in
+  `internal/gnmi`).
+- **`nosaic.mgmt.v1.ConfigService`**: `ListSettings`, `GetSetting`,
+  `GetRunningConfig`, `GetStartupConfig`, `GetConfigDiff`.
+
+Example `curl` call (Connect JSON):
+
+```sh
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{}' \
+  https://switch:8443/nosaic.mgmt.v1.PortService/ListPorts
+```

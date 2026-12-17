@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// ConfigService inspects layered key=value settings (internal/config) and the
+// controller's Startup vs Running network.conf / frr.conf bundles.
+service ConfigService {
+  rpc ListSettings(ListSettingsRequest) returns (ListSettingsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetSetting(GetSettingRequest) returns (GetSettingResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetRunningConfig(GetRunningConfigRequest) returns (GetRunningConfigResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetStartupConfig(GetStartupConfigRequest) returns (GetStartupConfigResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetConfigDiff(GetConfigDiffRequest) returns (GetConfigDiffResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+message Setting {
+  string name = 1;
+  string value = 2;
+  string file = 3;
+  bool site = 4;
+}
+
+message ListSettingsRequest {
+  // Optional filepath.Match glob filter over setting names.
+  string pattern = 1;
+}
+
+message ListSettingsResponse {
+  repeated Setting settings = 1;
+}
+
+message GetSettingRequest {
+  string name = 1;
+}
+
+message GetSettingResponse {
+  Setting setting = 1;
+}
+
+message GetRunningConfigRequest {}
+
+message GetRunningConfigResponse {
+  string network_conf = 1;
+  string frr_conf = 2;
+}
+
+message GetStartupConfigRequest {}
+
+message GetStartupConfigResponse {
+  string network_conf = 1;
+  string frr_conf = 2;
+}
+
+message GetConfigDiffRequest {}
+
+message GetConfigDiffResponse {
+  string network_diff = 1;
+  string frr_diff = 2;
+  bool has_changes = 3;
+}

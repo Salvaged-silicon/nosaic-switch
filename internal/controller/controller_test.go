@@ -331,3 +331,49 @@ switchport swp1 tunnel 200
 		t.Fatalf("expected Converged=false after DialSwitch error, got %+v", st)
 	}
 }
+
+func TestParseAndApplyLocalSettings(t *testing.T) {
+	cfg, warns := ParseNetworkConf(`
+api listen 0.0.0.0:8443
+api vrf mgmt
+api tls cert /mnt/data/secrets/api/server.crt key /mnt/data/secrets/api/server.key
+api tls client-ca /mnt/data/secrets/api/ca.crt
+api insecure off
+gnmi listen 0.0.0.0:9339
+`)
+	if len(warns) != 0 {
+		t.Fatalf("unexpected warnings: %v", warns)
+	}
+	applied := map[string]string{}
+	ctrl := New(Options{
+		NetOps:    &fakeNetOps{},
+		ProbeNosd: func() int { return 0 },
+		SetSetting: func(name string, val *string) error {
+			if val == nil {
+				applied[name] = "<unset>"
+			} else {
+				applied[name] = *val
+			}
+			return nil
+		},
+		Log: io.Discard,
+	})
+	ctrl.DB.LoadStartup(cfg)
+	if err := ctrl.ReconcileOnce(context.Background()); err != nil {
+		t.Fatalf("ReconcileOnce: %v", err)
+	}
+	want := map[string]string{
+		"api_listen":        "0.0.0.0:8443",
+		"api_vrf":           "mgmt",
+		"api_tls_cert":      "/mnt/data/secrets/api/server.crt",
+		"api_tls_key":       "/mnt/data/secrets/api/server.key",
+		"api_tls_client_ca": "/mnt/data/secrets/api/ca.crt",
+		"api_insecure":      "false",
+		"gnmi_listen":       "0.0.0.0:9339",
+	}
+	for k, w := range want {
+		if applied[k] != w {
+			t.Errorf("setting %s = %q, want %q", k, applied[k], w)
+		}
+	}
+}
