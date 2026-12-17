@@ -3,6 +3,7 @@ package nosd_test
 import (
 	"errors"
 	"net/netip"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -123,5 +124,25 @@ func TestRoutesRoundTrip(t *testing.T) {
 	// correct and quietly halve the paths, which is the ECMP bug again.
 	if len(got[0].NextHops) != 2 {
 		t.Fatalf("expected 2 next-hops, got %d", len(got[0].NextHops))
+	}
+}
+
+// Compile and run datapath/common/query_test.c against querysrv.h so the C
+// datapath's multi-client /run/nosd.sock loop is regression-tested in CI.
+func TestCQueryMultiClient(t *testing.T) {
+	cc, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("no C compiler in PATH")
+	}
+	commonDir := filepath.Join("..", "..", "datapath", "common")
+	bin := filepath.Join(t.TempDir(), "query_test")
+	cmd := exec.Command(cc, "-Wall", "-Wextra", "-I", commonDir, "-pthread",
+		"-o", bin, filepath.Join(commonDir, "query_test.c"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("compile query_test.c failed: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("query_test failed: %v\n%s", err, out)
 	}
 }

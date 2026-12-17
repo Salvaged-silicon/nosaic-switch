@@ -1071,45 +1071,7 @@ static void handle(FILE *out, const char *req)
 		"\"unsupported\":true}\n");
 }
 
-static void *serve(void *arg)
-{
-	int fd = *(int *)arg;
-
-	free(arg);
-	for (;;) {
-		int c = accept(fd, NULL, NULL);
-		FILE *f;
-		char line[1024];
-
-		if (c < 0) {
-			if (errno == EINTR)
-				continue;
-			break;
-		}
-		if ((f = fdopen(c, "r+")) == NULL) {
-			close(c);
-			continue;
-		}
-		/*
-		 * MANY requests per connection, until the client hangs up.
-		 *
-		 * The protocol was described as one exchange per connection, and
-		 * the CLI does not work that way: it dials once and issues every
-		 * call down the same socket -- `show ports` asks for the port list
-		 * and then a status per port. A server that answers once and
-		 * closes gets the first call right and breaks the second with
-		 * "write: broken pipe", which reads as a network fault rather than
-		 * as a protocol disagreement.
-		 */
-		while (fgets(line, sizeof(line), f) != NULL) {
-			handle(f, line);
-			fflush(f);
-		}
-		fclose(f);
-	}
-	close(fd);
-	return NULL;
-}
+#include "querysrv.h"
 
 int nosaic_query_start(int unit, const char *path)
 {
@@ -1123,52 +1085,9 @@ int nosaic_query_start(int unit, const char *path)
 	nosaic_lldp_start(unit);
 	nosaic_vxlan_start(unit);
 
-	struct sockaddr_un a;
-	pthread_t th;
-	int fd, *arg;
-
 	query_unit = unit;
-
-	if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) {
-		fprintf(stderr, "query: socket: %s\n", strerror(errno));
+	if (nosaic_query_listen(path, handle) != 0)
 		return -1;
-	}
-	/* A socket left behind by a daemon that did not shut down cleanly would
-	 * make bind fail for ever, and the switch would run with no way to ask it
-	 * anything. Nothing else owns this path. */
-	unlink(path);
-
-	memset(&a, 0, sizeof(a));
-	a.sun_family = AF_UNIX;
-	snprintf(a.sun_path, sizeof(a.sun_path), "%s", path);
-	if (bind(fd, (struct sockaddr *)&a, sizeof(a)) != 0) {
-		fprintf(stderr, "query: bind %s: %s\n", path, strerror(errno));
-		close(fd);
-		return -1;
-	}
-	/* Root only: this reports the chip's state and nothing else on the box
-	 * needs it. */
-	chmod(path, 0600);
-	if (listen(fd, 4) != 0) {
-		fprintf(stderr, "query: listen: %s\n", strerror(errno));
-		close(fd);
-		return -1;
-	}
-
-	arg = malloc(sizeof(int));
-	if (arg == NULL) {
-		close(fd);
-		return -1;
-	}
-	*arg = fd;
-	if (pthread_create(&th, NULL, serve, arg) != 0) {
-		fprintf(stderr, "query: no thread; nothing can ask this daemon "
-			"what the chip holds\n");
-		free(arg);
-		close(fd);
-		return -1;
-	}
-	pthread_detach(th);
 	printf("query        serving %s\n", path);
 	fflush(stdout);
 	return 0;
