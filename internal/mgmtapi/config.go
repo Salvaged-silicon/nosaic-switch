@@ -5,6 +5,7 @@ package mgmtapi
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,7 @@ type ConfigDeps struct {
 	StartupNetworkPath string
 	ImageNetworkPath   string
 	StartupFRRPath     string
+	Log                io.Writer
 }
 
 // ConfigHandler implements mgmtv1connect.ConfigServiceHandler.
@@ -50,6 +52,9 @@ func NewConfigHandler(deps ConfigDeps) *ConfigHandler {
 	}
 	if deps.StartupFRRPath == "" {
 		deps.StartupFRRPath = filepath.Join(config.SiteDir, "frr.conf")
+	}
+	if deps.Log == nil {
+		deps.Log = os.Stderr
 	}
 	return &ConfigHandler{deps: deps}
 }
@@ -116,10 +121,16 @@ func (h *ConfigHandler) GetSetting(
 
 func (h *ConfigHandler) readStartupBundle() (controller.ConfigBundle, error) {
 	if h.deps.Controller != nil {
-		if b, err := h.deps.Controller.Startup(); err == nil {
+		b, err := h.deps.Controller.Startup()
+		if err == nil {
 			return b, nil
 		}
+		fmt.Fprintf(h.deps.Log, "api: controller Startup() failed (%v); falling back to on-disk config\n", err)
 	}
+	return h.readDiskStartupBundle()
+}
+
+func (h *ConfigHandler) readDiskStartupBundle() (controller.ConfigBundle, error) {
 	var b controller.ConfigBundle
 	if raw, err := os.ReadFile(h.deps.StartupNetworkPath); err == nil {
 		b.NetworkConf = string(raw)
@@ -140,13 +151,15 @@ func (h *ConfigHandler) readStartupBundle() (controller.ConfigBundle, error) {
 
 func (h *ConfigHandler) readRunningBundle() (controller.ConfigBundle, error) {
 	if h.deps.Controller != nil {
-		if b, err := h.deps.Controller.Running(); err == nil {
+		b, err := h.deps.Controller.Running()
+		if err == nil {
 			return b, nil
 		}
+		fmt.Fprintf(h.deps.Log, "api: controller Running() failed (%v); falling back to on-disk config\n", err)
 	}
 	// Fall back to the on-disk startup bundle when `nosaic serve` is not
 	// running (e.g. standalone virt or minimal bring-up).
-	return h.readStartupBundle()
+	return h.readDiskStartupBundle()
 }
 
 func (h *ConfigHandler) GetRunningConfig(

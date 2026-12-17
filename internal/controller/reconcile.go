@@ -546,13 +546,37 @@ func (c *Controller) ReconcileOnce(ctx context.Context) error {
 		}
 	}
 	running := c.DB.Running()
-	err := Reconcile(ctx, sw, c.opts.NetOps, running, c.opts.Log)
-	if len(running.LocalSettings) > 0 && c.opts.SetSetting != nil {
-		if serr := applyLocalSettings(running.LocalSettings, c.opts.SetSetting); serr != nil {
+	err := c.reconcileConfig(ctx, sw, nil, running)
+	c.DB.MarkConverged(pid, err)
+	return err
+}
+
+// reconcileConfig runs datapath/Linux Reconcile plus persisted LocalSettings
+// (api/gnmi directives from network.conf) so every convergence path --
+// ReconcileOnce, the Run()/waitAndConverge daemon loop, and live Apply/Rollback
+// -- stays identical. When prevCfg is non-nil, keys removed from LocalSettings
+// are unset so Apply and Rollback converge cleanly.
+func (c *Controller) reconcileConfig(ctx context.Context, sw SwitchClient, prevCfg, nextCfg *Config) error {
+	err := Reconcile(ctx, sw, c.opts.NetOps, nextCfg, c.opts.Log)
+	if c.opts.SetSetting == nil {
+		return err
+	}
+	merged := map[string]string{}
+	if prevCfg != nil {
+		for k := range prevCfg.LocalSettings {
+			merged[k] = "" // removed -> unset unless re-added below
+		}
+	}
+	if nextCfg != nil {
+		for k, v := range nextCfg.LocalSettings {
+			merged[k] = v
+		}
+	}
+	if len(merged) > 0 {
+		if serr := applyLocalSettings(merged, c.opts.SetSetting); serr != nil {
 			err = errors.Join(err, serr)
 		}
 	}
-	c.DB.MarkConverged(pid, err)
 	return err
 }
 
@@ -662,7 +686,7 @@ func (c *Controller) waitAndConverge(ctx context.Context, lastPID *int) {
 		sw, closer, err := c.opts.DialSwitch()
 		if err == nil {
 			pid := c.opts.ProbeNosd()
-			rerr := Reconcile(ctx, sw, c.opts.NetOps, c.DB.Running(), c.opts.Log)
+			rerr := c.reconcileConfig(ctx, sw, nil, c.DB.Running())
 			if closer != nil {
 				_ = closer.Close()
 			}

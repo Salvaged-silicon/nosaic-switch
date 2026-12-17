@@ -376,4 +376,40 @@ gnmi listen 0.0.0.0:9339
 			t.Errorf("setting %s = %q, want %q", k, applied[k], w)
 		}
 	}
+
+	// Verify the real daemon convergence path (waitAndConverge with DialSwitch)
+	// and live Apply() both apply LocalSettings and unset removed keys.
+	applied = map[string]string{}
+	sw := newMemSwitch()
+	daemonCtrl := New(Options{
+		DialSwitch: func() (SwitchClient, io.Closer, error) { return sw, nil, nil },
+		NetOps:     &fakeNetOps{},
+		ProbeNosd:  func() int { return 1234 },
+		SetSetting: func(name string, val *string) error {
+			if val == nil {
+				applied[name] = "<unset>"
+			} else {
+				applied[name] = *val
+			}
+			return nil
+		},
+		Log: io.Discard,
+	})
+	daemonCtrl.DB.LoadStartup(cfg)
+	lastPID := 0
+	daemonCtrl.waitAndConverge(context.Background(), &lastPID)
+	if applied["api_listen"] != "0.0.0.0:8443" || applied["api_vrf"] != "mgmt" {
+		t.Fatalf("waitAndConverge did not apply LocalSettings: %+v", applied)
+	}
+
+	// Live Apply removing api vrf and updating api listen must update listen and unset vrf.
+	applied = map[string]string{}
+	if _, err := daemonCtrl.Apply(context.Background(), ApplyRequest{
+		NetworkConf: "api listen 0.0.0.0:9443\n",
+	}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if applied["api_listen"] != "0.0.0.0:9443" || applied["api_vrf"] != "<unset>" {
+		t.Fatalf("Apply did not update/unset LocalSettings: %+v", applied)
+	}
 }

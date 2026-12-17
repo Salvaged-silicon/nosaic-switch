@@ -252,7 +252,7 @@ func (c *Controller) reconcileWithPruneLocked(ctx context.Context, prevCfg, next
 		}
 	}
 	pruneRemoved(sw, c.opts.NetOps, prevCfg, nextCfg)
-	err := Reconcile(ctx, sw, c.opts.NetOps, nextCfg, c.opts.Log)
+	err := c.reconcileConfig(ctx, sw, prevCfg, nextCfg)
 	c.DB.MarkConverged(pid, err)
 	return err
 }

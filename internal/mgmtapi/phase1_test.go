@@ -241,6 +241,31 @@ func TestConfigServiceReadAndDiff(t *testing.T) {
 	if diffResp.Msg.GetFrrDiff() != "" {
 		t.Fatalf("expected empty FRR diff, got %q", diffResp.Msg.GetFrrDiff())
 	}
+
+	// When Controller returns an error, fallback to disk must log the reason
+	// instead of silently swallowing it.
+	diskNet := filepath.Join(siteDir, "network.conf")
+	if err := os.WriteFile(diskNet, []byte("vlan 99\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var logBuf bytes.Buffer
+	tsFallback := newTestPhase1Server(t, mem.New(mem.Config{Ports: 2, Caps: mem.DefaultCaps()}), Phase1Deps{
+		Config: ConfigDeps{
+			LoadConfig:         func() (*config.Config, error) { return config.LoadFrom(imgDir, siteDir) },
+			Controller:         fakeBundleReader{err: errors.New("nosaicd permission denied")},
+			StartupNetworkPath: diskNet,
+			StartupFRRPath:     filepath.Join(siteDir, "frr.conf"),
+			Log:                &logBuf,
+		},
+	})
+	fbClient := mgmtv1connect.NewConfigServiceClient(tsFallback.Client(), tsFallback.URL)
+	fbResp, err := fbClient.GetRunningConfig(context.Background(), connect.NewRequest(&mgmtv1.GetRunningConfigRequest{}))
+	if err != nil || fbResp.Msg.GetNetworkConf() != "vlan 99\n" {
+		t.Fatalf("fallback GetRunningConfig = (%+v, %v)", fbResp.Msg, err)
+	}
+	if !strings.Contains(logBuf.String(), "nosaicd permission denied") {
+		t.Fatalf("expected controller error to be logged on fallback, got %q", logBuf.String())
+	}
 }
 
 // End-to-end wire test across a real nosd Unix socket and HTTP Connect JSON +

@@ -228,6 +228,7 @@ func apiRunCmd(args []string) error {
 				Controller:         ctl,
 				StartupNetworkPath: filepath.Join(siteDir, networkConfName),
 				StartupFRRPath:     filepath.Join(siteDir, "frr.conf"),
+				Log:                os.Stdout,
 			},
 		})
 		return srv.Handler()
