@@ -13,6 +13,13 @@ import (
 	"time"
 )
 
+type preconditionError struct {
+	msg string
+}
+
+func (e preconditionError) Error() string { return e.msg }
+func (e preconditionError) Unwrap() error { return ErrPrecondition }
+
 // Client talks to a running `nosaic serve` daemon over its Unix control socket.
 type Client struct {
 	sock string
@@ -65,10 +72,14 @@ func (c *Client) do(method, path string, reqBody, respOut any) error {
 		var er struct {
 			Error string `json:"error"`
 		}
+		msg := fmt.Sprintf("nosaicd: HTTP %d: %s", resp.StatusCode, string(bytes.TrimSpace(raw)))
 		if json.Unmarshal(raw, &er) == nil && er.Error != "" {
-			return fmt.Errorf("nosaicd: %s", er.Error)
+			msg = fmt.Sprintf("nosaicd: %s", er.Error)
 		}
-		return fmt.Errorf("nosaicd: HTTP %d: %s", resp.StatusCode, string(bytes.TrimSpace(raw)))
+		if resp.StatusCode == http.StatusPreconditionFailed {
+			return preconditionError{msg: msg}
+		}
+		return fmt.Errorf("%s", msg)
 	}
 	if respOut != nil && len(raw) > 0 {
 		return json.Unmarshal(raw, respOut)

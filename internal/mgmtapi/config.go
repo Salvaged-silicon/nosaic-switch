@@ -4,6 +4,7 @@ package mgmtapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/salvaged-silicon/nosaic-switch/internal/config"
 	"github.com/salvaged-silicon/nosaic-switch/internal/controller"
 	"github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1"
+	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
 
 // ConfigBundleReader reads Running and Startup config bundles from `nosaic
@@ -134,8 +136,8 @@ func (h *ConfigHandler) GetSetting(
 }
 
 func validateSettingName(name string) error {
-	if name == "" || strings.ContainsAny(name, "=\r\n") {
-		return fmt.Errorf("setting name cannot be empty or contain '=' or a newline: %w", ErrInvalidArgument)
+	if name == "" || strings.HasPrefix(name, "#") || strings.ContainsAny(name, "=\r\n") {
+		return fmt.Errorf("setting name cannot be empty, start with '#', or contain '=' or a newline: %w", ErrInvalidArgument)
 	}
 	return nil
 }
@@ -178,7 +180,7 @@ func (h *ConfigHandler) mutator() (ConfigMutator, error) {
 	}
 	m, ok := h.deps.Controller.(ConfigMutator)
 	if !ok {
-		return nil, fmt.Errorf("controller does not support config mutations: %w", ErrFailedPrecondition)
+		return nil, switchapi.Unsupported("config mutations")
 	}
 	return m, nil
 }
@@ -187,8 +189,7 @@ func classifyControllerErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "commit-confirm") || strings.Contains(msg, "no commit-confirm") {
+	if errors.Is(err, controller.ErrPrecondition) {
 		return fmt.Errorf("%v: %w", err, ErrFailedPrecondition)
 	}
 	return err
@@ -204,6 +205,9 @@ func (h *ConfigHandler) ApplyConfig(
 	}
 	if req.Msg.GetConfirmSecs() < 0 {
 		return nil, ToConnectError(fmt.Errorf("confirm_secs must be >= 0: %w", ErrInvalidArgument))
+	}
+	if req.Msg.GetDryRun() && req.Msg.GetConfirmSecs() > 0 {
+		return nil, ToConnectError(fmt.Errorf("confirm_secs cannot be set when dry_run is true: %w", ErrInvalidArgument))
 	}
 	if req.Msg.GetNetworkConf() == "" && req.Msg.GetFrrConf() == "" {
 		return nil, ToConnectError(fmt.Errorf("network_conf or frr_conf is required: %w", ErrInvalidArgument))

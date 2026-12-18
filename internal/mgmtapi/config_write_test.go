@@ -166,7 +166,15 @@ func TestConfigServiceTransactionalWritesAndRoles(t *testing.T) {
 		t.Fatalf("viewer SaveConfig code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 
-	// 2. Dry-run apply computes warnings/FRR plan without mutating Running.
+	// 2. Dry-run apply computes warnings/FRR plan without mutating Running,
+	// and rejects non-zero confirm_secs.
+	if _, err := client.ApplyConfig(ctx, withBearer(&mgmtv1.ApplyConfigRequest{
+		NetworkConf: "vlan 10\nvlan 20\n",
+		DryRun:      true,
+		ConfirmSecs: 30,
+	}, adminTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("dry_run with confirm_secs code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
 	dry, err := client.ApplyConfig(ctx, withBearer(&mgmtv1.ApplyConfigRequest{
 		NetworkConf: "vlan 10\nvlan 20\n",
 		FrrConf:     "router bgp 65002\n",
@@ -258,6 +266,12 @@ func TestConfigServiceTransactionalWritesAndRoles(t *testing.T) {
 	if _, err := client.SetSetting(ctx, withBearer(&mgmtv1.SetSettingRequest{Name: "bad=name", Value: "x"}, adminTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("bad setting name code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
+	if _, err := client.SetSetting(ctx, withBearer(&mgmtv1.SetSettingRequest{Name: "#comment", Value: "x"}, adminTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("'#' setting name code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
+	if _, err := client.SetSetting(ctx, withBearer(&mgmtv1.SetSettingRequest{Name: "#", Value: "x"}, adminTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("bare '#' setting name code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
 	if _, err := client.SetSetting(ctx, withBearer(&mgmtv1.SetSettingRequest{Name: "foo", Value: "a\nb"}, adminTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("newline value code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
@@ -289,5 +303,19 @@ func TestConfigServiceTransactionalWritesAndRoles(t *testing.T) {
 		if strings.Contains(s.GetValue(), adminTok) || strings.Contains(s.GetValue(), viewerTok) {
 			t.Fatal("API token leaked into ListSettings")
 		}
+	}
+
+	// 8. A read-only ConfigBundleReader (not implementing ConfigMutator)
+	// returns CodeUnimplemented on transactional write RPCs.
+	roSrv := NewServer(AuthConfig{Insecure: true})
+	RegisterPhase1(roSrv, Phase1Deps{
+		System: SystemDeps{Switch: mem.New(mem.Config{Ports: 2, Caps: mem.DefaultCaps()})},
+		Config: ConfigDeps{Controller: fakeBundleReader{}, Log: io.Discard},
+	})
+	roTS := httptest.NewServer(roSrv.Handler())
+	defer roTS.Close()
+	roClient := mgmtv1connect.NewConfigServiceClient(roTS.Client(), roTS.URL)
+	if _, err := roClient.SaveConfig(ctx, connect.NewRequest(&mgmtv1.SaveConfigRequest{})); connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("read-only controller SaveConfig code = %v, want Unimplemented", connect.CodeOf(err))
 	}
 }
