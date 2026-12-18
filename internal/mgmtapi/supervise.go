@@ -31,9 +31,18 @@ type Settings struct {
 
 // LoadSettings reads the effective API listener settings from internal/config.
 func LoadSettings() (Settings, error) {
-	cfg, err := config.Load()
+	return LoadSettingsFrom(config.ImageDir, config.SiteDir, DefaultTokensPath)
+}
+
+// LoadSettingsFrom reads API listener settings from explicit image/site config
+// directories and token store path (used by CLI overrides and tests).
+func LoadSettingsFrom(imageDir, siteDir, tokensPath string) (Settings, error) {
+	cfg, err := config.LoadFrom(imageDir, siteDir)
 	if err != nil {
 		return Settings{}, err
+	}
+	if tokensPath == "" {
+		tokensPath = DefaultTokensPath
 	}
 	var s Settings
 	s.Listen, _ = cfg.Get("api_listen")
@@ -44,7 +53,7 @@ func LoadSettings() (Settings, error) {
 	if v, _ := cfg.Get("api_insecure"); v == "true" {
 		s.Insecure = true
 	}
-	s.TokensPath = DefaultTokensPath
+	s.TokensPath = tokensPath
 	return s, nil
 }
 
@@ -109,6 +118,14 @@ type HandlerBuilder func(s Settings, tokens *TokenStore) http.Handler
 // are picked up automatically by TokenStore without restarting the listener.
 func Supervise(ctx context.Context, build HandlerBuilder, interval time.Duration, log io.Writer) error {
 	return supervise(ctx, build, interval, log, LoadSettings, Listen)
+}
+
+// SuperviseFrom is Supervise with explicit image/site config directories and
+// token store path (used for non-default paths and integration tests).
+func SuperviseFrom(ctx context.Context, imageDir, siteDir, tokensPath string, build HandlerBuilder, interval time.Duration, log io.Writer) error {
+	return supervise(ctx, build, interval, log, func() (Settings, error) {
+		return LoadSettingsFrom(imageDir, siteDir, tokensPath)
+	}, Listen)
 }
 
 type listenFunc func(ctx context.Context, addr, vrf string) (net.Listener, error)

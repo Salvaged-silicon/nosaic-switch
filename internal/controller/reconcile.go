@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/salvaged-silicon/nosaic-switch/internal/config"
 	"github.com/salvaged-silicon/nosaic-switch/internal/frr"
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
@@ -429,6 +431,7 @@ type Options struct {
 	ReadFRR       func() (string, error)
 	ApplyFRR      func(target string) ([]string, error)
 	SaveFRR       func(dst string) error
+	SetSetting    func(name string, value *string) error
 	PollEvery     time.Duration
 	SelfHealEvery time.Duration
 	Log           io.Writer
@@ -483,6 +486,9 @@ func New(opts Options) *Controller {
 			}
 			return frr.SaveConfig(dst)
 		}
+	}
+	if opts.SetSetting == nil {
+		opts.SetSetting = config.Set
 	}
 	if opts.PollEvery <= 0 {
 		opts.PollEvery = 5 * time.Second
@@ -539,9 +545,60 @@ func (c *Controller) ReconcileOnce(ctx context.Context) error {
 			defer closer.Close()
 		}
 	}
-	err := Reconcile(ctx, sw, c.opts.NetOps, c.DB.Running(), c.opts.Log)
+	running := c.DB.Running()
+	err := c.reconcileConfig(ctx, sw, nil, running)
 	c.DB.MarkConverged(pid, err)
 	return err
+}
+
+// reconcileConfig runs datapath/Linux Reconcile plus persisted LocalSettings
+// (api/gnmi directives from network.conf) so every convergence path --
+// ReconcileOnce, the Run()/waitAndConverge daemon loop, and live Apply/Rollback
+// -- stays identical. When prevCfg is non-nil, keys removed from LocalSettings
+// are unset so Apply and Rollback converge cleanly.
+func (c *Controller) reconcileConfig(ctx context.Context, sw SwitchClient, prevCfg, nextCfg *Config) error {
+	err := Reconcile(ctx, sw, c.opts.NetOps, nextCfg, c.opts.Log)
+	if c.opts.SetSetting == nil {
+		return err
+	}
+	merged := map[string]string{}
+	if prevCfg != nil {
+		for k := range prevCfg.LocalSettings {
+			merged[k] = "" // removed -> unset unless re-added below
+		}
+	}
+	if nextCfg != nil {
+		for k, v := range nextCfg.LocalSettings {
+			merged[k] = v
+		}
+	}
+	if len(merged) > 0 {
+		if serr := applyLocalSettings(merged, c.opts.SetSetting); serr != nil {
+			err = errors.Join(err, serr)
+		}
+	}
+	return err
+}
+
+func applyLocalSettings(settings map[string]string, set func(string, *string) error) error {
+	keys := make([]string, 0, len(settings))
+	for k := range settings {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var errs []error
+	for _, k := range keys {
+		v := settings[k]
+		var ptr *string
+		if v != "" {
+			val := v
+			ptr = &val
+		}
+		if err := set(k, ptr); err != nil {
+			errs = append(errs, fmt.Errorf("setting %s: %w", k, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Run performs initial convergence, watches for nosd restarts (replaying
@@ -629,7 +686,7 @@ func (c *Controller) waitAndConverge(ctx context.Context, lastPID *int) {
 		sw, closer, err := c.opts.DialSwitch()
 		if err == nil {
 			pid := c.opts.ProbeNosd()
-			rerr := Reconcile(ctx, sw, c.opts.NetOps, c.DB.Running(), c.opts.Log)
+			rerr := c.reconcileConfig(ctx, sw, nil, c.DB.Running())
 			if closer != nil {
 				_ = closer.Close()
 			}

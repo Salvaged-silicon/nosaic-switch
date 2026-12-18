@@ -17,25 +17,26 @@ import (
 
 // Config is the complete declarative configuration parsed from network.conf.
 type Config struct {
-	VRFs        []VRFConfig
-	Ifaces      []IfaceConfig
-	Routes      []RouteConfig
-	MACAging    *int
-	LACPSysPrio *int
-	LAGs        []LAGConfig
-	MLAG        *MLAGConfig
-	STP         *STPConfig
-	STPPorts    []STPPortConfig
-	VLANs       []int
-	SVIs        []int
-	Switchports []SwitchportConfig
-	GatewayMAC  string
-	Gateways    []GatewayConfig
-	Interfaces  []PortConfig
-	LLDPGlobal  *bool
-	LLDPPorts   []LLDPPortConfig
-	VXLANVTEP   string
-	VXLANVNIs   []VXLANVNIConfig
+	VRFs          []VRFConfig
+	Ifaces        []IfaceConfig
+	Routes        []RouteConfig
+	MACAging      *int
+	LACPSysPrio   *int
+	LAGs          []LAGConfig
+	MLAG          *MLAGConfig
+	STP           *STPConfig
+	STPPorts      []STPPortConfig
+	VLANs         []int
+	SVIs          []int
+	Switchports   []SwitchportConfig
+	GatewayMAC    string
+	Gateways      []GatewayConfig
+	Interfaces    []PortConfig
+	LLDPGlobal    *bool
+	LLDPPorts     []LLDPPortConfig
+	VXLANVTEP     string
+	VXLANVNIs     []VXLANVNIConfig
+	LocalSettings map[string]string // persisted key=value settings from `api`/`gnmi` lines ("" => unset)
 }
 
 type VRFConfig struct {
@@ -183,6 +184,12 @@ func (c *Config) Clone() *Config {
 	}
 	cp.LLDPPorts = append([]LLDPPortConfig(nil), c.LLDPPorts...)
 	cp.VXLANVNIs = append([]VXLANVNIConfig(nil), c.VXLANVNIs...)
+	if len(c.LocalSettings) > 0 {
+		cp.LocalSettings = make(map[string]string, len(c.LocalSettings))
+		for k, v := range c.LocalSettings {
+			cp.LocalSettings[k] = v
+		}
+	}
 	return &cp
 }
 
@@ -514,9 +521,72 @@ func ParseNetworkConf(text string) (*Config, []string) {
 				warns = append(warns, fmt.Sprintf("line %d: malformed vxlan directive %q", lineno+1, line))
 			}
 
+		case "api", "gnmi":
+			if err := parseLocalSettingDirective(cfg, kind, fields[1:]); err != nil {
+				warns = append(warns, fmt.Sprintf("line %d: %v", lineno+1, err))
+			}
+
 		default:
 			warns = append(warns, fmt.Sprintf("line %d: unknown directive %q", lineno+1, kind))
 		}
 	}
 	return cfg, warns
+}
+
+func setLocalSetting(cfg *Config, key, val string) {
+	if cfg.LocalSettings == nil {
+		cfg.LocalSettings = map[string]string{}
+	}
+	cfg.LocalSettings[key] = val
+}
+
+func parseLocalSettingDirective(cfg *Config, prefix string, args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("malformed %s directive", prefix)
+	}
+	switch args[0] {
+	case "listen":
+		if len(args) != 2 {
+			return fmt.Errorf("%s listen expects <addr:port>|off", prefix)
+		}
+		if args[1] == "off" || args[1] == "none" {
+			setLocalSetting(cfg, prefix+"_listen", "")
+		} else {
+			setLocalSetting(cfg, prefix+"_listen", args[1])
+		}
+		return nil
+	case "vrf":
+		if prefix != "api" || len(args) != 2 {
+			return fmt.Errorf("%s vrf expects <name>|none", prefix)
+		}
+		if args[1] == "none" || args[1] == "off" {
+			setLocalSetting(cfg, "api_vrf", "")
+		} else {
+			setLocalSetting(cfg, "api_vrf", args[1])
+		}
+		return nil
+	case "tls":
+		if len(args) == 5 && args[1] == "cert" && args[3] == "key" {
+			setLocalSetting(cfg, prefix+"_tls_cert", args[2])
+			setLocalSetting(cfg, prefix+"_tls_key", args[4])
+			return nil
+		}
+		if prefix == "api" && len(args) == 3 && args[1] == "client-ca" {
+			if args[2] == "none" || args[2] == "off" {
+				setLocalSetting(cfg, "api_tls_client_ca", "")
+			} else {
+				setLocalSetting(cfg, "api_tls_client_ca", args[2])
+			}
+			return nil
+		}
+		return fmt.Errorf("malformed %s tls directive", prefix)
+	case "insecure":
+		if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
+			return fmt.Errorf("%s insecure expects on|off", prefix)
+		}
+		setLocalSetting(cfg, prefix+"_insecure", strconv.FormatBool(args[1] == "on"))
+		return nil
+	default:
+		return fmt.Errorf("unknown %s subcommand %q", prefix, args[0])
+	}
 }

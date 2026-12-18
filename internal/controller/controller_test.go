@@ -331,3 +331,85 @@ switchport swp1 tunnel 200
 		t.Fatalf("expected Converged=false after DialSwitch error, got %+v", st)
 	}
 }
+
+func TestParseAndApplyLocalSettings(t *testing.T) {
+	cfg, warns := ParseNetworkConf(`
+api listen 0.0.0.0:8443
+api vrf mgmt
+api tls cert /mnt/data/secrets/api/server.crt key /mnt/data/secrets/api/server.key
+api tls client-ca /mnt/data/secrets/api/ca.crt
+api insecure off
+gnmi listen 0.0.0.0:9339
+`)
+	if len(warns) != 0 {
+		t.Fatalf("unexpected warnings: %v", warns)
+	}
+	applied := map[string]string{}
+	ctrl := New(Options{
+		NetOps:    &fakeNetOps{},
+		ProbeNosd: func() int { return 0 },
+		SetSetting: func(name string, val *string) error {
+			if val == nil {
+				applied[name] = "<unset>"
+			} else {
+				applied[name] = *val
+			}
+			return nil
+		},
+		Log: io.Discard,
+	})
+	ctrl.DB.LoadStartup(cfg)
+	if err := ctrl.ReconcileOnce(context.Background()); err != nil {
+		t.Fatalf("ReconcileOnce: %v", err)
+	}
+	want := map[string]string{
+		"api_listen":        "0.0.0.0:8443",
+		"api_vrf":           "mgmt",
+		"api_tls_cert":      "/mnt/data/secrets/api/server.crt",
+		"api_tls_key":       "/mnt/data/secrets/api/server.key",
+		"api_tls_client_ca": "/mnt/data/secrets/api/ca.crt",
+		"api_insecure":      "false",
+		"gnmi_listen":       "0.0.0.0:9339",
+	}
+	for k, w := range want {
+		if applied[k] != w {
+			t.Errorf("setting %s = %q, want %q", k, applied[k], w)
+		}
+	}
+
+	// Verify the real daemon convergence path (waitAndConverge with DialSwitch)
+	// and live Apply() both apply LocalSettings and unset removed keys.
+	applied = map[string]string{}
+	sw := newMemSwitch()
+	daemonCtrl := New(Options{
+		DialSwitch: func() (SwitchClient, io.Closer, error) { return sw, nil, nil },
+		NetOps:     &fakeNetOps{},
+		ProbeNosd:  func() int { return 1234 },
+		SetSetting: func(name string, val *string) error {
+			if val == nil {
+				applied[name] = "<unset>"
+			} else {
+				applied[name] = *val
+			}
+			return nil
+		},
+		Log: io.Discard,
+	})
+	daemonCtrl.DB.LoadStartup(cfg)
+	lastPID := 0
+	daemonCtrl.waitAndConverge(context.Background(), &lastPID)
+	if applied["api_listen"] != "0.0.0.0:8443" || applied["api_vrf"] != "mgmt" {
+		t.Fatalf("waitAndConverge did not apply LocalSettings: %+v", applied)
+	}
+
+	// Live Apply removing api vrf and updating api listen must update listen and unset vrf.
+	applied = map[string]string{}
+	if _, err := daemonCtrl.Apply(context.Background(), ApplyRequest{
+		NetworkConf: "api listen 0.0.0.0:9443\n",
+	}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if applied["api_listen"] != "0.0.0.0:9443" || applied["api_vrf"] != "<unset>" {
+		t.Fatalf("Apply did not update/unset LocalSettings: %+v", applied)
+	}
+}

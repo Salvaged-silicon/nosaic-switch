@@ -1250,6 +1250,16 @@ poweroff -f
 				After:   []string{"nosd"},
 				Restart: "always",
 			})
+			// Connect-RPC management API, same Go-only / idle-until-configured
+			// model as gNMI: Supervise watches api_listen in internal/config
+			// and refuses to open a listener until TLS + auth (or explicit lab
+			// insecure mode) are configured.
+			services = append(services, svcgen.Service{
+				Name:    "api",
+				Exec:    "/usr/bin/nosaic api run",
+				After:   []string{"nosd"},
+				Restart: "always",
+			})
 		}
 	}
 
