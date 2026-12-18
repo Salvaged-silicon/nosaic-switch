@@ -20,6 +20,11 @@ import (
 // DefaultControlSocket is the local Unix socket path served by `nosaic serve`.
 const DefaultControlSocket = "/run/nosaicd.sock"
 
+// ErrPrecondition indicates a transactional precondition failure (such as
+// saving or re-applying with a commit-confirm already pending, or confirming
+// when none is pending). Preserved across /run/nosaicd.sock via HTTP 412.
+var ErrPrecondition = errors.New("precondition failed")
+
 // ConfigBundle carries network.conf and frr.conf text together.
 type ConfigBundle struct {
 	NetworkConf string `json:"network_conf"`
@@ -61,7 +66,7 @@ func (c *Controller) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult,
 	defer c.txMu.Unlock()
 
 	if !req.DryRun && req.ConfirmSecs > 0 && c.confirmTimer != nil {
-		err := fmt.Errorf("a commit-confirm is already pending; run confirm or rollback first")
+		err := fmt.Errorf("a commit-confirm is already pending; run confirm or rollback first: %w", ErrPrecondition)
 		return &ApplyResult{Error: err.Error()}, err
 	}
 
@@ -151,7 +156,7 @@ func (c *Controller) Confirm() error {
 	c.txMu.Lock()
 	defer c.txMu.Unlock()
 	if c.confirmTimer == nil {
-		return fmt.Errorf("no commit-confirm pending")
+		return fmt.Errorf("no commit-confirm pending: %w", ErrPrecondition)
 	}
 	c.cancelConfirmLocked()
 	fmt.Fprintf(c.opts.Log, "controller: commit-confirm confirmed\n")
@@ -206,7 +211,7 @@ func (c *Controller) Save(ctx context.Context) error {
 	defer c.txMu.Unlock()
 
 	if c.confirmTimer != nil {
-		return fmt.Errorf("cannot save while a commit-confirm is pending; run confirm or rollback first")
+		return fmt.Errorf("cannot save while a commit-confirm is pending; run confirm or rollback first: %w", ErrPrecondition)
 	}
 	_, runNet, _, _ := c.DB.Texts()
 
@@ -412,7 +417,11 @@ func (c *Controller) Handler() http.Handler {
 		res, err := c.Apply(r.Context(), req)
 		code := http.StatusOK
 		if err != nil {
-			code = http.StatusInternalServerError
+			if errors.Is(err, ErrPrecondition) {
+				code = http.StatusPreconditionFailed
+			} else {
+				code = http.StatusInternalServerError
+			}
 		}
 		writeJSON(w, code, res)
 	})
@@ -422,7 +431,11 @@ func (c *Controller) Handler() http.Handler {
 			return
 		}
 		if err := c.Confirm(); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			code := http.StatusBadRequest
+			if errors.Is(err, ErrPrecondition) {
+				code = http.StatusPreconditionFailed
+			}
+			writeJSON(w, code, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -433,7 +446,11 @@ func (c *Controller) Handler() http.Handler {
 			return
 		}
 		if err := c.Rollback(r.Context()); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			code := http.StatusInternalServerError
+			if errors.Is(err, ErrPrecondition) {
+				code = http.StatusPreconditionFailed
+			}
+			writeJSON(w, code, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -444,7 +461,11 @@ func (c *Controller) Handler() http.Handler {
 			return
 		}
 		if err := c.Save(r.Context()); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			code := http.StatusInternalServerError
+			if errors.Is(err, ErrPrecondition) {
+				code = http.StatusPreconditionFailed
+			}
+			writeJSON(w, code, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

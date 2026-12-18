@@ -4,6 +4,7 @@ package mgmtapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,10 +12,12 @@ import (
 	"strings"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/salvaged-silicon/nosaic-switch/internal/config"
 	"github.com/salvaged-silicon/nosaic-switch/internal/controller"
 	"github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1"
+	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
 
 // ConfigBundleReader reads Running and Startup config bundles from `nosaic
@@ -24,9 +27,19 @@ type ConfigBundleReader interface {
 	Startup() (controller.ConfigBundle, error)
 }
 
+// ConfigMutator performs transactional Running/Startup config operations via
+// `nosaic serve` (/run/nosaicd.sock). Implemented by *controller.Client.
+type ConfigMutator interface {
+	Apply(req controller.ApplyRequest) (controller.ApplyResult, error)
+	Confirm() error
+	Rollback() error
+	Save() error
+}
+
 // ConfigDeps configures ConfigService's backing stores.
 type ConfigDeps struct {
 	LoadConfig         func() (*config.Config, error)
+	SetSetting         func(name string, value *string) error
 	Controller         ConfigBundleReader
 	StartupNetworkPath string
 	ImageNetworkPath   string
@@ -43,6 +56,9 @@ type ConfigHandler struct {
 func NewConfigHandler(deps ConfigDeps) *ConfigHandler {
 	if deps.LoadConfig == nil {
 		deps.LoadConfig = config.Load
+	}
+	if deps.SetSetting == nil {
+		deps.SetSetting = config.Set
 	}
 	if deps.StartupNetworkPath == "" {
 		deps.StartupNetworkPath = filepath.Join(config.SiteDir, "network.conf")
@@ -117,6 +133,144 @@ func (h *ConfigHandler) GetSetting(
 		}
 	}
 	return nil, ToConnectError(fmt.Errorf("setting %q: %w", name, ErrNotFound))
+}
+
+func validateSettingName(name string) error {
+	if name == "" || strings.HasPrefix(name, "#") || strings.ContainsAny(name, "=\r\n") {
+		return fmt.Errorf("setting name cannot be empty, start with '#', or contain '=' or a newline: %w", ErrInvalidArgument)
+	}
+	return nil
+}
+
+func (h *ConfigHandler) SetSetting(
+	_ context.Context,
+	req *connect.Request[mgmtv1.SetSettingRequest],
+) (*connect.Response[mgmtv1.SetSettingResponse], error) {
+	name := strings.TrimSpace(req.Msg.GetName())
+	if err := validateSettingName(name); err != nil {
+		return nil, ToConnectError(err)
+	}
+	val := req.Msg.GetValue()
+	if strings.ContainsAny(val, "\r\n") {
+		return nil, ToConnectError(fmt.Errorf("setting value cannot contain a newline: %w", ErrInvalidArgument))
+	}
+	if err := h.deps.SetSetting(name, &val); err != nil {
+		return nil, ToConnectError(err)
+	}
+	return connect.NewResponse(&mgmtv1.SetSettingResponse{}), nil
+}
+
+func (h *ConfigHandler) UnsetSetting(
+	_ context.Context,
+	req *connect.Request[mgmtv1.UnsetSettingRequest],
+) (*connect.Response[mgmtv1.UnsetSettingResponse], error) {
+	name := strings.TrimSpace(req.Msg.GetName())
+	if err := validateSettingName(name); err != nil {
+		return nil, ToConnectError(err)
+	}
+	if err := h.deps.SetSetting(name, nil); err != nil {
+		return nil, ToConnectError(err)
+	}
+	return connect.NewResponse(&mgmtv1.UnsetSettingResponse{}), nil
+}
+
+func (h *ConfigHandler) mutator() (ConfigMutator, error) {
+	if h.deps.Controller == nil {
+		return nil, fmt.Errorf("controller is not configured: %w", ErrFailedPrecondition)
+	}
+	m, ok := h.deps.Controller.(ConfigMutator)
+	if !ok {
+		return nil, switchapi.Unsupported("config mutations")
+	}
+	return m, nil
+}
+
+func classifyControllerErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, controller.ErrPrecondition) {
+		return fmt.Errorf("%v: %w", err, ErrFailedPrecondition)
+	}
+	return err
+}
+
+func (h *ConfigHandler) ApplyConfig(
+	_ context.Context,
+	req *connect.Request[mgmtv1.ApplyConfigRequest],
+) (*connect.Response[mgmtv1.ApplyConfigResponse], error) {
+	m, err := h.mutator()
+	if err != nil {
+		return nil, ToConnectError(err)
+	}
+	if req.Msg.GetConfirmSecs() < 0 {
+		return nil, ToConnectError(fmt.Errorf("confirm_secs must be >= 0: %w", ErrInvalidArgument))
+	}
+	if req.Msg.GetDryRun() && req.Msg.GetConfirmSecs() > 0 {
+		return nil, ToConnectError(fmt.Errorf("confirm_secs cannot be set when dry_run is true: %w", ErrInvalidArgument))
+	}
+	if req.Msg.GetNetworkConf() == "" && req.Msg.GetFrrConf() == "" {
+		return nil, ToConnectError(fmt.Errorf("network_conf or frr_conf is required: %w", ErrInvalidArgument))
+	}
+	res, err := m.Apply(controller.ApplyRequest{
+		NetworkConf: req.Msg.GetNetworkConf(),
+		FRRConf:     req.Msg.GetFrrConf(),
+		DryRun:      req.Msg.GetDryRun(),
+		ConfirmSecs: int(req.Msg.GetConfirmSecs()),
+	})
+	if err != nil {
+		return nil, ToConnectError(classifyControllerErr(err))
+	}
+	out := &mgmtv1.ApplyConfigResponse{
+		Warnings: res.Warnings,
+		FrrPlan:  res.FRRPlan,
+	}
+	if !res.ConfirmUntil.IsZero() {
+		out.ConfirmUntil = timestamppb.New(res.ConfirmUntil)
+	}
+	return connect.NewResponse(out), nil
+}
+
+func (h *ConfigHandler) ConfirmConfig(
+	_ context.Context,
+	_ *connect.Request[mgmtv1.ConfirmConfigRequest],
+) (*connect.Response[mgmtv1.ConfirmConfigResponse], error) {
+	m, err := h.mutator()
+	if err != nil {
+		return nil, ToConnectError(err)
+	}
+	if err := m.Confirm(); err != nil {
+		return nil, ToConnectError(classifyControllerErr(err))
+	}
+	return connect.NewResponse(&mgmtv1.ConfirmConfigResponse{}), nil
+}
+
+func (h *ConfigHandler) RollbackConfig(
+	_ context.Context,
+	_ *connect.Request[mgmtv1.RollbackConfigRequest],
+) (*connect.Response[mgmtv1.RollbackConfigResponse], error) {
+	m, err := h.mutator()
+	if err != nil {
+		return nil, ToConnectError(err)
+	}
+	if err := m.Rollback(); err != nil {
+		return nil, ToConnectError(classifyControllerErr(err))
+	}
+	return connect.NewResponse(&mgmtv1.RollbackConfigResponse{}), nil
+}
+
+func (h *ConfigHandler) SaveConfig(
+	_ context.Context,
+	_ *connect.Request[mgmtv1.SaveConfigRequest],
+) (*connect.Response[mgmtv1.SaveConfigResponse], error) {
+	m, err := h.mutator()
+	if err != nil {
+		return nil, ToConnectError(err)
+	}
+	if err := m.Save(); err != nil {
+		return nil, ToConnectError(classifyControllerErr(err))
+	}
+	return connect.NewResponse(&mgmtv1.SaveConfigResponse{}), nil
 }
 
 func (h *ConfigHandler) readStartupBundle() (controller.ConfigBundle, error) {

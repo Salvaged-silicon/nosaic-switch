@@ -2,10 +2,13 @@ syntax = "proto3";
 
 package nosaic.mgmt.v1;
 
+import "google/protobuf/timestamp.proto";
+
 option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
 
-// ConfigService inspects layered key=value settings (internal/config) and the
-// controller's Startup vs Running network.conf / frr.conf bundles.
+// ConfigService inspects and mutates layered key=value settings
+// (internal/config) and the controller's Startup vs Running network.conf /
+// frr.conf bundles (via internal/controller).
 service ConfigService {
   rpc ListSettings(ListSettingsRequest) returns (ListSettingsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
@@ -13,6 +16,9 @@ service ConfigService {
   rpc GetSetting(GetSettingRequest) returns (GetSettingResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  rpc SetSetting(SetSettingRequest) returns (SetSettingResponse);
+  rpc UnsetSetting(UnsetSettingRequest) returns (UnsetSettingResponse);
+
   rpc GetRunningConfig(GetRunningConfigRequest) returns (GetRunningConfigResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
@@ -22,6 +28,10 @@ service ConfigService {
   rpc GetConfigDiff(GetConfigDiffRequest) returns (GetConfigDiffResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  rpc ApplyConfig(ApplyConfigRequest) returns (ApplyConfigResponse);
+  rpc ConfirmConfig(ConfirmConfigRequest) returns (ConfirmConfigResponse);
+  rpc RollbackConfig(RollbackConfigRequest) returns (RollbackConfigResponse);
+  rpc SaveConfig(SaveConfigRequest) returns (SaveConfigResponse);
 }
 
 message Setting {
@@ -48,6 +58,19 @@ message GetSettingResponse {
   Setting setting = 1;
 }
 
+message SetSettingRequest {
+  string name = 1;
+  string value = 2;
+}
+
+message SetSettingResponse {}
+
+message UnsetSettingRequest {
+  string name = 1;
+}
+
+message UnsetSettingResponse {}
+
 message GetRunningConfigRequest {}
 
 message GetRunningConfigResponse {
@@ -69,3 +92,32 @@ message GetConfigDiffResponse {
   string frr_diff = 2;
   bool has_changes = 3;
 }
+
+message ApplyConfigRequest {
+  // Candidate network.conf text. Empty leaves Running network.conf unchanged.
+  string network_conf = 1;
+  // Candidate frr.conf text. Empty leaves Running frr.conf unchanged.
+  string frr_conf = 2;
+  // Validate and compute FRR reload plan without mutating Running state.
+  bool dry_run = 3;
+  // If > 0, automatically roll back unless ConfirmConfig is called in time.
+  int32 confirm_secs = 4;
+}
+
+message ApplyConfigResponse {
+  repeated string warnings = 1;
+  repeated string frr_plan = 2;
+  google.protobuf.Timestamp confirm_until = 3;
+}
+
+message ConfirmConfigRequest {}
+
+message ConfirmConfigResponse {}
+
+message RollbackConfigRequest {}
+
+message RollbackConfigResponse {}
+
+message SaveConfigRequest {}
+
+message SaveConfigResponse {}

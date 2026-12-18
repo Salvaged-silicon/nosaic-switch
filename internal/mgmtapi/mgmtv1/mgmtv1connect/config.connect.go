@@ -39,6 +39,12 @@ const (
 	// ConfigServiceGetSettingProcedure is the fully-qualified name of the ConfigService's GetSetting
 	// RPC.
 	ConfigServiceGetSettingProcedure = "/nosaic.mgmt.v1.ConfigService/GetSetting"
+	// ConfigServiceSetSettingProcedure is the fully-qualified name of the ConfigService's SetSetting
+	// RPC.
+	ConfigServiceSetSettingProcedure = "/nosaic.mgmt.v1.ConfigService/SetSetting"
+	// ConfigServiceUnsetSettingProcedure is the fully-qualified name of the ConfigService's
+	// UnsetSetting RPC.
+	ConfigServiceUnsetSettingProcedure = "/nosaic.mgmt.v1.ConfigService/UnsetSetting"
 	// ConfigServiceGetRunningConfigProcedure is the fully-qualified name of the ConfigService's
 	// GetRunningConfig RPC.
 	ConfigServiceGetRunningConfigProcedure = "/nosaic.mgmt.v1.ConfigService/GetRunningConfig"
@@ -48,15 +54,33 @@ const (
 	// ConfigServiceGetConfigDiffProcedure is the fully-qualified name of the ConfigService's
 	// GetConfigDiff RPC.
 	ConfigServiceGetConfigDiffProcedure = "/nosaic.mgmt.v1.ConfigService/GetConfigDiff"
+	// ConfigServiceApplyConfigProcedure is the fully-qualified name of the ConfigService's ApplyConfig
+	// RPC.
+	ConfigServiceApplyConfigProcedure = "/nosaic.mgmt.v1.ConfigService/ApplyConfig"
+	// ConfigServiceConfirmConfigProcedure is the fully-qualified name of the ConfigService's
+	// ConfirmConfig RPC.
+	ConfigServiceConfirmConfigProcedure = "/nosaic.mgmt.v1.ConfigService/ConfirmConfig"
+	// ConfigServiceRollbackConfigProcedure is the fully-qualified name of the ConfigService's
+	// RollbackConfig RPC.
+	ConfigServiceRollbackConfigProcedure = "/nosaic.mgmt.v1.ConfigService/RollbackConfig"
+	// ConfigServiceSaveConfigProcedure is the fully-qualified name of the ConfigService's SaveConfig
+	// RPC.
+	ConfigServiceSaveConfigProcedure = "/nosaic.mgmt.v1.ConfigService/SaveConfig"
 )
 
 // ConfigServiceClient is a client for the nosaic.mgmt.v1.ConfigService service.
 type ConfigServiceClient interface {
 	ListSettings(context.Context, *connect.Request[mgmtv1.ListSettingsRequest]) (*connect.Response[mgmtv1.ListSettingsResponse], error)
 	GetSetting(context.Context, *connect.Request[mgmtv1.GetSettingRequest]) (*connect.Response[mgmtv1.GetSettingResponse], error)
+	SetSetting(context.Context, *connect.Request[mgmtv1.SetSettingRequest]) (*connect.Response[mgmtv1.SetSettingResponse], error)
+	UnsetSetting(context.Context, *connect.Request[mgmtv1.UnsetSettingRequest]) (*connect.Response[mgmtv1.UnsetSettingResponse], error)
 	GetRunningConfig(context.Context, *connect.Request[mgmtv1.GetRunningConfigRequest]) (*connect.Response[mgmtv1.GetRunningConfigResponse], error)
 	GetStartupConfig(context.Context, *connect.Request[mgmtv1.GetStartupConfigRequest]) (*connect.Response[mgmtv1.GetStartupConfigResponse], error)
 	GetConfigDiff(context.Context, *connect.Request[mgmtv1.GetConfigDiffRequest]) (*connect.Response[mgmtv1.GetConfigDiffResponse], error)
+	ApplyConfig(context.Context, *connect.Request[mgmtv1.ApplyConfigRequest]) (*connect.Response[mgmtv1.ApplyConfigResponse], error)
+	ConfirmConfig(context.Context, *connect.Request[mgmtv1.ConfirmConfigRequest]) (*connect.Response[mgmtv1.ConfirmConfigResponse], error)
+	RollbackConfig(context.Context, *connect.Request[mgmtv1.RollbackConfigRequest]) (*connect.Response[mgmtv1.RollbackConfigResponse], error)
+	SaveConfig(context.Context, *connect.Request[mgmtv1.SaveConfigRequest]) (*connect.Response[mgmtv1.SaveConfigResponse], error)
 }
 
 // NewConfigServiceClient constructs a client for the nosaic.mgmt.v1.ConfigService service. By
@@ -84,6 +108,18 @@ func NewConfigServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 			connect.WithClientOptions(opts...),
 		),
+		setSetting: connect.NewClient[mgmtv1.SetSettingRequest, mgmtv1.SetSettingResponse](
+			httpClient,
+			baseURL+ConfigServiceSetSettingProcedure,
+			connect.WithSchema(configServiceMethods.ByName("SetSetting")),
+			connect.WithClientOptions(opts...),
+		),
+		unsetSetting: connect.NewClient[mgmtv1.UnsetSettingRequest, mgmtv1.UnsetSettingResponse](
+			httpClient,
+			baseURL+ConfigServiceUnsetSettingProcedure,
+			connect.WithSchema(configServiceMethods.ByName("UnsetSetting")),
+			connect.WithClientOptions(opts...),
+		),
 		getRunningConfig: connect.NewClient[mgmtv1.GetRunningConfigRequest, mgmtv1.GetRunningConfigResponse](
 			httpClient,
 			baseURL+ConfigServiceGetRunningConfigProcedure,
@@ -105,6 +141,30 @@ func NewConfigServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 			connect.WithClientOptions(opts...),
 		),
+		applyConfig: connect.NewClient[mgmtv1.ApplyConfigRequest, mgmtv1.ApplyConfigResponse](
+			httpClient,
+			baseURL+ConfigServiceApplyConfigProcedure,
+			connect.WithSchema(configServiceMethods.ByName("ApplyConfig")),
+			connect.WithClientOptions(opts...),
+		),
+		confirmConfig: connect.NewClient[mgmtv1.ConfirmConfigRequest, mgmtv1.ConfirmConfigResponse](
+			httpClient,
+			baseURL+ConfigServiceConfirmConfigProcedure,
+			connect.WithSchema(configServiceMethods.ByName("ConfirmConfig")),
+			connect.WithClientOptions(opts...),
+		),
+		rollbackConfig: connect.NewClient[mgmtv1.RollbackConfigRequest, mgmtv1.RollbackConfigResponse](
+			httpClient,
+			baseURL+ConfigServiceRollbackConfigProcedure,
+			connect.WithSchema(configServiceMethods.ByName("RollbackConfig")),
+			connect.WithClientOptions(opts...),
+		),
+		saveConfig: connect.NewClient[mgmtv1.SaveConfigRequest, mgmtv1.SaveConfigResponse](
+			httpClient,
+			baseURL+ConfigServiceSaveConfigProcedure,
+			connect.WithSchema(configServiceMethods.ByName("SaveConfig")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -112,9 +172,15 @@ func NewConfigServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 type configServiceClient struct {
 	listSettings     *connect.Client[mgmtv1.ListSettingsRequest, mgmtv1.ListSettingsResponse]
 	getSetting       *connect.Client[mgmtv1.GetSettingRequest, mgmtv1.GetSettingResponse]
+	setSetting       *connect.Client[mgmtv1.SetSettingRequest, mgmtv1.SetSettingResponse]
+	unsetSetting     *connect.Client[mgmtv1.UnsetSettingRequest, mgmtv1.UnsetSettingResponse]
 	getRunningConfig *connect.Client[mgmtv1.GetRunningConfigRequest, mgmtv1.GetRunningConfigResponse]
 	getStartupConfig *connect.Client[mgmtv1.GetStartupConfigRequest, mgmtv1.GetStartupConfigResponse]
 	getConfigDiff    *connect.Client[mgmtv1.GetConfigDiffRequest, mgmtv1.GetConfigDiffResponse]
+	applyConfig      *connect.Client[mgmtv1.ApplyConfigRequest, mgmtv1.ApplyConfigResponse]
+	confirmConfig    *connect.Client[mgmtv1.ConfirmConfigRequest, mgmtv1.ConfirmConfigResponse]
+	rollbackConfig   *connect.Client[mgmtv1.RollbackConfigRequest, mgmtv1.RollbackConfigResponse]
+	saveConfig       *connect.Client[mgmtv1.SaveConfigRequest, mgmtv1.SaveConfigResponse]
 }
 
 // ListSettings calls nosaic.mgmt.v1.ConfigService.ListSettings.
@@ -125,6 +191,16 @@ func (c *configServiceClient) ListSettings(ctx context.Context, req *connect.Req
 // GetSetting calls nosaic.mgmt.v1.ConfigService.GetSetting.
 func (c *configServiceClient) GetSetting(ctx context.Context, req *connect.Request[mgmtv1.GetSettingRequest]) (*connect.Response[mgmtv1.GetSettingResponse], error) {
 	return c.getSetting.CallUnary(ctx, req)
+}
+
+// SetSetting calls nosaic.mgmt.v1.ConfigService.SetSetting.
+func (c *configServiceClient) SetSetting(ctx context.Context, req *connect.Request[mgmtv1.SetSettingRequest]) (*connect.Response[mgmtv1.SetSettingResponse], error) {
+	return c.setSetting.CallUnary(ctx, req)
+}
+
+// UnsetSetting calls nosaic.mgmt.v1.ConfigService.UnsetSetting.
+func (c *configServiceClient) UnsetSetting(ctx context.Context, req *connect.Request[mgmtv1.UnsetSettingRequest]) (*connect.Response[mgmtv1.UnsetSettingResponse], error) {
+	return c.unsetSetting.CallUnary(ctx, req)
 }
 
 // GetRunningConfig calls nosaic.mgmt.v1.ConfigService.GetRunningConfig.
@@ -142,13 +218,39 @@ func (c *configServiceClient) GetConfigDiff(ctx context.Context, req *connect.Re
 	return c.getConfigDiff.CallUnary(ctx, req)
 }
 
+// ApplyConfig calls nosaic.mgmt.v1.ConfigService.ApplyConfig.
+func (c *configServiceClient) ApplyConfig(ctx context.Context, req *connect.Request[mgmtv1.ApplyConfigRequest]) (*connect.Response[mgmtv1.ApplyConfigResponse], error) {
+	return c.applyConfig.CallUnary(ctx, req)
+}
+
+// ConfirmConfig calls nosaic.mgmt.v1.ConfigService.ConfirmConfig.
+func (c *configServiceClient) ConfirmConfig(ctx context.Context, req *connect.Request[mgmtv1.ConfirmConfigRequest]) (*connect.Response[mgmtv1.ConfirmConfigResponse], error) {
+	return c.confirmConfig.CallUnary(ctx, req)
+}
+
+// RollbackConfig calls nosaic.mgmt.v1.ConfigService.RollbackConfig.
+func (c *configServiceClient) RollbackConfig(ctx context.Context, req *connect.Request[mgmtv1.RollbackConfigRequest]) (*connect.Response[mgmtv1.RollbackConfigResponse], error) {
+	return c.rollbackConfig.CallUnary(ctx, req)
+}
+
+// SaveConfig calls nosaic.mgmt.v1.ConfigService.SaveConfig.
+func (c *configServiceClient) SaveConfig(ctx context.Context, req *connect.Request[mgmtv1.SaveConfigRequest]) (*connect.Response[mgmtv1.SaveConfigResponse], error) {
+	return c.saveConfig.CallUnary(ctx, req)
+}
+
 // ConfigServiceHandler is an implementation of the nosaic.mgmt.v1.ConfigService service.
 type ConfigServiceHandler interface {
 	ListSettings(context.Context, *connect.Request[mgmtv1.ListSettingsRequest]) (*connect.Response[mgmtv1.ListSettingsResponse], error)
 	GetSetting(context.Context, *connect.Request[mgmtv1.GetSettingRequest]) (*connect.Response[mgmtv1.GetSettingResponse], error)
+	SetSetting(context.Context, *connect.Request[mgmtv1.SetSettingRequest]) (*connect.Response[mgmtv1.SetSettingResponse], error)
+	UnsetSetting(context.Context, *connect.Request[mgmtv1.UnsetSettingRequest]) (*connect.Response[mgmtv1.UnsetSettingResponse], error)
 	GetRunningConfig(context.Context, *connect.Request[mgmtv1.GetRunningConfigRequest]) (*connect.Response[mgmtv1.GetRunningConfigResponse], error)
 	GetStartupConfig(context.Context, *connect.Request[mgmtv1.GetStartupConfigRequest]) (*connect.Response[mgmtv1.GetStartupConfigResponse], error)
 	GetConfigDiff(context.Context, *connect.Request[mgmtv1.GetConfigDiffRequest]) (*connect.Response[mgmtv1.GetConfigDiffResponse], error)
+	ApplyConfig(context.Context, *connect.Request[mgmtv1.ApplyConfigRequest]) (*connect.Response[mgmtv1.ApplyConfigResponse], error)
+	ConfirmConfig(context.Context, *connect.Request[mgmtv1.ConfirmConfigRequest]) (*connect.Response[mgmtv1.ConfirmConfigResponse], error)
+	RollbackConfig(context.Context, *connect.Request[mgmtv1.RollbackConfigRequest]) (*connect.Response[mgmtv1.RollbackConfigResponse], error)
+	SaveConfig(context.Context, *connect.Request[mgmtv1.SaveConfigRequest]) (*connect.Response[mgmtv1.SaveConfigResponse], error)
 }
 
 // NewConfigServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -172,6 +274,18 @@ func NewConfigServiceHandler(svc ConfigServiceHandler, opts ...connect.HandlerOp
 		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 		connect.WithHandlerOptions(opts...),
 	)
+	configServiceSetSettingHandler := connect.NewUnaryHandler(
+		ConfigServiceSetSettingProcedure,
+		svc.SetSetting,
+		connect.WithSchema(configServiceMethods.ByName("SetSetting")),
+		connect.WithHandlerOptions(opts...),
+	)
+	configServiceUnsetSettingHandler := connect.NewUnaryHandler(
+		ConfigServiceUnsetSettingProcedure,
+		svc.UnsetSetting,
+		connect.WithSchema(configServiceMethods.ByName("UnsetSetting")),
+		connect.WithHandlerOptions(opts...),
+	)
 	configServiceGetRunningConfigHandler := connect.NewUnaryHandler(
 		ConfigServiceGetRunningConfigProcedure,
 		svc.GetRunningConfig,
@@ -193,18 +307,54 @@ func NewConfigServiceHandler(svc ConfigServiceHandler, opts ...connect.HandlerOp
 		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 		connect.WithHandlerOptions(opts...),
 	)
+	configServiceApplyConfigHandler := connect.NewUnaryHandler(
+		ConfigServiceApplyConfigProcedure,
+		svc.ApplyConfig,
+		connect.WithSchema(configServiceMethods.ByName("ApplyConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
+	configServiceConfirmConfigHandler := connect.NewUnaryHandler(
+		ConfigServiceConfirmConfigProcedure,
+		svc.ConfirmConfig,
+		connect.WithSchema(configServiceMethods.ByName("ConfirmConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
+	configServiceRollbackConfigHandler := connect.NewUnaryHandler(
+		ConfigServiceRollbackConfigProcedure,
+		svc.RollbackConfig,
+		connect.WithSchema(configServiceMethods.ByName("RollbackConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
+	configServiceSaveConfigHandler := connect.NewUnaryHandler(
+		ConfigServiceSaveConfigProcedure,
+		svc.SaveConfig,
+		connect.WithSchema(configServiceMethods.ByName("SaveConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/nosaic.mgmt.v1.ConfigService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConfigServiceListSettingsProcedure:
 			configServiceListSettingsHandler.ServeHTTP(w, r)
 		case ConfigServiceGetSettingProcedure:
 			configServiceGetSettingHandler.ServeHTTP(w, r)
+		case ConfigServiceSetSettingProcedure:
+			configServiceSetSettingHandler.ServeHTTP(w, r)
+		case ConfigServiceUnsetSettingProcedure:
+			configServiceUnsetSettingHandler.ServeHTTP(w, r)
 		case ConfigServiceGetRunningConfigProcedure:
 			configServiceGetRunningConfigHandler.ServeHTTP(w, r)
 		case ConfigServiceGetStartupConfigProcedure:
 			configServiceGetStartupConfigHandler.ServeHTTP(w, r)
 		case ConfigServiceGetConfigDiffProcedure:
 			configServiceGetConfigDiffHandler.ServeHTTP(w, r)
+		case ConfigServiceApplyConfigProcedure:
+			configServiceApplyConfigHandler.ServeHTTP(w, r)
+		case ConfigServiceConfirmConfigProcedure:
+			configServiceConfirmConfigHandler.ServeHTTP(w, r)
+		case ConfigServiceRollbackConfigProcedure:
+			configServiceRollbackConfigHandler.ServeHTTP(w, r)
+		case ConfigServiceSaveConfigProcedure:
+			configServiceSaveConfigHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -222,6 +372,14 @@ func (UnimplementedConfigServiceHandler) GetSetting(context.Context, *connect.Re
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.ConfigService.GetSetting is not implemented"))
 }
 
+func (UnimplementedConfigServiceHandler) SetSetting(context.Context, *connect.Request[mgmtv1.SetSettingRequest]) (*connect.Response[mgmtv1.SetSettingResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.ConfigService.SetSetting is not implemented"))
+}
+
+func (UnimplementedConfigServiceHandler) UnsetSetting(context.Context, *connect.Request[mgmtv1.UnsetSettingRequest]) (*connect.Response[mgmtv1.UnsetSettingResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.ConfigService.UnsetSetting is not implemented"))
+}
+
 func (UnimplementedConfigServiceHandler) GetRunningConfig(context.Context, *connect.Request[mgmtv1.GetRunningConfigRequest]) (*connect.Response[mgmtv1.GetRunningConfigResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.ConfigService.GetRunningConfig is not implemented"))
 }
@@ -232,4 +390,20 @@ func (UnimplementedConfigServiceHandler) GetStartupConfig(context.Context, *conn
 
 func (UnimplementedConfigServiceHandler) GetConfigDiff(context.Context, *connect.Request[mgmtv1.GetConfigDiffRequest]) (*connect.Response[mgmtv1.GetConfigDiffResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.ConfigService.GetConfigDiff is not implemented"))
+}
+
+func (UnimplementedConfigServiceHandler) ApplyConfig(context.Context, *connect.Request[mgmtv1.ApplyConfigRequest]) (*connect.Response[mgmtv1.ApplyConfigResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.ConfigService.ApplyConfig is not implemented"))
+}
+
+func (UnimplementedConfigServiceHandler) ConfirmConfig(context.Context, *connect.Request[mgmtv1.ConfirmConfigRequest]) (*connect.Response[mgmtv1.ConfirmConfigResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.ConfigService.ConfirmConfig is not implemented"))
+}
+
+func (UnimplementedConfigServiceHandler) RollbackConfig(context.Context, *connect.Request[mgmtv1.RollbackConfigRequest]) (*connect.Response[mgmtv1.RollbackConfigResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.ConfigService.RollbackConfig is not implemented"))
+}
+
+func (UnimplementedConfigServiceHandler) SaveConfig(context.Context, *connect.Request[mgmtv1.SaveConfigRequest]) (*connect.Response[mgmtv1.SaveConfigResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.ConfigService.SaveConfig is not implemented"))
 }

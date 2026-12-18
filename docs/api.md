@@ -63,8 +63,13 @@ api tls client-ca /mnt/data/secrets/api/ca.crt
 - **`nosaic.mgmt.v1.PortService`**: `ListPorts`, `GetPort`, `GetPortCounters`,
   `GetPortCPUCounters` (continuous streaming telemetry remains in
   `internal/gnmi`).
-- **`nosaic.mgmt.v1.ConfigService`**: `ListSettings`, `GetSetting`,
-  `GetRunningConfig`, `GetStartupConfig`, `GetConfigDiff`.
+- **`nosaic.mgmt.v1.ConfigService`**:
+  - Read (`viewer` or `admin`): `ListSettings`, `GetSetting`,
+    `GetRunningConfig`, `GetStartupConfig`, `GetConfigDiff`.
+  - Write (`admin` only): `SetSetting`, `UnsetSetting` (`local.conf`), plus
+    transactional `ApplyConfig` (with `dry_run` and `confirm_secs`
+    auto-rollback), `ConfirmConfig`, `RollbackConfig`, and `SaveConfig`
+    (backed by `nosaic serve` over `/run/nosaicd.sock`).
 
 Example `curl` call (Connect JSON):
 

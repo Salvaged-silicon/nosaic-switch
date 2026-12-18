@@ -9,6 +9,7 @@ package mgmtv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -266,6 +267,174 @@ func (x *GetSettingResponse) GetSetting() *Setting {
 	return nil
 }
 
+type SetSettingRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Value         string                 `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetSettingRequest) Reset() {
+	*x = SetSettingRequest{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetSettingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetSettingRequest) ProtoMessage() {}
+
+func (x *SetSettingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetSettingRequest.ProtoReflect.Descriptor instead.
+func (*SetSettingRequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *SetSettingRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SetSettingRequest) GetValue() string {
+	if x != nil {
+		return x.Value
+	}
+	return ""
+}
+
+type SetSettingResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetSettingResponse) Reset() {
+	*x = SetSettingResponse{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetSettingResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetSettingResponse) ProtoMessage() {}
+
+func (x *SetSettingResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetSettingResponse.ProtoReflect.Descriptor instead.
+func (*SetSettingResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{6}
+}
+
+type UnsetSettingRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnsetSettingRequest) Reset() {
+	*x = UnsetSettingRequest{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnsetSettingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnsetSettingRequest) ProtoMessage() {}
+
+func (x *UnsetSettingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnsetSettingRequest.ProtoReflect.Descriptor instead.
+func (*UnsetSettingRequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *UnsetSettingRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+type UnsetSettingResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnsetSettingResponse) Reset() {
+	*x = UnsetSettingResponse{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnsetSettingResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnsetSettingResponse) ProtoMessage() {}
+
+func (x *UnsetSettingResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnsetSettingResponse.ProtoReflect.Descriptor instead.
+func (*UnsetSettingResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{8}
+}
+
 type GetRunningConfigRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -274,7 +443,7 @@ type GetRunningConfigRequest struct {
 
 func (x *GetRunningConfigRequest) Reset() {
 	*x = GetRunningConfigRequest{}
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[5]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -286,7 +455,7 @@ func (x *GetRunningConfigRequest) String() string {
 func (*GetRunningConfigRequest) ProtoMessage() {}
 
 func (x *GetRunningConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[5]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -299,7 +468,7 @@ func (x *GetRunningConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRunningConfigRequest.ProtoReflect.Descriptor instead.
 func (*GetRunningConfigRequest) Descriptor() ([]byte, []int) {
-	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{5}
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{9}
 }
 
 type GetRunningConfigResponse struct {
@@ -312,7 +481,7 @@ type GetRunningConfigResponse struct {
 
 func (x *GetRunningConfigResponse) Reset() {
 	*x = GetRunningConfigResponse{}
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[6]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -324,7 +493,7 @@ func (x *GetRunningConfigResponse) String() string {
 func (*GetRunningConfigResponse) ProtoMessage() {}
 
 func (x *GetRunningConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[6]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -337,7 +506,7 @@ func (x *GetRunningConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRunningConfigResponse.ProtoReflect.Descriptor instead.
 func (*GetRunningConfigResponse) Descriptor() ([]byte, []int) {
-	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{6}
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *GetRunningConfigResponse) GetNetworkConf() string {
@@ -362,7 +531,7 @@ type GetStartupConfigRequest struct {
 
 func (x *GetStartupConfigRequest) Reset() {
 	*x = GetStartupConfigRequest{}
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[7]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -374,7 +543,7 @@ func (x *GetStartupConfigRequest) String() string {
 func (*GetStartupConfigRequest) ProtoMessage() {}
 
 func (x *GetStartupConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[7]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -387,7 +556,7 @@ func (x *GetStartupConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStartupConfigRequest.ProtoReflect.Descriptor instead.
 func (*GetStartupConfigRequest) Descriptor() ([]byte, []int) {
-	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{7}
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{11}
 }
 
 type GetStartupConfigResponse struct {
@@ -400,7 +569,7 @@ type GetStartupConfigResponse struct {
 
 func (x *GetStartupConfigResponse) Reset() {
 	*x = GetStartupConfigResponse{}
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[8]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -412,7 +581,7 @@ func (x *GetStartupConfigResponse) String() string {
 func (*GetStartupConfigResponse) ProtoMessage() {}
 
 func (x *GetStartupConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[8]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -425,7 +594,7 @@ func (x *GetStartupConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStartupConfigResponse.ProtoReflect.Descriptor instead.
 func (*GetStartupConfigResponse) Descriptor() ([]byte, []int) {
-	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{8}
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *GetStartupConfigResponse) GetNetworkConf() string {
@@ -450,7 +619,7 @@ type GetConfigDiffRequest struct {
 
 func (x *GetConfigDiffRequest) Reset() {
 	*x = GetConfigDiffRequest{}
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[9]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -462,7 +631,7 @@ func (x *GetConfigDiffRequest) String() string {
 func (*GetConfigDiffRequest) ProtoMessage() {}
 
 func (x *GetConfigDiffRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[9]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -475,7 +644,7 @@ func (x *GetConfigDiffRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConfigDiffRequest.ProtoReflect.Descriptor instead.
 func (*GetConfigDiffRequest) Descriptor() ([]byte, []int) {
-	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{9}
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{13}
 }
 
 type GetConfigDiffResponse struct {
@@ -489,7 +658,7 @@ type GetConfigDiffResponse struct {
 
 func (x *GetConfigDiffResponse) Reset() {
 	*x = GetConfigDiffResponse{}
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[10]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -501,7 +670,7 @@ func (x *GetConfigDiffResponse) String() string {
 func (*GetConfigDiffResponse) ProtoMessage() {}
 
 func (x *GetConfigDiffResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[10]
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -514,7 +683,7 @@ func (x *GetConfigDiffResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConfigDiffResponse.ProtoReflect.Descriptor instead.
 func (*GetConfigDiffResponse) Descriptor() ([]byte, []int) {
-	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{10}
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *GetConfigDiffResponse) GetNetworkDiff() string {
@@ -538,11 +707,359 @@ func (x *GetConfigDiffResponse) GetHasChanges() bool {
 	return false
 }
 
+type ApplyConfigRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Candidate network.conf text. Empty leaves Running network.conf unchanged.
+	NetworkConf string `protobuf:"bytes,1,opt,name=network_conf,json=networkConf,proto3" json:"network_conf,omitempty"`
+	// Candidate frr.conf text. Empty leaves Running frr.conf unchanged.
+	FrrConf string `protobuf:"bytes,2,opt,name=frr_conf,json=frrConf,proto3" json:"frr_conf,omitempty"`
+	// Validate and compute FRR reload plan without mutating Running state.
+	DryRun bool `protobuf:"varint,3,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
+	// If > 0, automatically roll back unless ConfirmConfig is called in time.
+	ConfirmSecs   int32 `protobuf:"varint,4,opt,name=confirm_secs,json=confirmSecs,proto3" json:"confirm_secs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApplyConfigRequest) Reset() {
+	*x = ApplyConfigRequest{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApplyConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApplyConfigRequest) ProtoMessage() {}
+
+func (x *ApplyConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApplyConfigRequest.ProtoReflect.Descriptor instead.
+func (*ApplyConfigRequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ApplyConfigRequest) GetNetworkConf() string {
+	if x != nil {
+		return x.NetworkConf
+	}
+	return ""
+}
+
+func (x *ApplyConfigRequest) GetFrrConf() string {
+	if x != nil {
+		return x.FrrConf
+	}
+	return ""
+}
+
+func (x *ApplyConfigRequest) GetDryRun() bool {
+	if x != nil {
+		return x.DryRun
+	}
+	return false
+}
+
+func (x *ApplyConfigRequest) GetConfirmSecs() int32 {
+	if x != nil {
+		return x.ConfirmSecs
+	}
+	return 0
+}
+
+type ApplyConfigResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Warnings      []string               `protobuf:"bytes,1,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	FrrPlan       []string               `protobuf:"bytes,2,rep,name=frr_plan,json=frrPlan,proto3" json:"frr_plan,omitempty"`
+	ConfirmUntil  *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=confirm_until,json=confirmUntil,proto3" json:"confirm_until,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApplyConfigResponse) Reset() {
+	*x = ApplyConfigResponse{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApplyConfigResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApplyConfigResponse) ProtoMessage() {}
+
+func (x *ApplyConfigResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApplyConfigResponse.ProtoReflect.Descriptor instead.
+func (*ApplyConfigResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ApplyConfigResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
+}
+
+func (x *ApplyConfigResponse) GetFrrPlan() []string {
+	if x != nil {
+		return x.FrrPlan
+	}
+	return nil
+}
+
+func (x *ApplyConfigResponse) GetConfirmUntil() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ConfirmUntil
+	}
+	return nil
+}
+
+type ConfirmConfigRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConfirmConfigRequest) Reset() {
+	*x = ConfirmConfigRequest{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConfirmConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConfirmConfigRequest) ProtoMessage() {}
+
+func (x *ConfirmConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConfirmConfigRequest.ProtoReflect.Descriptor instead.
+func (*ConfirmConfigRequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{17}
+}
+
+type ConfirmConfigResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConfirmConfigResponse) Reset() {
+	*x = ConfirmConfigResponse{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConfirmConfigResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConfirmConfigResponse) ProtoMessage() {}
+
+func (x *ConfirmConfigResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConfirmConfigResponse.ProtoReflect.Descriptor instead.
+func (*ConfirmConfigResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{18}
+}
+
+type RollbackConfigRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RollbackConfigRequest) Reset() {
+	*x = RollbackConfigRequest{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RollbackConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RollbackConfigRequest) ProtoMessage() {}
+
+func (x *RollbackConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RollbackConfigRequest.ProtoReflect.Descriptor instead.
+func (*RollbackConfigRequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{19}
+}
+
+type RollbackConfigResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RollbackConfigResponse) Reset() {
+	*x = RollbackConfigResponse{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RollbackConfigResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RollbackConfigResponse) ProtoMessage() {}
+
+func (x *RollbackConfigResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RollbackConfigResponse.ProtoReflect.Descriptor instead.
+func (*RollbackConfigResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{20}
+}
+
+type SaveConfigRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SaveConfigRequest) Reset() {
+	*x = SaveConfigRequest{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SaveConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SaveConfigRequest) ProtoMessage() {}
+
+func (x *SaveConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SaveConfigRequest.ProtoReflect.Descriptor instead.
+func (*SaveConfigRequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{21}
+}
+
+type SaveConfigResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SaveConfigResponse) Reset() {
+	*x = SaveConfigResponse{}
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SaveConfigResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SaveConfigResponse) ProtoMessage() {}
+
+func (x *SaveConfigResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_config_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SaveConfigResponse.ProtoReflect.Descriptor instead.
+func (*SaveConfigResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_config_proto_rawDescGZIP(), []int{22}
+}
+
 var File_nosaic_mgmt_v1_config_proto protoreflect.FileDescriptor
 
 const file_nosaic_mgmt_v1_config_proto_rawDesc = "" +
 	"\n" +
-	"\x1bnosaic/mgmt/v1/config.proto\x12\x0enosaic.mgmt.v1\"[\n" +
+	"\x1bnosaic/mgmt/v1/config.proto\x12\x0enosaic.mgmt.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"[\n" +
 	"\aSetting\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value\x12\x12\n" +
@@ -555,7 +1072,14 @@ const file_nosaic_mgmt_v1_config_proto_rawDesc = "" +
 	"\x11GetSettingRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"G\n" +
 	"\x12GetSettingResponse\x121\n" +
-	"\asetting\x18\x01 \x01(\v2\x17.nosaic.mgmt.v1.SettingR\asetting\"\x19\n" +
+	"\asetting\x18\x01 \x01(\v2\x17.nosaic.mgmt.v1.SettingR\asetting\"=\n" +
+	"\x11SetSettingRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"\x14\n" +
+	"\x12SetSettingResponse\")\n" +
+	"\x13UnsetSettingRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"\x16\n" +
+	"\x14UnsetSettingResponse\"\x19\n" +
 	"\x17GetRunningConfigRequest\"X\n" +
 	"\x18GetRunningConfigResponse\x12!\n" +
 	"\fnetwork_conf\x18\x01 \x01(\tR\vnetworkConf\x12\x19\n" +
@@ -569,14 +1093,37 @@ const file_nosaic_mgmt_v1_config_proto_rawDesc = "" +
 	"\fnetwork_diff\x18\x01 \x01(\tR\vnetworkDiff\x12\x19\n" +
 	"\bfrr_diff\x18\x02 \x01(\tR\afrrDiff\x12\x1f\n" +
 	"\vhas_changes\x18\x03 \x01(\bR\n" +
-	"hasChanges2\x84\x04\n" +
+	"hasChanges\"\x8e\x01\n" +
+	"\x12ApplyConfigRequest\x12!\n" +
+	"\fnetwork_conf\x18\x01 \x01(\tR\vnetworkConf\x12\x19\n" +
+	"\bfrr_conf\x18\x02 \x01(\tR\afrrConf\x12\x17\n" +
+	"\adry_run\x18\x03 \x01(\bR\x06dryRun\x12!\n" +
+	"\fconfirm_secs\x18\x04 \x01(\x05R\vconfirmSecs\"\x8d\x01\n" +
+	"\x13ApplyConfigResponse\x12\x1a\n" +
+	"\bwarnings\x18\x01 \x03(\tR\bwarnings\x12\x19\n" +
+	"\bfrr_plan\x18\x02 \x03(\tR\afrrPlan\x12?\n" +
+	"\rconfirm_until\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\fconfirmUntil\"\x16\n" +
+	"\x14ConfirmConfigRequest\"\x17\n" +
+	"\x15ConfirmConfigResponse\"\x17\n" +
+	"\x15RollbackConfigRequest\"\x18\n" +
+	"\x16RollbackConfigResponse\"\x13\n" +
+	"\x11SaveConfigRequest\"\x14\n" +
+	"\x12SaveConfigResponse2\xa0\b\n" +
 	"\rConfigService\x12^\n" +
 	"\fListSettings\x12#.nosaic.mgmt.v1.ListSettingsRequest\x1a$.nosaic.mgmt.v1.ListSettingsResponse\"\x03\x90\x02\x01\x12X\n" +
 	"\n" +
-	"GetSetting\x12!.nosaic.mgmt.v1.GetSettingRequest\x1a\".nosaic.mgmt.v1.GetSettingResponse\"\x03\x90\x02\x01\x12j\n" +
+	"GetSetting\x12!.nosaic.mgmt.v1.GetSettingRequest\x1a\".nosaic.mgmt.v1.GetSettingResponse\"\x03\x90\x02\x01\x12S\n" +
+	"\n" +
+	"SetSetting\x12!.nosaic.mgmt.v1.SetSettingRequest\x1a\".nosaic.mgmt.v1.SetSettingResponse\x12Y\n" +
+	"\fUnsetSetting\x12#.nosaic.mgmt.v1.UnsetSettingRequest\x1a$.nosaic.mgmt.v1.UnsetSettingResponse\x12j\n" +
 	"\x10GetRunningConfig\x12'.nosaic.mgmt.v1.GetRunningConfigRequest\x1a(.nosaic.mgmt.v1.GetRunningConfigResponse\"\x03\x90\x02\x01\x12j\n" +
 	"\x10GetStartupConfig\x12'.nosaic.mgmt.v1.GetStartupConfigRequest\x1a(.nosaic.mgmt.v1.GetStartupConfigResponse\"\x03\x90\x02\x01\x12a\n" +
-	"\rGetConfigDiff\x12$.nosaic.mgmt.v1.GetConfigDiffRequest\x1a%.nosaic.mgmt.v1.GetConfigDiffResponse\"\x03\x90\x02\x01BJZHgithub.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1b\x06proto3"
+	"\rGetConfigDiff\x12$.nosaic.mgmt.v1.GetConfigDiffRequest\x1a%.nosaic.mgmt.v1.GetConfigDiffResponse\"\x03\x90\x02\x01\x12V\n" +
+	"\vApplyConfig\x12\".nosaic.mgmt.v1.ApplyConfigRequest\x1a#.nosaic.mgmt.v1.ApplyConfigResponse\x12\\\n" +
+	"\rConfirmConfig\x12$.nosaic.mgmt.v1.ConfirmConfigRequest\x1a%.nosaic.mgmt.v1.ConfirmConfigResponse\x12_\n" +
+	"\x0eRollbackConfig\x12%.nosaic.mgmt.v1.RollbackConfigRequest\x1a&.nosaic.mgmt.v1.RollbackConfigResponse\x12S\n" +
+	"\n" +
+	"SaveConfig\x12!.nosaic.mgmt.v1.SaveConfigRequest\x1a\".nosaic.mgmt.v1.SaveConfigResponseBJZHgithub.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1b\x06proto3"
 
 var (
 	file_nosaic_mgmt_v1_config_proto_rawDescOnce sync.Once
@@ -590,38 +1137,64 @@ func file_nosaic_mgmt_v1_config_proto_rawDescGZIP() []byte {
 	return file_nosaic_mgmt_v1_config_proto_rawDescData
 }
 
-var file_nosaic_mgmt_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_nosaic_mgmt_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_nosaic_mgmt_v1_config_proto_goTypes = []any{
 	(*Setting)(nil),                  // 0: nosaic.mgmt.v1.Setting
 	(*ListSettingsRequest)(nil),      // 1: nosaic.mgmt.v1.ListSettingsRequest
 	(*ListSettingsResponse)(nil),     // 2: nosaic.mgmt.v1.ListSettingsResponse
 	(*GetSettingRequest)(nil),        // 3: nosaic.mgmt.v1.GetSettingRequest
 	(*GetSettingResponse)(nil),       // 4: nosaic.mgmt.v1.GetSettingResponse
-	(*GetRunningConfigRequest)(nil),  // 5: nosaic.mgmt.v1.GetRunningConfigRequest
-	(*GetRunningConfigResponse)(nil), // 6: nosaic.mgmt.v1.GetRunningConfigResponse
-	(*GetStartupConfigRequest)(nil),  // 7: nosaic.mgmt.v1.GetStartupConfigRequest
-	(*GetStartupConfigResponse)(nil), // 8: nosaic.mgmt.v1.GetStartupConfigResponse
-	(*GetConfigDiffRequest)(nil),     // 9: nosaic.mgmt.v1.GetConfigDiffRequest
-	(*GetConfigDiffResponse)(nil),    // 10: nosaic.mgmt.v1.GetConfigDiffResponse
+	(*SetSettingRequest)(nil),        // 5: nosaic.mgmt.v1.SetSettingRequest
+	(*SetSettingResponse)(nil),       // 6: nosaic.mgmt.v1.SetSettingResponse
+	(*UnsetSettingRequest)(nil),      // 7: nosaic.mgmt.v1.UnsetSettingRequest
+	(*UnsetSettingResponse)(nil),     // 8: nosaic.mgmt.v1.UnsetSettingResponse
+	(*GetRunningConfigRequest)(nil),  // 9: nosaic.mgmt.v1.GetRunningConfigRequest
+	(*GetRunningConfigResponse)(nil), // 10: nosaic.mgmt.v1.GetRunningConfigResponse
+	(*GetStartupConfigRequest)(nil),  // 11: nosaic.mgmt.v1.GetStartupConfigRequest
+	(*GetStartupConfigResponse)(nil), // 12: nosaic.mgmt.v1.GetStartupConfigResponse
+	(*GetConfigDiffRequest)(nil),     // 13: nosaic.mgmt.v1.GetConfigDiffRequest
+	(*GetConfigDiffResponse)(nil),    // 14: nosaic.mgmt.v1.GetConfigDiffResponse
+	(*ApplyConfigRequest)(nil),       // 15: nosaic.mgmt.v1.ApplyConfigRequest
+	(*ApplyConfigResponse)(nil),      // 16: nosaic.mgmt.v1.ApplyConfigResponse
+	(*ConfirmConfigRequest)(nil),     // 17: nosaic.mgmt.v1.ConfirmConfigRequest
+	(*ConfirmConfigResponse)(nil),    // 18: nosaic.mgmt.v1.ConfirmConfigResponse
+	(*RollbackConfigRequest)(nil),    // 19: nosaic.mgmt.v1.RollbackConfigRequest
+	(*RollbackConfigResponse)(nil),   // 20: nosaic.mgmt.v1.RollbackConfigResponse
+	(*SaveConfigRequest)(nil),        // 21: nosaic.mgmt.v1.SaveConfigRequest
+	(*SaveConfigResponse)(nil),       // 22: nosaic.mgmt.v1.SaveConfigResponse
+	(*timestamppb.Timestamp)(nil),    // 23: google.protobuf.Timestamp
 }
 var file_nosaic_mgmt_v1_config_proto_depIdxs = []int32{
 	0,  // 0: nosaic.mgmt.v1.ListSettingsResponse.settings:type_name -> nosaic.mgmt.v1.Setting
 	0,  // 1: nosaic.mgmt.v1.GetSettingResponse.setting:type_name -> nosaic.mgmt.v1.Setting
-	1,  // 2: nosaic.mgmt.v1.ConfigService.ListSettings:input_type -> nosaic.mgmt.v1.ListSettingsRequest
-	3,  // 3: nosaic.mgmt.v1.ConfigService.GetSetting:input_type -> nosaic.mgmt.v1.GetSettingRequest
-	5,  // 4: nosaic.mgmt.v1.ConfigService.GetRunningConfig:input_type -> nosaic.mgmt.v1.GetRunningConfigRequest
-	7,  // 5: nosaic.mgmt.v1.ConfigService.GetStartupConfig:input_type -> nosaic.mgmt.v1.GetStartupConfigRequest
-	9,  // 6: nosaic.mgmt.v1.ConfigService.GetConfigDiff:input_type -> nosaic.mgmt.v1.GetConfigDiffRequest
-	2,  // 7: nosaic.mgmt.v1.ConfigService.ListSettings:output_type -> nosaic.mgmt.v1.ListSettingsResponse
-	4,  // 8: nosaic.mgmt.v1.ConfigService.GetSetting:output_type -> nosaic.mgmt.v1.GetSettingResponse
-	6,  // 9: nosaic.mgmt.v1.ConfigService.GetRunningConfig:output_type -> nosaic.mgmt.v1.GetRunningConfigResponse
-	8,  // 10: nosaic.mgmt.v1.ConfigService.GetStartupConfig:output_type -> nosaic.mgmt.v1.GetStartupConfigResponse
-	10, // 11: nosaic.mgmt.v1.ConfigService.GetConfigDiff:output_type -> nosaic.mgmt.v1.GetConfigDiffResponse
-	7,  // [7:12] is the sub-list for method output_type
-	2,  // [2:7] is the sub-list for method input_type
-	2,  // [2:2] is the sub-list for extension type_name
-	2,  // [2:2] is the sub-list for extension extendee
-	0,  // [0:2] is the sub-list for field type_name
+	23, // 2: nosaic.mgmt.v1.ApplyConfigResponse.confirm_until:type_name -> google.protobuf.Timestamp
+	1,  // 3: nosaic.mgmt.v1.ConfigService.ListSettings:input_type -> nosaic.mgmt.v1.ListSettingsRequest
+	3,  // 4: nosaic.mgmt.v1.ConfigService.GetSetting:input_type -> nosaic.mgmt.v1.GetSettingRequest
+	5,  // 5: nosaic.mgmt.v1.ConfigService.SetSetting:input_type -> nosaic.mgmt.v1.SetSettingRequest
+	7,  // 6: nosaic.mgmt.v1.ConfigService.UnsetSetting:input_type -> nosaic.mgmt.v1.UnsetSettingRequest
+	9,  // 7: nosaic.mgmt.v1.ConfigService.GetRunningConfig:input_type -> nosaic.mgmt.v1.GetRunningConfigRequest
+	11, // 8: nosaic.mgmt.v1.ConfigService.GetStartupConfig:input_type -> nosaic.mgmt.v1.GetStartupConfigRequest
+	13, // 9: nosaic.mgmt.v1.ConfigService.GetConfigDiff:input_type -> nosaic.mgmt.v1.GetConfigDiffRequest
+	15, // 10: nosaic.mgmt.v1.ConfigService.ApplyConfig:input_type -> nosaic.mgmt.v1.ApplyConfigRequest
+	17, // 11: nosaic.mgmt.v1.ConfigService.ConfirmConfig:input_type -> nosaic.mgmt.v1.ConfirmConfigRequest
+	19, // 12: nosaic.mgmt.v1.ConfigService.RollbackConfig:input_type -> nosaic.mgmt.v1.RollbackConfigRequest
+	21, // 13: nosaic.mgmt.v1.ConfigService.SaveConfig:input_type -> nosaic.mgmt.v1.SaveConfigRequest
+	2,  // 14: nosaic.mgmt.v1.ConfigService.ListSettings:output_type -> nosaic.mgmt.v1.ListSettingsResponse
+	4,  // 15: nosaic.mgmt.v1.ConfigService.GetSetting:output_type -> nosaic.mgmt.v1.GetSettingResponse
+	6,  // 16: nosaic.mgmt.v1.ConfigService.SetSetting:output_type -> nosaic.mgmt.v1.SetSettingResponse
+	8,  // 17: nosaic.mgmt.v1.ConfigService.UnsetSetting:output_type -> nosaic.mgmt.v1.UnsetSettingResponse
+	10, // 18: nosaic.mgmt.v1.ConfigService.GetRunningConfig:output_type -> nosaic.mgmt.v1.GetRunningConfigResponse
+	12, // 19: nosaic.mgmt.v1.ConfigService.GetStartupConfig:output_type -> nosaic.mgmt.v1.GetStartupConfigResponse
+	14, // 20: nosaic.mgmt.v1.ConfigService.GetConfigDiff:output_type -> nosaic.mgmt.v1.GetConfigDiffResponse
+	16, // 21: nosaic.mgmt.v1.ConfigService.ApplyConfig:output_type -> nosaic.mgmt.v1.ApplyConfigResponse
+	18, // 22: nosaic.mgmt.v1.ConfigService.ConfirmConfig:output_type -> nosaic.mgmt.v1.ConfirmConfigResponse
+	20, // 23: nosaic.mgmt.v1.ConfigService.RollbackConfig:output_type -> nosaic.mgmt.v1.RollbackConfigResponse
+	22, // 24: nosaic.mgmt.v1.ConfigService.SaveConfig:output_type -> nosaic.mgmt.v1.SaveConfigResponse
+	14, // [14:25] is the sub-list for method output_type
+	3,  // [3:14] is the sub-list for method input_type
+	3,  // [3:3] is the sub-list for extension type_name
+	3,  // [3:3] is the sub-list for extension extendee
+	0,  // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_nosaic_mgmt_v1_config_proto_init() }
@@ -635,7 +1208,7 @@ func file_nosaic_mgmt_v1_config_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nosaic_mgmt_v1_config_proto_rawDesc), len(file_nosaic_mgmt_v1_config_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
