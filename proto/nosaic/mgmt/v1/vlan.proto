@@ -1,0 +1,97 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// VLANService manages 802.1Q VLANs, port memberships, 802.1ad QinQ tunnels and
+// TPIDs, and routed VLAN interfaces (SVIs).
+service VLANService {
+  rpc ListVLANs(ListVLANsRequest) returns (ListVLANsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc AddVLAN(AddVLANRequest) returns (AddVLANResponse);
+  rpc DeleteVLAN(DeleteVLANRequest) returns (DeleteVLANResponse);
+  rpc SetPortVLAN(SetPortVLANRequest) returns (SetPortVLANResponse);
+  rpc DeletePortVLAN(DeletePortVLANRequest) returns (DeletePortVLANResponse);
+  rpc SetPortTunnel(SetPortTunnelRequest) returns (SetPortTunnelResponse);
+  rpc SetPortTPID(SetPortTPIDRequest) returns (SetPortTPIDResponse);
+  rpc AddSVI(AddSVIRequest) returns (AddSVIResponse);
+  rpc DeleteSVI(DeleteSVIRequest) returns (DeleteSVIResponse);
+}
+
+message VLANMember {
+  string port = 1;
+  bool tagged = 2;
+  bool tunnel = 3;
+  int32 svid = 4;
+  int32 tpid = 5;
+}
+
+message VLAN {
+  int32 vid = 1;
+  bool svi = 2;
+  repeated VLANMember members = 3;
+}
+
+message ListVLANsRequest {}
+
+message ListVLANsResponse {
+  repeated VLAN vlans = 1;
+}
+
+message AddVLANRequest {
+  int32 vid = 1;
+}
+
+message AddVLANResponse {}
+
+message DeleteVLANRequest {
+  int32 vid = 1;
+}
+
+message DeleteVLANResponse {}
+
+message SetPortVLANRequest {
+  string port = 1;
+  int32 vid = 2;
+  bool tagged = 3;
+}
+
+message SetPortVLANResponse {}
+
+message DeletePortVLANRequest {
+  string port = 1;
+  int32 vid = 2;
+}
+
+message DeletePortVLANResponse {}
+
+message SetPortTunnelRequest {
+  string port = 1;
+  int32 svid = 2;
+  // 0 carries existing customer tags untouched; non-zero double-tags untagged ingress.
+  int32 cvid = 3;
+}
+
+message SetPortTunnelResponse {}
+
+message SetPortTPIDRequest {
+  string port = 1;
+  // 0 resets to 0x8100; 0x88a8 selects 802.1ad provider tagging.
+  int32 tpid = 2;
+}
+
+message SetPortTPIDResponse {}
+
+message AddSVIRequest {
+  int32 vid = 1;
+}
+
+message AddSVIResponse {}
+
+message DeleteSVIRequest {
+  int32 vid = 1;
+}
+
+message DeleteSVIResponse {}

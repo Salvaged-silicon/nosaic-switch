@@ -19,6 +19,9 @@ service PortService {
   rpc GetPortCPUCounters(GetPortCPUCountersRequest) returns (GetPortCPUCountersResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  rpc SetPortAdmin(SetPortAdminRequest) returns (SetPortAdminResponse);
+  rpc SetPortMTU(SetPortMTURequest) returns (SetPortMTUResponse);
+  rpc SetPortBreakout(SetPortBreakoutRequest) returns (SetPortBreakoutResponse);
 }
 
 message PortStatus {
@@ -91,3 +94,25 @@ message PortCPUCountersEntry {
 message GetPortCPUCountersResponse {
   repeated PortCPUCountersEntry ports = 1;
 }
+
+message SetPortAdminRequest {
+  string name = 1;
+  bool up = 2;
+}
+
+message SetPortAdminResponse {}
+
+message SetPortMTURequest {
+  string name = 1;
+  int32 mtu = 2;
+}
+
+message SetPortMTUResponse {}
+
+message SetPortBreakoutRequest {
+  string name = 1;
+  // Breakout mode, e.g. "40g" or "4x10g".
+  string mode = 2;
+}
+
+message SetPortBreakoutResponse {}

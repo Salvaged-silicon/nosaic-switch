@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// LLDPService inspects LLDP neighbors and toggles global or per-interface LLDP.
+service LLDPService {
+  rpc ListLLDPNeighbors(ListLLDPNeighborsRequest) returns (ListLLDPNeighborsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetLLDPConfig(GetLLDPConfigRequest) returns (GetLLDPConfigResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetLLDP(SetLLDPRequest) returns (SetLLDPResponse);
+}
+
+message LLDPNeighbor {
+  string local = 1;
+  string chassis = 2;
+  string port = 3;
+  string sys_name = 4;
+  string sys_desc = 5;
+  string port_desc = 6;
+  string mgmt = 7;
+  int32 ttl = 8;
+}
+
+message ListLLDPNeighborsRequest {}
+
+message ListLLDPNeighborsResponse {
+  repeated LLDPNeighbor neighbors = 1;
+}
+
+message GetLLDPConfigRequest {}
+
+message GetLLDPConfigResponse {
+  bool enabled = 1;
+  bool eth0 = 2;
+  repeated string disabled = 3;
+}
+
+message SetLLDPRequest {
+  // Empty toggles global LLDP; otherwise names a single interface (e.g. "eth0", "swp1").
+  string iface = 1;
+  bool enabled = 2;
+}
+
+message SetLLDPResponse {}
