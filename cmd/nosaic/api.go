@@ -225,6 +225,12 @@ func apiRunCmd(args []string) error {
 				LoadConfig: func() (*config.Config, error) {
 					return config.LoadFrom(config.ImageDir, siteDir)
 				},
+				SetSetting: func(name string, value *string) error {
+					if siteDir != config.SiteDir {
+						return config.SetIn(siteDir, name, value)
+					}
+					return config.Set(name, value)
+				},
 				Controller:         ctl,
 				StartupNetworkPath: filepath.Join(siteDir, networkConfName),
 				StartupFRRPath:     filepath.Join(siteDir, "frr.conf"),
