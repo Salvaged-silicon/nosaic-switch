@@ -44,7 +44,7 @@ func (h *MACHandler) ListFDB(
 		entries, err = h.sw.FDB()
 	}
 	if err != nil {
-		return nil, ToConnectError(err)
+		return nil, ToConnectError(classifyPortErr(err))
 	}
 	out := make([]*mgmtv1.FDBEntry, 0, len(entries))
 	for _, e := range entries {
@@ -70,7 +70,7 @@ func (h *MACHandler) GetMACAging(
 	}
 	sec, err := h.sw.MACAging()
 	if err != nil {
-		return nil, ToConnectError(err)
+		return nil, ToConnectError(classifyPortErr(err))
 	}
 	return connect.NewResponse(&mgmtv1.GetMACAgingResponse{Seconds: int32(sec)}), nil
 }
@@ -87,7 +87,7 @@ func (h *MACHandler) SetMACAging(
 		return nil, ToConnectError(fmt.Errorf("mac aging %d must be 0 or 10..1000000 seconds: %w", sec, ErrInvalidArgument))
 	}
 	if err := h.sw.SetMACAging(sec); err != nil {
-		return nil, ToConnectError(err)
+		return nil, ToConnectError(classifyPortErr(err))
 	}
 	return connect.NewResponse(&mgmtv1.SetMACAgingResponse{}), nil
 }

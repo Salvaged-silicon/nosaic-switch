@@ -53,7 +53,7 @@ func (h *LLDPHandler) ListLLDPNeighbors(
 	}
 	nbrs, err := c.LLDP()
 	if err != nil {
-		return nil, ToConnectError(err)
+		return nil, ToConnectError(classifyPortErr(err))
 	}
 	out := make([]*mgmtv1.LLDPNeighbor, 0, len(nbrs))
 	for _, n := range nbrs {
@@ -81,7 +81,7 @@ func (h *LLDPHandler) GetLLDPConfig(
 	}
 	cfg, err := c.LLDPConfig()
 	if err != nil {
-		return nil, ToConnectError(err)
+		return nil, ToConnectError(classifyPortErr(err))
 	}
 	return connect.NewResponse(&mgmtv1.GetLLDPConfigResponse{
 		Enabled:  cfg.Enabled,

@@ -39,7 +39,7 @@ func (h *VLANHandler) ListVLANs(
 	}
 	vlans, err := h.sw.VLANs()
 	if err != nil {
-		return nil, ToConnectError(err)
+		return nil, ToConnectError(classifyPortErr(err))
 	}
 	out := make([]*mgmtv1.VLAN, 0, len(vlans))
 	for _, v := range vlans {

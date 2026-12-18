@@ -310,6 +310,9 @@ func TestL2UnsupportedCapsOverNosdSocket(t *testing.T) {
 	caps := mem.DefaultCaps()
 	caps.QinQ = false
 	caps.Breakout = false
+	caps.MACAging = false
+	caps.L2Learning = false
+	caps.LACP = false
 	sw := mem.New(mem.Config{Ports: 4, Caps: caps})
 	sock := filepath.Join(t.TempDir(), "nosd.sock")
 	go func() { _ = nosdserver.New(sw, nil).Listen(sock) }()
@@ -352,8 +355,23 @@ func TestL2UnsupportedCapsOverNosdSocket(t *testing.T) {
 		t.Fatalf("SetPortBreakout with Breakout=false: code = %v, want Unimplemented", connect.CodeOf(err))
 	}
 
-	// LAG round-trip over Unix socket.
-	if _, err := lagCli.AddLAG(ctx, connect.NewRequest(&mgmtv1.AddLAGRequest{Name: "po1", Lacp: true})); err != nil {
+	// Static LAG round-trip over Unix socket (LACP=false still allows static LAGs,
+	// while LACP system priority, MAC aging, and FDB return Unimplemented).
+	macCli := mgmtv1connect.NewMACServiceClient(ts.Client(), ts.URL)
+	if _, err := macCli.GetMACAging(ctx, connect.NewRequest(&mgmtv1.GetMACAgingRequest{})); connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("GetMACAging with MACAging=false: code = %v, want Unimplemented", connect.CodeOf(err))
+	}
+	if _, err := macCli.SetMACAging(ctx, connect.NewRequest(&mgmtv1.SetMACAgingRequest{Seconds: 300})); connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("SetMACAging with MACAging=false: code = %v, want Unimplemented", connect.CodeOf(err))
+	}
+	if _, err := macCli.ListFDB(ctx, connect.NewRequest(&mgmtv1.ListFDBRequest{})); connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("ListFDB with L2Learning=false: code = %v, want Unimplemented", connect.CodeOf(err))
+	}
+	if _, err := lagCli.SetLACPSystemPriority(ctx, connect.NewRequest(&mgmtv1.SetLACPSystemPriorityRequest{Priority: 4096})); connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("SetLACPSystemPriority with LACP=false: code = %v, want Unimplemented", connect.CodeOf(err))
+	}
+
+	if _, err := lagCli.AddLAG(ctx, connect.NewRequest(&mgmtv1.AddLAGRequest{Name: "po1", Lacp: false})); err != nil {
 		t.Fatalf("AddLAG over socket: %v", err)
 	}
 	if _, err := lagCli.SetLAGMembers(ctx, connect.NewRequest(&mgmtv1.SetLAGMembersRequest{Name: "po1", Ports: []string{"swp2", "swp3"}})); err != nil {

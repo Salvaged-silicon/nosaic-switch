@@ -32,7 +32,7 @@ func (h *LAGHandler) ListLAGs(
 	}
 	lags, err := h.sw.LAGs()
 	if err != nil {
-		return nil, ToConnectError(err)
+		return nil, ToConnectError(classifyPortErr(err))
 	}
 	out := make([]*mgmtv1.LAG, 0, len(lags))
 	for _, g := range lags {
@@ -152,7 +152,7 @@ func (h *LAGHandler) SetLACPSystemPriority(
 		return nil, ToConnectError(fmt.Errorf("system priority %d is outside 0..65535: %w", prio, ErrInvalidArgument))
 	}
 	if err := h.sw.SetLACPSystemPriority(prio); err != nil {
-		return nil, ToConnectError(err)
+		return nil, ToConnectError(classifyPortErr(err))
 	}
 	return connect.NewResponse(&mgmtv1.SetLACPSystemPriorityResponse{}), nil
 }
