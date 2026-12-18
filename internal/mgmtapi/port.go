@@ -129,6 +129,65 @@ func (h *PortHandler) GetPortCPUCounters(
 	return connect.NewResponse(&mgmtv1.GetPortCPUCountersResponse{Ports: entries}), nil
 }
 
+func (h *PortHandler) SetPortAdmin(
+	_ context.Context,
+	req *connect.Request[mgmtv1.SetPortAdminRequest],
+) (*connect.Response[mgmtv1.SetPortAdminResponse], error) {
+	if h.sw == nil {
+		return nil, ToConnectError(fmt.Errorf("datapath unavailable: %w", ErrUnavailable))
+	}
+	name := strings.TrimSpace(req.Msg.GetName())
+	if name == "" {
+		return nil, ToConnectError(fmt.Errorf("port name is required: %w", ErrInvalidArgument))
+	}
+	if err := h.sw.SetPortAdmin(name, req.Msg.GetUp()); err != nil {
+		return nil, ToConnectError(classifyPortErr(err))
+	}
+	return connect.NewResponse(&mgmtv1.SetPortAdminResponse{}), nil
+}
+
+func (h *PortHandler) SetPortMTU(
+	_ context.Context,
+	req *connect.Request[mgmtv1.SetPortMTURequest],
+) (*connect.Response[mgmtv1.SetPortMTUResponse], error) {
+	if h.sw == nil {
+		return nil, ToConnectError(fmt.Errorf("datapath unavailable: %w", ErrUnavailable))
+	}
+	name := strings.TrimSpace(req.Msg.GetName())
+	if name == "" {
+		return nil, ToConnectError(fmt.Errorf("port name is required: %w", ErrInvalidArgument))
+	}
+	mtu := int(req.Msg.GetMtu())
+	if mtu <= 0 {
+		return nil, ToConnectError(fmt.Errorf("mtu must be > 0: %w", ErrInvalidArgument))
+	}
+	if err := h.sw.SetPortMTU(name, mtu); err != nil {
+		return nil, ToConnectError(classifyPortErr(err))
+	}
+	return connect.NewResponse(&mgmtv1.SetPortMTUResponse{}), nil
+}
+
+func (h *PortHandler) SetPortBreakout(
+	_ context.Context,
+	req *connect.Request[mgmtv1.SetPortBreakoutRequest],
+) (*connect.Response[mgmtv1.SetPortBreakoutResponse], error) {
+	if h.sw == nil {
+		return nil, ToConnectError(fmt.Errorf("datapath unavailable: %w", ErrUnavailable))
+	}
+	name := strings.TrimSpace(req.Msg.GetName())
+	if name == "" {
+		return nil, ToConnectError(fmt.Errorf("port name is required: %w", ErrInvalidArgument))
+	}
+	mode := strings.TrimSpace(req.Msg.GetMode())
+	if mode == "" {
+		return nil, ToConnectError(fmt.Errorf("breakout mode is required: %w", ErrInvalidArgument))
+	}
+	if err := h.sw.SetPortBreakout(name, mode); err != nil {
+		return nil, ToConnectError(classifyPortErr(err))
+	}
+	return connect.NewResponse(&mgmtv1.SetPortBreakoutResponse{}), nil
+}
+
 func (h *PortHandler) resolvePortNames(name string) ([]string, error) {
 	name = strings.TrimSpace(name)
 	if name != "" {

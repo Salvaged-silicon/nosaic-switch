@@ -1,0 +1,80 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// LAGService manages static and LACP link aggregation groups (po<N>) and LACP
+// tunables.
+service LAGService {
+  rpc ListLAGs(ListLAGsRequest) returns (ListLAGsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc AddLAG(AddLAGRequest) returns (AddLAGResponse);
+  rpc DeleteLAG(DeleteLAGRequest) returns (DeleteLAGResponse);
+  rpc SetLAGMembers(SetLAGMembersRequest) returns (SetLAGMembersResponse);
+  rpc SetLAGOptions(SetLAGOptionsRequest) returns (SetLAGOptionsResponse);
+  rpc SetLACPSystemPriority(SetLACPSystemPriorityRequest) returns (SetLACPSystemPriorityResponse);
+}
+
+message LAGMember {
+  string port = 1;
+  bool active = 2;
+}
+
+message LAGOptions {
+  // "fast" or "slow" (empty defaults to fast).
+  string rate = 1;
+  bool passive = 2;
+  // 1..65535 (0 defaults to 32768).
+  int32 port_priority = 3;
+}
+
+message LAG {
+  string name = 1;
+  bool lacp = 2;
+  repeated LAGMember members = 3;
+  int32 mlag = 4;
+  LAGOptions options = 5;
+  int32 system_priority = 6;
+}
+
+message ListLAGsRequest {}
+
+message ListLAGsResponse {
+  repeated LAG lags = 1;
+}
+
+message AddLAGRequest {
+  string name = 1;
+  bool lacp = 2;
+}
+
+message AddLAGResponse {}
+
+message DeleteLAGRequest {
+  string name = 1;
+}
+
+message DeleteLAGResponse {}
+
+message SetLAGMembersRequest {
+  string name = 1;
+  repeated string ports = 2;
+}
+
+message SetLAGMembersResponse {}
+
+message SetLAGOptionsRequest {
+  string name = 1;
+  LAGOptions options = 2;
+}
+
+message SetLAGOptionsResponse {}
+
+message SetLACPSystemPriorityRequest {
+  // 1..65535 (0 resets to 32768).
+  int32 priority = 1;
+}
+
+message SetLACPSystemPriorityResponse {}

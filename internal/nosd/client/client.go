@@ -91,11 +91,16 @@ func (c *Client) roundTrip(req proto.Request) (proto.Response, error) {
 }
 
 func (c *Client) call(op string, args any, out any) error {
+	_, err := c.callResp(op, args, out)
+	return err
+}
+
+func (c *Client) callResp(op string, args any, out any) (proto.Response, error) {
 	var raw json.RawMessage
 	if args != nil {
 		b, err := json.Marshal(args)
 		if err != nil {
-			return err
+			return proto.Response{}, err
 		}
 		raw = b
 	}
@@ -120,22 +125,24 @@ func (c *Client) call(op string, args any, out any) error {
 		// connection that has no deadline.
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
-			return err
+			return proto.Response{}, err
 		}
 		if rerr := c.redialLocked(); rerr == nil {
 			resp, err = c.roundTrip(req)
 		}
 	}
 	if err != nil {
-		return err
+		return proto.Response{}, err
 	}
 	if err := resp.Err(); err != nil {
-		return err
+		return resp, err
 	}
 	if out != nil && len(resp.Result) > 0 {
-		return json.Unmarshal(resp.Result, out)
+		if err := json.Unmarshal(resp.Result, out); err != nil {
+			return resp, err
+		}
 	}
-	return nil
+	return resp, nil
 }
 
 // Capabilities reports what the datapath can do.
@@ -524,8 +531,16 @@ func (c *Client) LAGs() ([]switchapi.LAG, error) {
 }
 
 func (c *Client) FDB() ([]switchapi.FDBEntry, error) {
+	f, _, err := c.FDBPartial()
+	return f, err
+}
+
+// FDBPartial reads the L2 forwarding table and preserves the datapath's
+// partial flag when hardware table traversal stopped early.
+func (c *Client) FDBPartial() ([]switchapi.FDBEntry, bool, error) {
 	var f []switchapi.FDBEntry
-	return f, c.call(proto.OpFDB, nil, &f)
+	resp, err := c.callResp(proto.OpFDB, nil, &f)
+	return f, resp.Partial, err
 }
 
 func (c *Client) AddAddress(port string, addr netip.Prefix) error {

@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// MACService inspects the L2 forwarding database (FDB) and manages MAC aging.
+service MACService {
+  rpc ListFDB(ListFDBRequest) returns (ListFDBResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetMACAging(GetMACAgingRequest) returns (GetMACAgingResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetMACAging(SetMACAgingRequest) returns (SetMACAgingResponse);
+}
+
+message FDBEntry {
+  string mac = 1;
+  int32 vlan = 2;
+  string port = 3;
+  bool static = 4;
+}
+
+message ListFDBRequest {}
+
+message ListFDBResponse {
+  repeated FDBEntry entries = 1;
+  bool partial = 2;
+}
+
+message GetMACAgingRequest {}
+
+message GetMACAgingResponse {
+  int32 seconds = 1;
+}
+
+message SetMACAgingRequest {
+  // 10..1000000 seconds, or 0 for never.
+  int32 seconds = 1;
+}
+
+message SetMACAgingResponse {}

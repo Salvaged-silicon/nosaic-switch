@@ -43,6 +43,14 @@ const (
 	// PortServiceGetPortCPUCountersProcedure is the fully-qualified name of the PortService's
 	// GetPortCPUCounters RPC.
 	PortServiceGetPortCPUCountersProcedure = "/nosaic.mgmt.v1.PortService/GetPortCPUCounters"
+	// PortServiceSetPortAdminProcedure is the fully-qualified name of the PortService's SetPortAdmin
+	// RPC.
+	PortServiceSetPortAdminProcedure = "/nosaic.mgmt.v1.PortService/SetPortAdmin"
+	// PortServiceSetPortMTUProcedure is the fully-qualified name of the PortService's SetPortMTU RPC.
+	PortServiceSetPortMTUProcedure = "/nosaic.mgmt.v1.PortService/SetPortMTU"
+	// PortServiceSetPortBreakoutProcedure is the fully-qualified name of the PortService's
+	// SetPortBreakout RPC.
+	PortServiceSetPortBreakoutProcedure = "/nosaic.mgmt.v1.PortService/SetPortBreakout"
 )
 
 // PortServiceClient is a client for the nosaic.mgmt.v1.PortService service.
@@ -51,6 +59,9 @@ type PortServiceClient interface {
 	GetPort(context.Context, *connect.Request[mgmtv1.GetPortRequest]) (*connect.Response[mgmtv1.GetPortResponse], error)
 	GetPortCounters(context.Context, *connect.Request[mgmtv1.GetPortCountersRequest]) (*connect.Response[mgmtv1.GetPortCountersResponse], error)
 	GetPortCPUCounters(context.Context, *connect.Request[mgmtv1.GetPortCPUCountersRequest]) (*connect.Response[mgmtv1.GetPortCPUCountersResponse], error)
+	SetPortAdmin(context.Context, *connect.Request[mgmtv1.SetPortAdminRequest]) (*connect.Response[mgmtv1.SetPortAdminResponse], error)
+	SetPortMTU(context.Context, *connect.Request[mgmtv1.SetPortMTURequest]) (*connect.Response[mgmtv1.SetPortMTUResponse], error)
+	SetPortBreakout(context.Context, *connect.Request[mgmtv1.SetPortBreakoutRequest]) (*connect.Response[mgmtv1.SetPortBreakoutResponse], error)
 }
 
 // NewPortServiceClient constructs a client for the nosaic.mgmt.v1.PortService service. By default,
@@ -92,6 +103,24 @@ func NewPortServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 			connect.WithClientOptions(opts...),
 		),
+		setPortAdmin: connect.NewClient[mgmtv1.SetPortAdminRequest, mgmtv1.SetPortAdminResponse](
+			httpClient,
+			baseURL+PortServiceSetPortAdminProcedure,
+			connect.WithSchema(portServiceMethods.ByName("SetPortAdmin")),
+			connect.WithClientOptions(opts...),
+		),
+		setPortMTU: connect.NewClient[mgmtv1.SetPortMTURequest, mgmtv1.SetPortMTUResponse](
+			httpClient,
+			baseURL+PortServiceSetPortMTUProcedure,
+			connect.WithSchema(portServiceMethods.ByName("SetPortMTU")),
+			connect.WithClientOptions(opts...),
+		),
+		setPortBreakout: connect.NewClient[mgmtv1.SetPortBreakoutRequest, mgmtv1.SetPortBreakoutResponse](
+			httpClient,
+			baseURL+PortServiceSetPortBreakoutProcedure,
+			connect.WithSchema(portServiceMethods.ByName("SetPortBreakout")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -101,6 +130,9 @@ type portServiceClient struct {
 	getPort            *connect.Client[mgmtv1.GetPortRequest, mgmtv1.GetPortResponse]
 	getPortCounters    *connect.Client[mgmtv1.GetPortCountersRequest, mgmtv1.GetPortCountersResponse]
 	getPortCPUCounters *connect.Client[mgmtv1.GetPortCPUCountersRequest, mgmtv1.GetPortCPUCountersResponse]
+	setPortAdmin       *connect.Client[mgmtv1.SetPortAdminRequest, mgmtv1.SetPortAdminResponse]
+	setPortMTU         *connect.Client[mgmtv1.SetPortMTURequest, mgmtv1.SetPortMTUResponse]
+	setPortBreakout    *connect.Client[mgmtv1.SetPortBreakoutRequest, mgmtv1.SetPortBreakoutResponse]
 }
 
 // ListPorts calls nosaic.mgmt.v1.PortService.ListPorts.
@@ -123,12 +155,30 @@ func (c *portServiceClient) GetPortCPUCounters(ctx context.Context, req *connect
 	return c.getPortCPUCounters.CallUnary(ctx, req)
 }
 
+// SetPortAdmin calls nosaic.mgmt.v1.PortService.SetPortAdmin.
+func (c *portServiceClient) SetPortAdmin(ctx context.Context, req *connect.Request[mgmtv1.SetPortAdminRequest]) (*connect.Response[mgmtv1.SetPortAdminResponse], error) {
+	return c.setPortAdmin.CallUnary(ctx, req)
+}
+
+// SetPortMTU calls nosaic.mgmt.v1.PortService.SetPortMTU.
+func (c *portServiceClient) SetPortMTU(ctx context.Context, req *connect.Request[mgmtv1.SetPortMTURequest]) (*connect.Response[mgmtv1.SetPortMTUResponse], error) {
+	return c.setPortMTU.CallUnary(ctx, req)
+}
+
+// SetPortBreakout calls nosaic.mgmt.v1.PortService.SetPortBreakout.
+func (c *portServiceClient) SetPortBreakout(ctx context.Context, req *connect.Request[mgmtv1.SetPortBreakoutRequest]) (*connect.Response[mgmtv1.SetPortBreakoutResponse], error) {
+	return c.setPortBreakout.CallUnary(ctx, req)
+}
+
 // PortServiceHandler is an implementation of the nosaic.mgmt.v1.PortService service.
 type PortServiceHandler interface {
 	ListPorts(context.Context, *connect.Request[mgmtv1.ListPortsRequest]) (*connect.Response[mgmtv1.ListPortsResponse], error)
 	GetPort(context.Context, *connect.Request[mgmtv1.GetPortRequest]) (*connect.Response[mgmtv1.GetPortResponse], error)
 	GetPortCounters(context.Context, *connect.Request[mgmtv1.GetPortCountersRequest]) (*connect.Response[mgmtv1.GetPortCountersResponse], error)
 	GetPortCPUCounters(context.Context, *connect.Request[mgmtv1.GetPortCPUCountersRequest]) (*connect.Response[mgmtv1.GetPortCPUCountersResponse], error)
+	SetPortAdmin(context.Context, *connect.Request[mgmtv1.SetPortAdminRequest]) (*connect.Response[mgmtv1.SetPortAdminResponse], error)
+	SetPortMTU(context.Context, *connect.Request[mgmtv1.SetPortMTURequest]) (*connect.Response[mgmtv1.SetPortMTUResponse], error)
+	SetPortBreakout(context.Context, *connect.Request[mgmtv1.SetPortBreakoutRequest]) (*connect.Response[mgmtv1.SetPortBreakoutResponse], error)
 }
 
 // NewPortServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -166,6 +216,24 @@ func NewPortServiceHandler(svc PortServiceHandler, opts ...connect.HandlerOption
 		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 		connect.WithHandlerOptions(opts...),
 	)
+	portServiceSetPortAdminHandler := connect.NewUnaryHandler(
+		PortServiceSetPortAdminProcedure,
+		svc.SetPortAdmin,
+		connect.WithSchema(portServiceMethods.ByName("SetPortAdmin")),
+		connect.WithHandlerOptions(opts...),
+	)
+	portServiceSetPortMTUHandler := connect.NewUnaryHandler(
+		PortServiceSetPortMTUProcedure,
+		svc.SetPortMTU,
+		connect.WithSchema(portServiceMethods.ByName("SetPortMTU")),
+		connect.WithHandlerOptions(opts...),
+	)
+	portServiceSetPortBreakoutHandler := connect.NewUnaryHandler(
+		PortServiceSetPortBreakoutProcedure,
+		svc.SetPortBreakout,
+		connect.WithSchema(portServiceMethods.ByName("SetPortBreakout")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/nosaic.mgmt.v1.PortService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case PortServiceListPortsProcedure:
@@ -176,6 +244,12 @@ func NewPortServiceHandler(svc PortServiceHandler, opts ...connect.HandlerOption
 			portServiceGetPortCountersHandler.ServeHTTP(w, r)
 		case PortServiceGetPortCPUCountersProcedure:
 			portServiceGetPortCPUCountersHandler.ServeHTTP(w, r)
+		case PortServiceSetPortAdminProcedure:
+			portServiceSetPortAdminHandler.ServeHTTP(w, r)
+		case PortServiceSetPortMTUProcedure:
+			portServiceSetPortMTUHandler.ServeHTTP(w, r)
+		case PortServiceSetPortBreakoutProcedure:
+			portServiceSetPortBreakoutHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -199,4 +273,16 @@ func (UnimplementedPortServiceHandler) GetPortCounters(context.Context, *connect
 
 func (UnimplementedPortServiceHandler) GetPortCPUCounters(context.Context, *connect.Request[mgmtv1.GetPortCPUCountersRequest]) (*connect.Response[mgmtv1.GetPortCPUCountersResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.PortService.GetPortCPUCounters is not implemented"))
+}
+
+func (UnimplementedPortServiceHandler) SetPortAdmin(context.Context, *connect.Request[mgmtv1.SetPortAdminRequest]) (*connect.Response[mgmtv1.SetPortAdminResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.PortService.SetPortAdmin is not implemented"))
+}
+
+func (UnimplementedPortServiceHandler) SetPortMTU(context.Context, *connect.Request[mgmtv1.SetPortMTURequest]) (*connect.Response[mgmtv1.SetPortMTUResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.PortService.SetPortMTU is not implemented"))
+}
+
+func (UnimplementedPortServiceHandler) SetPortBreakout(context.Context, *connect.Request[mgmtv1.SetPortBreakoutRequest]) (*connect.Response[mgmtv1.SetPortBreakoutResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.PortService.SetPortBreakout is not implemented"))
 }

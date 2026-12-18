@@ -739,6 +739,271 @@ func (x *GetPortCPUCountersResponse) GetPorts() []*PortCPUCountersEntry {
 	return nil
 }
 
+type SetPortAdminRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Up            bool                   `protobuf:"varint,2,opt,name=up,proto3" json:"up,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetPortAdminRequest) Reset() {
+	*x = SetPortAdminRequest{}
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetPortAdminRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetPortAdminRequest) ProtoMessage() {}
+
+func (x *SetPortAdminRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetPortAdminRequest.ProtoReflect.Descriptor instead.
+func (*SetPortAdminRequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_port_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *SetPortAdminRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SetPortAdminRequest) GetUp() bool {
+	if x != nil {
+		return x.Up
+	}
+	return false
+}
+
+type SetPortAdminResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetPortAdminResponse) Reset() {
+	*x = SetPortAdminResponse{}
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetPortAdminResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetPortAdminResponse) ProtoMessage() {}
+
+func (x *SetPortAdminResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetPortAdminResponse.ProtoReflect.Descriptor instead.
+func (*SetPortAdminResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_port_proto_rawDescGZIP(), []int{14}
+}
+
+type SetPortMTURequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Mtu           int32                  `protobuf:"varint,2,opt,name=mtu,proto3" json:"mtu,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetPortMTURequest) Reset() {
+	*x = SetPortMTURequest{}
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetPortMTURequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetPortMTURequest) ProtoMessage() {}
+
+func (x *SetPortMTURequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetPortMTURequest.ProtoReflect.Descriptor instead.
+func (*SetPortMTURequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_port_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *SetPortMTURequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SetPortMTURequest) GetMtu() int32 {
+	if x != nil {
+		return x.Mtu
+	}
+	return 0
+}
+
+type SetPortMTUResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetPortMTUResponse) Reset() {
+	*x = SetPortMTUResponse{}
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetPortMTUResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetPortMTUResponse) ProtoMessage() {}
+
+func (x *SetPortMTUResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetPortMTUResponse.ProtoReflect.Descriptor instead.
+func (*SetPortMTUResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_port_proto_rawDescGZIP(), []int{16}
+}
+
+type SetPortBreakoutRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// Breakout mode, e.g. "40g" or "4x10g".
+	Mode          string `protobuf:"bytes,2,opt,name=mode,proto3" json:"mode,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetPortBreakoutRequest) Reset() {
+	*x = SetPortBreakoutRequest{}
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetPortBreakoutRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetPortBreakoutRequest) ProtoMessage() {}
+
+func (x *SetPortBreakoutRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetPortBreakoutRequest.ProtoReflect.Descriptor instead.
+func (*SetPortBreakoutRequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_port_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *SetPortBreakoutRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SetPortBreakoutRequest) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+type SetPortBreakoutResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetPortBreakoutResponse) Reset() {
+	*x = SetPortBreakoutResponse{}
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetPortBreakoutResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetPortBreakoutResponse) ProtoMessage() {}
+
+func (x *SetPortBreakoutResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_port_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetPortBreakoutResponse.ProtoReflect.Descriptor instead.
+func (*SetPortBreakoutResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_port_proto_rawDescGZIP(), []int{18}
+}
+
 var File_nosaic_mgmt_v1_port_proto protoreflect.FileDescriptor
 
 const file_nosaic_mgmt_v1_port_proto_rawDesc = "" +
@@ -794,12 +1059,28 @@ const file_nosaic_mgmt_v1_port_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x127\n" +
 	"\bcounters\x18\x02 \x01(\v2\x1b.nosaic.mgmt.v1.CPUCountersR\bcounters\"X\n" +
 	"\x1aGetPortCPUCountersResponse\x12:\n" +
-	"\x05ports\x18\x01 \x03(\v2$.nosaic.mgmt.v1.PortCPUCountersEntryR\x05ports2\x90\x03\n" +
+	"\x05ports\x18\x01 \x03(\v2$.nosaic.mgmt.v1.PortCPUCountersEntryR\x05ports\"9\n" +
+	"\x13SetPortAdminRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x0e\n" +
+	"\x02up\x18\x02 \x01(\bR\x02up\"\x16\n" +
+	"\x14SetPortAdminResponse\"9\n" +
+	"\x11SetPortMTURequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
+	"\x03mtu\x18\x02 \x01(\x05R\x03mtu\"\x14\n" +
+	"\x12SetPortMTUResponse\"@\n" +
+	"\x16SetPortBreakoutRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04mode\x18\x02 \x01(\tR\x04mode\"\x19\n" +
+	"\x17SetPortBreakoutResponse2\xa4\x05\n" +
 	"\vPortService\x12U\n" +
 	"\tListPorts\x12 .nosaic.mgmt.v1.ListPortsRequest\x1a!.nosaic.mgmt.v1.ListPortsResponse\"\x03\x90\x02\x01\x12O\n" +
 	"\aGetPort\x12\x1e.nosaic.mgmt.v1.GetPortRequest\x1a\x1f.nosaic.mgmt.v1.GetPortResponse\"\x03\x90\x02\x01\x12g\n" +
 	"\x0fGetPortCounters\x12&.nosaic.mgmt.v1.GetPortCountersRequest\x1a'.nosaic.mgmt.v1.GetPortCountersResponse\"\x03\x90\x02\x01\x12p\n" +
-	"\x12GetPortCPUCounters\x12).nosaic.mgmt.v1.GetPortCPUCountersRequest\x1a*.nosaic.mgmt.v1.GetPortCPUCountersResponse\"\x03\x90\x02\x01BJZHgithub.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1b\x06proto3"
+	"\x12GetPortCPUCounters\x12).nosaic.mgmt.v1.GetPortCPUCountersRequest\x1a*.nosaic.mgmt.v1.GetPortCPUCountersResponse\"\x03\x90\x02\x01\x12Y\n" +
+	"\fSetPortAdmin\x12#.nosaic.mgmt.v1.SetPortAdminRequest\x1a$.nosaic.mgmt.v1.SetPortAdminResponse\x12S\n" +
+	"\n" +
+	"SetPortMTU\x12!.nosaic.mgmt.v1.SetPortMTURequest\x1a\".nosaic.mgmt.v1.SetPortMTUResponse\x12b\n" +
+	"\x0fSetPortBreakout\x12&.nosaic.mgmt.v1.SetPortBreakoutRequest\x1a'.nosaic.mgmt.v1.SetPortBreakoutResponseBJZHgithub.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1b\x06proto3"
 
 var (
 	file_nosaic_mgmt_v1_port_proto_rawDescOnce sync.Once
@@ -813,7 +1094,7 @@ func file_nosaic_mgmt_v1_port_proto_rawDescGZIP() []byte {
 	return file_nosaic_mgmt_v1_port_proto_rawDescData
 }
 
-var file_nosaic_mgmt_v1_port_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_nosaic_mgmt_v1_port_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_nosaic_mgmt_v1_port_proto_goTypes = []any{
 	(*PortStatus)(nil),                 // 0: nosaic.mgmt.v1.PortStatus
 	(*Counters)(nil),                   // 1: nosaic.mgmt.v1.Counters
@@ -828,6 +1109,12 @@ var file_nosaic_mgmt_v1_port_proto_goTypes = []any{
 	(*GetPortCPUCountersRequest)(nil),  // 10: nosaic.mgmt.v1.GetPortCPUCountersRequest
 	(*PortCPUCountersEntry)(nil),       // 11: nosaic.mgmt.v1.PortCPUCountersEntry
 	(*GetPortCPUCountersResponse)(nil), // 12: nosaic.mgmt.v1.GetPortCPUCountersResponse
+	(*SetPortAdminRequest)(nil),        // 13: nosaic.mgmt.v1.SetPortAdminRequest
+	(*SetPortAdminResponse)(nil),       // 14: nosaic.mgmt.v1.SetPortAdminResponse
+	(*SetPortMTURequest)(nil),          // 15: nosaic.mgmt.v1.SetPortMTURequest
+	(*SetPortMTUResponse)(nil),         // 16: nosaic.mgmt.v1.SetPortMTUResponse
+	(*SetPortBreakoutRequest)(nil),     // 17: nosaic.mgmt.v1.SetPortBreakoutRequest
+	(*SetPortBreakoutResponse)(nil),    // 18: nosaic.mgmt.v1.SetPortBreakoutResponse
 }
 var file_nosaic_mgmt_v1_port_proto_depIdxs = []int32{
 	0,  // 0: nosaic.mgmt.v1.ListPortsResponse.ports:type_name -> nosaic.mgmt.v1.PortStatus
@@ -840,12 +1127,18 @@ var file_nosaic_mgmt_v1_port_proto_depIdxs = []int32{
 	5,  // 7: nosaic.mgmt.v1.PortService.GetPort:input_type -> nosaic.mgmt.v1.GetPortRequest
 	7,  // 8: nosaic.mgmt.v1.PortService.GetPortCounters:input_type -> nosaic.mgmt.v1.GetPortCountersRequest
 	10, // 9: nosaic.mgmt.v1.PortService.GetPortCPUCounters:input_type -> nosaic.mgmt.v1.GetPortCPUCountersRequest
-	4,  // 10: nosaic.mgmt.v1.PortService.ListPorts:output_type -> nosaic.mgmt.v1.ListPortsResponse
-	6,  // 11: nosaic.mgmt.v1.PortService.GetPort:output_type -> nosaic.mgmt.v1.GetPortResponse
-	9,  // 12: nosaic.mgmt.v1.PortService.GetPortCounters:output_type -> nosaic.mgmt.v1.GetPortCountersResponse
-	12, // 13: nosaic.mgmt.v1.PortService.GetPortCPUCounters:output_type -> nosaic.mgmt.v1.GetPortCPUCountersResponse
-	10, // [10:14] is the sub-list for method output_type
-	6,  // [6:10] is the sub-list for method input_type
+	13, // 10: nosaic.mgmt.v1.PortService.SetPortAdmin:input_type -> nosaic.mgmt.v1.SetPortAdminRequest
+	15, // 11: nosaic.mgmt.v1.PortService.SetPortMTU:input_type -> nosaic.mgmt.v1.SetPortMTURequest
+	17, // 12: nosaic.mgmt.v1.PortService.SetPortBreakout:input_type -> nosaic.mgmt.v1.SetPortBreakoutRequest
+	4,  // 13: nosaic.mgmt.v1.PortService.ListPorts:output_type -> nosaic.mgmt.v1.ListPortsResponse
+	6,  // 14: nosaic.mgmt.v1.PortService.GetPort:output_type -> nosaic.mgmt.v1.GetPortResponse
+	9,  // 15: nosaic.mgmt.v1.PortService.GetPortCounters:output_type -> nosaic.mgmt.v1.GetPortCountersResponse
+	12, // 16: nosaic.mgmt.v1.PortService.GetPortCPUCounters:output_type -> nosaic.mgmt.v1.GetPortCPUCountersResponse
+	14, // 17: nosaic.mgmt.v1.PortService.SetPortAdmin:output_type -> nosaic.mgmt.v1.SetPortAdminResponse
+	16, // 18: nosaic.mgmt.v1.PortService.SetPortMTU:output_type -> nosaic.mgmt.v1.SetPortMTUResponse
+	18, // 19: nosaic.mgmt.v1.PortService.SetPortBreakout:output_type -> nosaic.mgmt.v1.SetPortBreakoutResponse
+	13, // [13:20] is the sub-list for method output_type
+	6,  // [6:13] is the sub-list for method input_type
 	6,  // [6:6] is the sub-list for extension type_name
 	6,  // [6:6] is the sub-list for extension extendee
 	0,  // [0:6] is the sub-list for field type_name
@@ -862,7 +1155,7 @@ func file_nosaic_mgmt_v1_port_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nosaic_mgmt_v1_port_proto_rawDesc), len(file_nosaic_mgmt_v1_port_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
