@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// ACLService manages ingress IPv4 and IPv6 field-processor access-list rules
+// using NOSaic's canonical text grammar.
+service ACLService {
+  rpc ListACLs(ListACLsRequest) returns (ListACLsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetACL(SetACLRequest) returns (SetACLResponse);
+  rpc DeleteACL(DeleteACLRequest) returns (DeleteACLResponse);
+}
+
+message ACLEntry {
+  int32 seq = 1;
+  // 4 or 6.
+  int32 family = 2;
+  // Canonical rule text when parsed, or configured text when unparsed.
+  string rule = 3;
+  bool parsed = 4;
+  bool installed = 5;
+  uint64 packets = 6;
+  string error = 7;
+}
+
+message ListACLsRequest {}
+
+message ListACLsResponse {
+  bool available = 1;
+  int32 total = 2;
+  int32 free = 3;
+  bool available6 = 4;
+  int32 total6 = 5;
+  int32 free6 = 6;
+  repeated ACLEntry rules = 7;
+}
+
+message SetACLRequest {
+  // Sequence number: 1..999999.
+  int32 seq = 1;
+  // Canonical rule text (same grammar as `nosaic acl add <seq> <rule>`).
+  string rule = 2;
+}
+
+message SetACLResponse {}
+
+message DeleteACLRequest {
+  int32 seq = 1;
+}
+
+message DeleteACLResponse {}

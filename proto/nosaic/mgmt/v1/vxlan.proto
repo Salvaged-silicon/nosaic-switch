@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// VXLANService manages the datapath VTEP source address and L2/L3 VNI mappings.
+service VXLANService {
+  rpc GetVXLAN(GetVXLANRequest) returns (GetVXLANResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetVTEP(SetVTEPRequest) returns (SetVTEPResponse);
+  rpc AddVNI(AddVNIRequest) returns (AddVNIResponse);
+  rpc DeleteVNI(DeleteVNIRequest) returns (DeleteVNIResponse);
+}
+
+message VXLANVNI {
+  int32 vni = 1;
+  int32 vid = 2;
+  string vrf = 3;
+  bool l3 = 4;
+  int32 peers = 5;
+  uint64 macs = 6;
+}
+
+message GetVXLANRequest {}
+
+message GetVXLANResponse {
+  string vtep = 1;
+  repeated VXLANVNI vnis = 2;
+}
+
+message SetVTEPRequest {
+  string ipv4 = 1;
+}
+
+message SetVTEPResponse {}
+
+message AddVNIRequest {
+  // 24-bit VXLAN Network Identifier: 1..16777215.
+  int32 vni = 1;
+  // Local VLAN (L2 VNI) or transit VLAN (L3 VNI): 1..4094.
+  int32 vid = 2;
+  // Non-empty creates an L3 EVPN Type-5 VNI bound to this VRF.
+  string vrf = 3;
+}
+
+message AddVNIResponse {}
+
+message DeleteVNIRequest {
+  int32 vni = 1;
+}
+
+message DeleteVNIResponse {}

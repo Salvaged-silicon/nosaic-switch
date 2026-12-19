@@ -29,6 +29,32 @@ func RegisterPhase1(srv *Server, deps Phase1Deps) {
 	srv.HandleConnect(cfgPath, cfgHandler)
 
 	RegisterL2(srv, deps.System.Switch)
+	RegisterL3Protocols(srv, deps.System.Switch)
+}
+
+// RegisterL3Protocols mounts STPService, MLAGService, GatewayService,
+// RouteService, ACLService, and VXLANService onto srv using srv's shared auth
+// interceptors.
+func RegisterL3Protocols(srv *Server, sw switchapi.Switch) {
+	opts := srv.HandlerOptions()
+
+	stpPath, stpHandler := mgmtv1connect.NewSTPServiceHandler(NewSTPHandler(sw), opts...)
+	srv.HandleConnect(stpPath, stpHandler)
+
+	mlagPath, mlagHandler := mgmtv1connect.NewMLAGServiceHandler(NewMLAGHandler(sw), opts...)
+	srv.HandleConnect(mlagPath, mlagHandler)
+
+	gwPath, gwHandler := mgmtv1connect.NewGatewayServiceHandler(NewGatewayHandler(sw), opts...)
+	srv.HandleConnect(gwPath, gwHandler)
+
+	routePath, routeHandler := mgmtv1connect.NewRouteServiceHandler(NewRouteHandler(sw), opts...)
+	srv.HandleConnect(routePath, routeHandler)
+
+	aclPath, aclHandler := mgmtv1connect.NewACLServiceHandler(NewACLHandler(sw), opts...)
+	srv.HandleConnect(aclPath, aclHandler)
+
+	vxlanPath, vxlanHandler := mgmtv1connect.NewVXLANServiceHandler(NewVXLANHandler(sw), opts...)
+	srv.HandleConnect(vxlanPath, vxlanHandler)
 }
 
 // RegisterL2 mounts the L2 switching services (VLANService, LAGService,

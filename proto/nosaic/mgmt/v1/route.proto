@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// RouteService manages datapath L3 interface addresses and static/ECMP routes
+// (distinct from FRRService for routing protocol daemons).
+service RouteService {
+  rpc AddAddress(AddAddressRequest) returns (AddAddressResponse);
+  rpc DeleteAddress(DeleteAddressRequest) returns (DeleteAddressResponse);
+  rpc ListRoutes(ListRoutesRequest) returns (ListRoutesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc AddRoute(AddRouteRequest) returns (AddRouteResponse);
+  rpc DeleteRoute(DeleteRouteRequest) returns (DeleteRouteResponse);
+}
+
+message AddAddressRequest {
+  string port = 1;
+  // CIDR prefix, e.g. "10.0.0.1/24".
+  string prefix = 2;
+}
+
+message AddAddressResponse {}
+
+message DeleteAddressRequest {
+  string port = 1;
+  string prefix = 2;
+}
+
+message DeleteAddressResponse {}
+
+message NextHop {
+  string via = 1;
+  string port = 2;
+}
+
+message Route {
+  string prefix = 1;
+  repeated NextHop next_hops = 2;
+}
+
+message ListRoutesRequest {}
+
+message ListRoutesResponse {
+  repeated Route routes = 1;
+  bool partial = 2;
+}
+
+message AddRouteRequest {
+  Route route = 1;
+}
+
+message AddRouteResponse {}
+
+message DeleteRouteRequest {
+  string prefix = 1;
+}
+
+message DeleteRouteResponse {}
