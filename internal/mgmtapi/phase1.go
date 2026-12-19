@@ -7,17 +7,33 @@ import (
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
 
-// Phase1Deps bundles the dependencies for mounting the Phase 1 read-only
-// management services (SystemService, PortService, ConfigService).
+// Phase1Deps bundles the dependencies for mounting the management API
+// services.
 type Phase1Deps struct {
 	System SystemDeps
 	Config ConfigDeps
+	FRR    FRRDeps
 }
 
-// RegisterPhase1 mounts SystemService, PortService, and ConfigService onto srv
-// using srv's shared authentication and authorization options.
+// RegisterPhase1 mounts SystemService, PortService, ConfigService, L2, L3, and
+// FRR services onto srv using srv's shared authentication and authorization
+// options.
 func RegisterPhase1(srv *Server, deps Phase1Deps) {
 	opts := srv.HandlerOptions()
+
+	cfgHandler := NewConfigHandler(deps.Config)
+	if deps.System.RunningNetworkConf == nil {
+		deps.System.RunningNetworkConf = func() (string, error) {
+			b, err := cfgHandler.readRunningBundle()
+			if err != nil {
+				return "", err
+			}
+			return b.NetworkConf, nil
+		}
+	}
+	if deps.System.FRR.Available == nil && deps.System.FRR.Exec == nil {
+		deps.System.FRR = deps.FRR
+	}
 
 	sysPath, sysHandler := mgmtv1connect.NewSystemServiceHandler(NewSystemHandler(deps.System), opts...)
 	srv.HandleConnect(sysPath, sysHandler)
@@ -25,11 +41,19 @@ func RegisterPhase1(srv *Server, deps Phase1Deps) {
 	portPath, portHandler := mgmtv1connect.NewPortServiceHandler(NewPortHandler(deps.System.Switch), opts...)
 	srv.HandleConnect(portPath, portHandler)
 
-	cfgPath, cfgHandler := mgmtv1connect.NewConfigServiceHandler(NewConfigHandler(deps.Config), opts...)
-	srv.HandleConnect(cfgPath, cfgHandler)
+	cfgPath, cfgH := mgmtv1connect.NewConfigServiceHandler(cfgHandler, opts...)
+	srv.HandleConnect(cfgPath, cfgH)
 
 	RegisterL2(srv, deps.System.Switch)
 	RegisterL3Protocols(srv, deps.System.Switch)
+	RegisterFRR(srv, deps.FRR)
+}
+
+// RegisterFRR mounts FRRService onto srv using srv's shared auth interceptors.
+func RegisterFRR(srv *Server, deps FRRDeps) {
+	opts := srv.HandlerOptions()
+	frrPath, frrHandler := mgmtv1connect.NewFRRServiceHandler(NewFRRHandler(deps), opts...)
+	srv.HandleConnect(frrPath, frrHandler)
 }
 
 // RegisterL3Protocols mounts STPService, MLAGService, GatewayService,

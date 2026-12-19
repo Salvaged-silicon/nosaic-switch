@@ -12,6 +12,15 @@ service SystemService {
   rpc GetSystemInfo(GetSystemInfoRequest) returns (GetSystemInfoResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  rpc VerifyPorts(VerifyPortsRequest) returns (VerifyPortsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc VerifyRoutes(VerifyRoutesRequest) returns (VerifyRoutesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc VerifyDrift(VerifyDriftRequest) returns (VerifyDriftResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 }
 
 message GetSystemInfoRequest {}
@@ -82,4 +91,47 @@ message ControllerStatus {
   string last_error = 7;
   bool confirm_pending = 8;
   google.protobuf.Timestamp confirm_deadline = 9;
+}
+
+message VerifyFinding {
+  // Port name or route prefix.
+  string subject = 1;
+  // "ok", "info", "warn", or "error".
+  string status = 2;
+  string linux_state = 3;
+  string asic_state = 4;
+  string verdict = 5;
+}
+
+message VerifyPortsRequest {}
+
+message VerifyPortsResponse {
+  bool ok = 1;
+  int32 bad_count = 2;
+  repeated VerifyFinding findings = 3;
+}
+
+message VerifyRoutesRequest {}
+
+message VerifyRoutesResponse {
+  bool ok = 1;
+  bool partial = 2;
+  int32 missing_count = 3;
+  int32 only_asic_count = 4;
+  int32 attached_count = 5;
+  repeated VerifyFinding findings = 6;
+}
+
+message DriftEntry {
+  string plane = 1;
+  string object = 2;
+  string expected = 3;
+  string actual = 4;
+}
+
+message VerifyDriftRequest {}
+
+message VerifyDriftResponse {
+  bool ok = 1;
+  repeated DriftEntry drifts = 2;
 }

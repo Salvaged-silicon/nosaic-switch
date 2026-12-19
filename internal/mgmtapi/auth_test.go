@@ -27,6 +27,7 @@ import (
 )
 
 type fakeSystemHandler struct {
+	mgmtv1connect.UnimplementedSystemServiceHandler
 	lastPrincipal Principal
 }
 

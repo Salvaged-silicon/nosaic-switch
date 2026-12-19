@@ -1,0 +1,93 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// FRRService inspects and configures FRR routing protocols (BGP, EVPN, OSPF,
+// IS-IS, BFD) via vtysh. Separated from RouteService so minimal images without
+// FRR cleanly report FailedPrecondition.
+service FRRService {
+  rpc GetFRRConfig(GetFRRConfigRequest) returns (GetFRRConfigResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ConfigureFRR(ConfigureFRRRequest) returns (ConfigureFRRResponse);
+  rpc GetBGPSummary(GetBGPSummaryRequest) returns (GetBGPSummaryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListEVPNVNIs(ListEVPNVNIsRequest) returns (ListEVPNVNIsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListBFDPeers(ListBFDPeersRequest) returns (ListBFDPeersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+message GetFRRConfigRequest {}
+
+message GetFRRConfigResponse {
+  string running_config = 1;
+}
+
+message ConfigureFRRRequest {
+  // Configuration lines applied inside `configure terminal ... end`.
+  repeated string lines = 1;
+}
+
+message ConfigureFRRResponse {}
+
+message BGPPeer {
+  string neighbor = 1;
+  uint32 remote_as = 2;
+  uint64 msg_rcvd = 3;
+  uint64 msg_sent = 4;
+  string up_down = 5;
+  string state = 6;
+  int32 pfx_rcd = 7;
+  int32 pfx_snt = 8;
+}
+
+message GetBGPSummaryRequest {
+  // Optional address family: "", "ipv4", "ipv6", or "evpn".
+  string address_family = 1;
+}
+
+message GetBGPSummaryResponse {
+  string router_id = 1;
+  uint32 local_as = 2;
+  repeated BGPPeer peers = 3;
+}
+
+message EVPNVNI {
+  int32 vni = 1;
+  string type = 2;
+  string vxlan_if = 3;
+  int32 num_macs = 4;
+  int32 num_arps = 5;
+  string num_remote_vteps = 6;
+  string tenant_vrf = 7;
+}
+
+message ListEVPNVNIsRequest {}
+
+message ListEVPNVNIsResponse {
+  repeated EVPNVNI vnis = 1;
+}
+
+message BFDPeer {
+  string peer = 1;
+  string iface = 2;
+  string vrf = 3;
+  string status = 4;
+  int64 uptime = 5;
+  bool multihop = 6;
+  int32 rx_ms = 7;
+  int32 tx_ms = 8;
+  int32 detect_multiplier = 9;
+}
+
+message ListBFDPeersRequest {}
+
+message ListBFDPeersResponse {
+  repeated BFDPeer peers = 1;
+}
