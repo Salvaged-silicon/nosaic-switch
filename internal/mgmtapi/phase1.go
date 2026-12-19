@@ -10,14 +10,15 @@ import (
 // Phase1Deps bundles the dependencies for mounting the management API
 // services.
 type Phase1Deps struct {
-	System SystemDeps
-	Config ConfigDeps
-	FRR    FRRDeps
+	System  SystemDeps
+	Config  ConfigDeps
+	FRR     FRRDeps
+	Upgrade UpgradeDeps
 }
 
-// RegisterPhase1 mounts SystemService, PortService, ConfigService, L2, L3, and
-// FRR services onto srv using srv's shared authentication and authorization
-// options.
+// RegisterPhase1 mounts SystemService, PortService, ConfigService, L2, L3,
+// FRR, and Upgrade services onto srv using srv's shared authentication and
+// authorization options.
 func RegisterPhase1(srv *Server, deps Phase1Deps) {
 	opts := srv.HandlerOptions()
 
@@ -58,6 +59,16 @@ func RegisterPhase1(srv *Server, deps Phase1Deps) {
 	RegisterL2(srv, deps.System.Switch)
 	RegisterL3Protocols(srv, deps.System.Switch)
 	RegisterFRR(srv, deps.FRR)
+	RegisterUpgrade(srv, deps.Upgrade)
+}
+
+// RegisterUpgrade mounts UpgradeService (Connect-RPC) and the admin-only raw
+// HTTP streaming upload endpoint `PUT /v1/upgrade/image`.
+func RegisterUpgrade(srv *Server, deps UpgradeDeps) {
+	h := NewUpgradeHandler(deps)
+	upgPath, upgHandler := mgmtv1connect.NewUpgradeServiceHandler(h, srv.HandlerOptions()...)
+	srv.HandleConnect(upgPath, upgHandler)
+	srv.Handle("PUT /v1/upgrade/image", h.UploadHandler())
 }
 
 // RegisterFRR mounts FRRService onto srv using srv's shared auth interceptors.
