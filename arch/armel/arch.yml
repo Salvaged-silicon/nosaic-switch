@@ -83,6 +83,23 @@ qemu: qemu-arm-static
 #     CLI or on glibc's own runtime-dispatched code and on nothing else, that
 #     is this, and the fix is to narrow the audit to the objects we compile --
 #     never to raise the architecture.
+# Functions whose forbidden instructions sit behind a runtime check, excused by
+# name. First run of the audit on the built toolchain (crosstool-NG 1.28.0,
+# glibc and gcc as bootstrap/versions.env pins them) found ten instructions,
+# all VFP, all in these:
+#
+#   libgcc  __gnu_Unwind_{Save,Restore}_VFP{,_D,_D_16_to_31}
+#           reached only when unwinding a frame whose unwind table says it
+#           saved VFP registers. Soft-float code never saves them.
+#   glibc   __sigsetjmp, __longjmp        vstmia/vldmia d8-d15
+#           __printf_fp_buffer, __printf_fphex_buffer    vmrs fpscr
+#           each preceded, in the disassembly, by `tst r2, #64` on
+#           GLRO(dl_hwcap) and a branch round it: HWCAP_ARM_VFP, bit 6,
+#           which the Feroceon's kernel does not set.
+#
+# The glibc printf names carry a compiler suffix (.isra.0) that a new gcc may
+# change, hence the pattern. Anything else the audit finds still fails it.
+insn_audit_allow_fns: "^(__gnu_Unwind_(Save|Restore)_VFP(_D|_D_16_to_31)?|__sigsetjmp|__longjmp|__printf_fp_buffer.*|__printf_fphex_buffer.*)$"
 forbidden_insn_re: "^(v[a-z0-9]+(\\..+)?|f(ld|st)m[a-z0-9]*|f(ld|st)[sdx]|fmrx|fmxr|fmstat|fcpy[sd]|fadd[sd]|fsub[sd]|fmul[sd]|fdiv[sd]|ldrex[bhd]?|strex[bhd]?|clrex|dmb|dsb|isb|pli|pldw|movw|movt|rev|rev16|revsh|rbit|[su]xta?(b|h|b16)|[su]bfx|bfi|bfc|sdiv|udiv|sev|wfe|wfi|yield|cbn?z|it[te]{0,3}|setend|cps(ie|id)?|srs(ia|ib|da|db)?|rfe(ia|ib|da|db)?|pkh(bt|tb)|ssat(16)?|usat(16)?|sel|[su]h?(add|sub)(8|16)|[su]q(add|sub)(8|16)|q(add|sub)(8|16)|[su]h?(asx|sax)|[su]q(asx|sax)|q(asx|sax)|smla(d|ld)x?|smlsl?dx?|smmulr?|smmlar?|smmlsr?|smuadx?|smusdx?|usada?8|umaal)$"
 
 abi_kernel_max: "4.0.0"
@@ -108,12 +125,9 @@ elf_machine: "EM_ARM"
 
 status: planned
 notes: >
-  Declared, not yet built. The CPU facts are measured (a mainline kernel has
-  booted on the EX2200-C and reported them); the toolchain sample, the
-  armv5te override and the audit are read out of upstream and not yet proven
-  to combine. The first thing that will settle it is
-  `make toolchain-seed ARCH=armel`, `make toolchain ARCH=armel` and
-  `make toolchain-test ARCH=armel`: does a current gcc/glibc still build for
-  ARMv5TE soft-float, and does the audit come back clean. Upstream glibc and
-  gcc both still support ARMv5TE, and Go supports GOARM=5, but each is the
-  oldest ARM target its project keeps and the one most likely to rot.
+  The toolchain builds and passes its test: crosstool-NG 1.28.0 for armv5te
+  soft-float, a static hello that runs under qemu-arm, an ABI floor of Linux
+  3.2.0, and an instruction audit clean apart from the HWCAP-guarded VFP paths
+  listed at insn_audit_allow_fns. The CPU facts are measured (a mainline kernel
+  has booted on the EX2200-C and reported them). Still planned rather than
+  supported: no NOSaic image has been built for it or booted on the switch.

@@ -81,11 +81,16 @@ before, and `xcat_kdrv` bound to the switch node through the tree (no
 `standalone=1`), after which `nosd-xcat` brought the ports up and passed
 `verify contract`.
 
-### 6. The armel toolchain
+### 6. The armel toolchain: done
 
-`make toolchain-seed`, `toolchain` and `toolchain-test` with `ARCH=armel`.
-The arch file is written and the CPU facts are measured. Whether current gcc
-and glibc still build cleanly for ARMv5TE soft-float has not been tried.
+`make toolchain ARCH=armel` builds (37 minutes at 4 jobs) and
+`make toolchain-test ARCH=armel` passes. The audit found ten VFP instructions,
+all in libgcc's unwinder and glibc's setjmp/longjmp and printf, each behind a
+`HWCAP_ARM_VFP` test; arch.yml excuses those functions by name, with the
+evidence.
+
+On a host where Docker cannot give a container its own network namespace (an
+unprivileged LXC), run the container targets with `DOCKER_NETWORK=host`.
 
 ### 7. A kernel fragment for armel: written
 

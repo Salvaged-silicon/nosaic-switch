@@ -8,7 +8,7 @@ does not work yet.
 
 The CPU is an ARMv5TE with no FPU, so the board needs the `armel`
 architecture rather than `armhf`. The defconfig is seeded
-(`bootstrap/configs/armel.defconfig`); the toolchain build is under way:
+(`bootstrap/configs/armel.defconfig`), and the toolchain builds and passes its test:
 
 ```
 make toolchain-seed ARCH=armel
