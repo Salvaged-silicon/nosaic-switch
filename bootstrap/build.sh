@@ -139,6 +139,27 @@ EOF
 CT_ARCH_FPU="vfpv3"
 EOF
         ;;
+    armel)
+        cat <<'EOF'
+
+# The sample is arm-unknown-linux-gnueabi, which sets soft-float and names no
+# architecture -- so what it targets is whatever gcc's built-in default is in
+# the release crosstool-NG happens to pick, and that default is not a fact
+# about this CPU.
+#
+# The CPU is a Feroceon 88FR131 in the EX2200-C's Kirkwood 88F6281. Linux on
+# the running switch reports it as
+#
+#   CPU: Feroceon 88FR131 [56251311] revision 1 (ARMv5TE)
+#
+# and there is no VFP. So the architecture is pinned to exactly armv5te: a
+# default of armv6 or v7 would emit ldrex, movw and dmb, which build, run under
+# qemu-arm and are illegal instructions on the switch.
+#
+# arch/armel/arch.yml carries an instruction audit as the backstop for this.
+CT_ARCH_ARCH="armv5te"
+EOF
+        ;;
     esac
 }
 

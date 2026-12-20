@@ -8,7 +8,10 @@ is big-endian and soft-float, with an instruction audit that fails any build
 containing an opcode an e500v2 cannot execute, and the AS5610-52X boots from its
 own disk on it. **armhf is declared and has never been built** -- it is the
 AS4610-54T's dual Cortex-A9, and its arch.yml says plainly that nothing on it
-has been through a compiler yet.
+has been through a compiler yet. **armel is declared and has never been built
+either**: the Juniper EX2200-C's Kirkwood, an ARMv5TE with no FPU at all. It
+is the oldest CPU in the fleet, and the reason the arch file now states GOARM:
+a cross-build that leaves it unset is GOARM=7, which this part cannot run.
 
 The two 32-bit architectures make the same point from opposite ends, and it is
 worth stating once here rather than twice below. Both carry an instruction

@@ -1,0 +1,119 @@
+# NOSaic CPU architecture: 32-bit little-endian ARM, soft-float (ARMv5TE).
+#
+# The Juniper EX2200-C-12T-2G's CPU: a Marvell Kirkwood 88F6281, whose core is
+# a Feroceon 88FR131. The switch chip is on the same SoC's internal bus, so as
+# on the AS4610 there is no PCI between the CPU and the forwarding silicon.
+#
+# Read off the switch, from mainline Linux 6.12 booted on it:
+#
+#   CPU: Feroceon 88FR131 [56251311] revision 1 (ARMv5TE), cr=0005397f
+#   CPU: VIVT data cache, VIVT instruction cache
+#
+# and the kernel that booted carries `# CONFIG_VFP is not set`. There is no
+# floating-point unit at all, so this is the oldest CPU in the fleet, and every
+# choice below follows from those two lines.
+#
+# ── WHY THIS IS NOT armhf ────────────────────────────────────────────────────
+#
+# armhf is ARMv7-A with VFPv3 and the hard-float calling convention, which
+# passes floating-point arguments in VFP registers. Not one of those exists on
+# an ARMv5TE without VFP, and the ABIs are not link-compatible either, so no
+# flag on the armhf toolchain produces code for this part. It is a different
+# architecture with the same kernel_arch, which is the case arch.go's triple
+# check was written to allow ("armel would be the same arm with a different
+# one").
+#
+# ── WHAT AN ARMv5TE LACKS, AND WHERE IT BITES ────────────────────────────────
+#
+#   no VFP, no NEON        every floating-point operation is a libgcc call
+#   no ldrex/strex         (ARMv6) atomics go through the kernel's helper page
+#   no dmb/dsb/isb         (ARMv7) barriers too
+#   no movw/movt, rev, uxtb/sxtb, ubfx/bfi, the v6 SIMD   (ARMv6/v6T2)
+#   no sdiv/udiv           (ARMv7VE)
+#   no Thumb-2             only the original 16-bit Thumb
+#
+# It does have the v5TE additions -- clz, blx, ldrd/strd, pld and the DSP
+# multiplies (smulxy, smlaxy, qadd/qsub) -- and the audit leaves those alone.
+id: armel
+name: ARM 32-bit little-endian soft-float (ARMv5TE, Feroceon 88FR131, no FPU)
+triple: arm-nosaic-linux-gnueabi
+endian: little
+bits: 32
+
+# GOARCH arm, GOARM 5.
+#
+# ⚠ THIS IS THE FIELD THAT MAKES THE CLI RUN OR NOT. GOARM=5 is the gc
+# toolchain's ARMv5 target: software floating point and the kernel's atomic
+# helpers. Left unset, a cross-build is GOARM=7 -- VFP and ldrex -- and the CLI
+# builds, runs under qemu-arm (which emulates a CPU far newer than this one by
+# default) and is an illegal instruction on the switch. internal/imgbuild
+# passes this through and arch.Validate refuses an arm arch that omits it.
+go_arch: arm
+go_arm: "5"
+
+kernel_arch: arm
+
+# arm-unknown-linux-gnueabi: crosstool-NG's plain soft-float ARM Linux sample,
+# CT_ARCH_FLOAT_SW=y. It names no architecture, which leaves gcc's own
+# default in charge, so bootstrap/build.sh pins CT_ARCH_ARCH="armv5te" rather
+# than trusting what that default is in a given gcc release.
+#
+# No -mcpu. gcc has no Feroceon model; armv5te is the exact ISA, and tuning is
+# not worth a guess that could be wrong.
+ctng_sample: arm-unknown-linux-gnueabi
+
+qemu: qemu-arm-static
+
+# ── THE INSTRUCTION AUDIT ────────────────────────────────────────────────────
+#
+# Anything an ARMv5TE without VFP cannot execute: every VFP/NEON mnemonic
+# (unified syntax starts all of them with v, and the pre-UAL ones with f --
+# no base ARM integer instruction starts with either), and the ARMv6, v6T2,
+# v7 and Thumb-2 additions listed above.
+#
+# Two limits, the same two arch/armhf documents:
+#
+#   * It reads mnemonics. A conditional form (ldrexeq) does not match. The
+#     defence is CT_ARCH_ARCH="armv5te" in the toolchain, and the audit is the
+#     backstop; if it fires, the toolchain is configured wrong.
+#
+#   * A correct binary may contain a newer instruction behind a runtime check
+#     it never takes. Go's runtime can carry ldrex/dmb paths selected by the
+#     goarm it was built for and the CPU it finds. If the audit fires on the Go
+#     CLI or on glibc's own runtime-dispatched code and on nothing else, that
+#     is this, and the fix is to narrow the audit to the objects we compile --
+#     never to raise the architecture.
+forbidden_insn_re: "^(v[a-z0-9]+(\\..+)?|f(ld|st)m[a-z0-9]*|f(ld|st)[sdx]|fmrx|fmxr|fmstat|fcpy[sd]|fadd[sd]|fsub[sd]|fmul[sd]|fdiv[sd]|ldrex[bhd]?|strex[bhd]?|clrex|dmb|dsb|isb|pli|pldw|movw|movt|rev|rev16|revsh|rbit|[su]xta?(b|h|b16)|[su]bfx|bfi|bfc|sdiv|udiv|sev|wfe|wfi|yield|cbn?z|it[te]{0,3}|setend|cps(ie|id)?|srs(ia|ib|da|db)?|rfe(ia|ib|da|db)?|pkh(bt|tb)|ssat(16)?|usat(16)?|sel|[su]h?(add|sub)(8|16)|[su]q(add|sub)(8|16)|q(add|sub)(8|16)|[su]h?(asx|sax)|[su]q(asx|sax)|q(asx|sax)|smla(d|ld)x?|smlsl?dx?|smmulr?|smmlar?|smmlsr?|smuadx?|smusdx?|usada?8|umaal)$"
+
+abi_kernel_max: "4.0.0"
+
+# No full-system emulation. QEMU's ARMv5 machines (versatilepb, the arm926
+# boards) are boards in their own right with their own device trees, and none
+# of them boots an mvebu_v5 kernel; there is no `virt` machine for a v5 core.
+# Booting this architecture is the switch or nothing, and the instruction
+# audit, not an emulator, is what speaks for the CPU model.
+qemu_system: ""
+qemu_console: ""
+qemu_machine: ""
+qemu_cpu: ""
+
+meson_cpu: arm
+
+# mvebu_v5_defconfig: mainline's config for Kirkwood, Orion and Dove, and the
+# one Linux 6.12 was booted on this switch from. Board-specific needs -- the
+# appended DTB, the debug UART -- go in the board's own fragment.
+kernel_defconfig: mvebu_v5_defconfig
+kernel_image: arch/arm/boot/zImage
+elf_machine: "EM_ARM"
+
+status: planned
+notes: >
+  Declared, not yet built. The CPU facts are measured (a mainline kernel has
+  booted on the EX2200-C and reported them); the toolchain sample, the
+  armv5te override and the audit are read out of upstream and not yet proven
+  to combine. The first thing that will settle it is
+  `make toolchain-seed ARCH=armel`, `make toolchain ARCH=armel` and
+  `make toolchain-test ARCH=armel`: does a current gcc/glibc still build for
+  ARMv5TE soft-float, and does the audit come back clean. Upstream glibc and
+  gcc both still support ARMv5TE, and Go supports GOARM=5, but each is the
+  oldest ARM target its project keeps and the one most likely to rot.

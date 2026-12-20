@@ -7,7 +7,7 @@ model: ""                    # e.g. 7050sx2-72q
 
 # The orthogonal axes. arch and boot name directories (arch/<arch>, boot/<boot>);
 # asic selects which nosd provider this board installs.
-arch: ""                     # x86_64 | aarch64 | powerpc | armhf
+arch: ""                     # x86_64 | aarch64 | powerpc | armhf | armel
 asic: ""                     # e.g. td2p, td2, tdp, helix4, prestera, virt
 boot: ""                     # virt | aboot | onie-sfx | uboot
 
