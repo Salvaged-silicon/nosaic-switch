@@ -477,7 +477,7 @@ HOME_URL="https://github.com/salvaged-silicon/nosaic-switch"
 	}
 
 	// The CLI, which the cooling loop and the operator both need.
-	haveGoCLI, err := installCLI(o.Root, rootfs, o.Arch.GoArch, o.Version, o.Commit, o.Log)
+	haveGoCLI, err := installCLI(o.Root, rootfs, o.Arch.GoArch, o.Arch.GoARM, o.Version, o.Commit, o.Log)
 	if err != nil {
 		return err
 	}

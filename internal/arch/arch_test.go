@@ -129,3 +129,28 @@ func TestUnknownFieldRejected(t *testing.T) {
 		t.Fatal("expected a typo'd field to be rejected")
 	}
 }
+
+// A cross-build with GOARCH=arm and no GOARM is GOARM=7, which an ARMv5 with
+// no FPU cannot run. Leaving it unset has to be an error, not a default.
+func TestGoARMRequiredForArm(t *testing.T) {
+	arm := strings.NewReplacer(
+		"id: x86_64", "id: armel",
+		"triple: x86_64-nosaic-linux-gnu", "triple: arm-nosaic-linux-gnueabi",
+	).Replace(valid) + "go_arch: arm\n"
+	if !hasErr(load(t, "armel", arm).Validate(), "go_arm is required") {
+		t.Fatal("go_arch arm without go_arm should be an error")
+	}
+	if errs := load(t, "armel", arm+"go_arm: \"5\"\n").Validate(); len(errs) != 0 {
+		t.Fatalf("go_arm 5 should be accepted, got %v", errs)
+	}
+	if !hasErr(load(t, "armel", arm+"go_arm: \"4\"\n").Validate(), "go_arm is required") {
+		t.Fatal("go_arm 4 is not a GOARM the toolchain has")
+	}
+}
+
+func TestGoARMOnlyForArm(t *testing.T) {
+	a := load(t, "x86_64", valid+"go_arch: amd64\ngo_arm: \"7\"\n")
+	if !hasErr(a.Validate(), "only meaningful when go_arch is arm") {
+		t.Fatalf("go_arm on a non-arm architecture should be an error, got %v", a.Validate())
+	}
+}

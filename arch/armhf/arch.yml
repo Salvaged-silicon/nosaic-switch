@@ -48,12 +48,16 @@ bits: 32
 # GOARCH for NOSaic's own Go binaries. Unlike PowerPC, the gc toolchain does
 # have this target, so this architecture runs the Go CLI and not the C one.
 #
-# GOARM is not stated here and does not need to be: Go's ARM backend emits VFP
-# and never Advanced SIMD, so both 6 and 7 produce binaries this CPU can run.
-# 7 is the better one -- it uses the CPU's own barriers and load-exclusive
-# instead of the kernel's atomic helper page -- and is what a build on an
-# ARMv7 target selects.
+# GOARM 7. Go's ARM backend emits VFP and never Advanced SIMD, so both 6 and 7
+# produce binaries this CPU can run. 7 is the better one -- it uses the CPU's
+# own barriers and load-exclusive instead of the kernel's atomic helper page.
+#
+# It is stated rather than left to the default because the default is only
+# right by luck. An unset GOARM on a cross-build is 7, which is correct here
+# and an illegal instruction on arch/armel's ARMv5, so every arm architecture
+# names its own and arch.Validate refuses one that does not.
 go_arch: arm
+go_arm: "7"
 
 kernel_arch: arm
 ctng_sample: arm-cortexa9_neon-linux-gnueabihf
