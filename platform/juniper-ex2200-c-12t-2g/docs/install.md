@@ -1,9 +1,9 @@
 # Installing NOSaic on the EX2200-C-12T-2G
 
-**There is no NOSaic image for this switch yet.** The board is `planned`: no
-armel toolchain has been built, and the `uboot` backend builds FIT images,
-which this firmware cannot boot. This page records the boot path that has
-worked for a hand-built mainline kernel. An installer will start from it.
+**NOSaic runs on this switch from RAM; it does not install yet.** The board
+is in `bringup`: a RAM-boot image TFTP-boots, comes up, and forwards on its
+front-panel ports, and is gone at the next power cycle. This page is how to
+run it.
 
 ## Before you start
 
@@ -32,36 +32,55 @@ is printed. Press any key repeatedly during power-on. The prompt is `=>`.
 
 The switch has no power button. Cycle it at the outlet.
 
-## Booting a kernel over TFTP
+## Booting NOSaic over TFTP
 
-Build a legacy uImage with the device tree appended (see [build.md](build.md)),
-put it on a TFTP server reachable from the management port, then at `=>`:
+Build the RAM-boot image:
+
+```
+make netboot BOARD=juniper-ex2200-c-12t-2g
+```
+
+Its `netboot/` directory holds a pair from one build, and
+`uboot-commands.txt` with the commands for it:
+
+- `NOSaic-<version>-juniper-ex2200-c-12t-2g-ramboot.uImage`, the kernel with
+  the device tree appended;
+- `NOSaic-<version>-juniper-ex2200-c-12t-2g-ramboot.initramfs`, the whole root
+  filesystem.
+
+Put both on a TFTP server reachable from the management port, then at `=>`:
 
 ```
 setenv ipaddr    <switch address>
 setenv netmask   <mask>
 setenv gatewayip <gateway>
 setenv serverip  <tftp server>
-tftpboot 0x2000000 uImage
-bootm 0x2000000
+tftpboot 0x02000000 NOSaic-<version>-juniper-ex2200-c-12t-2g-ramboot.uImage
+tftpboot 0x04000000 NOSaic-<version>-juniper-ex2200-c-12t-2g-ramboot.initramfs
+bootm 0x02000000
 ```
+
+Load both files from the same build. The device tree inside the uImage names
+where the initramfs is and how long it is, so an initramfs from another build
+unpacks wrong.
 
 `netmask` is required. Without it U-Boot assumes a classful /8, decides a
 `10.x` server is on-link, never uses the gateway, and the TFTP times out with no
 other explanation.
 
-What you should see:
+This U-Boot's TFTP is slow: several minutes for the two files over the
+management port. It then boots in under half a minute:
 
 ```
-Booting Linux on physical CPU 0x0
-Linux version 6.12 ...
-CPU: Feroceon 88FR131 [56251311] revision 1 (ARMv5TE), cr=0005397f
-...
-mvebu-soc-id: MVEBU SoC ID=0x6281, Rev=0x2
+NOSAIC-INITRAMFS booting from RAM, no partitions used
+NOSAIC-INITRAMFS overlay assembled (persistent=no)
+NOSAIC-S6 init rc=0
+nosaic login:
 ```
 
-The kernel's command line comes from the device tree. `setenv bootargs` is
-ignored by this firmware.
+Log in as `admin`; there is no password. The front-panel ports come up on their
+own within about 20 seconds (`nosaic show ports`). The kernel's command line
+comes from the device tree; `setenv bootargs` is ignored by this firmware.
 
 ## Recovery
 
@@ -74,5 +93,5 @@ ignored by this firmware.
 
 - Installing to the internal flash or a USB stick: whether this U-Boot build
   has working `usb` and `fatload`/`ext2load` has not been checked.
-- Anything on the front-panel ports. They do not link under NOSaic's own
-  initialisation yet. The management port works.
+- Keeping anything across a power cycle. The image runs from RAM, and
+  configuration and a password set on it are lost with it.

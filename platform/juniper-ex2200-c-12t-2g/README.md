@@ -5,17 +5,19 @@ uplinks, run by a Marvell Kirkwood 88F6281 SoC, with a Marvell Prestera DX
 xCat switch core on its internal bus. Junos 12.3 is the vendor OS. The box is
 end-of-life and very common second-hand.
 
-**Status: planned.** Nothing has been built for it in this tree. Mainline
-Linux has run on it outside NOSaic (6.12, TFTP-booted, with the management
-port up), and most of the switch chip is mapped. The front-panel ports do not
-link yet under our own initialisation, so there is no datapath to package.
+**Status: bring-up.** A NOSaic image built from this tree (`make netboot
+BOARD=juniper-ex2200-c-12t-2g`) TFTP-boots on the switch into RAM, reaches a
+login, loads `xcat_kdrv` through the device tree, and `nosd-xcat` brings the
+copper ports and both uplinks up and carries ARP and ping through them.
+Nothing is installed to flash yet: the image runs from RAM and is gone at the
+next power cycle.
 
 | | Where | State |
 |---|---|---|
-| Architecture | [`arch/armel`](../../arch/armel/arch.yml) | written; never compiled |
-| Device tree | [`dts/kirkwood-ex2200-c-12t-2g.dts`](dts/kirkwood-ex2200-c-12t-2g.dts) | compiles against Linux 6.12; has booted |
-| Boot | `uboot` backend, `u_boot_image: legacy` | builds a legacy uImage + initramfs pair; the route is shown on the switch with the rescue kernel, a NOSaic image is not built yet |
-| Datapath | `nosd-xcat` + `xcat-kdrv` | **works on hardware** (rescue kernel): 12 copper + 2 uplinks, ARP/ping through the taps |
+| Architecture | [`arch/armel`](../../arch/armel/arch.yml) | toolchain builds and passes its test; the minimal profile builds |
+| Device tree | [`dts/kirkwood-ex2200-c-12t-2g.dts`](dts/kirkwood-ex2200-c-12t-2g.dts) | flattened, plain `dtc`; boots, and binds `xcat_kdrv` |
+| Boot | `uboot` backend, `u_boot_image: legacy` | a NOSaic RAM-boot image boots on the switch; no install to flash yet |
+| Datapath | `nosd-xcat` + `xcat-kdrv` | **works on hardware, in the NOSaic image**: ports up, ARP/ping through the taps, `nosaic show ports` |
 | Platform HAL | none | SysPLD on i2c, not yet mapped |
 
 See [todo.md](docs/todo.md) for what is left, in the order it has to happen.

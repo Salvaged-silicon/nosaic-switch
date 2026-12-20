@@ -3,6 +3,11 @@
 In the order it has to happen. "Stops it working" items block a switch that
 forwards; the rest do not.
 
+**Where it is:** a NOSaic RAM-boot image (`make netboot`) boots on the switch
+and forwards: ports up, ARP and ping through the taps, `nosaic show ports`
+from the chip. What is left is below; installing to flash and VLANs beyond 1
+are the next two that matter.
+
 ## Stops it working
 
 ### 1. Front-panel ports: done

@@ -88,13 +88,12 @@ kernel: ""
 # wait the default ten minutes for them.
 net_wait_secs: 60
 
-# planned. Mainline Linux boots on this switch (6.12, TFTP, with an initramfs
-# and the management port up), and the datapath works on it: nosd-xcat over
-# xcat-kdrv brings all twelve copper ports and both uplinks up from a cold chip
-# and answers a neighbour through the taps. What has not been built is an
-# image: there is no armel toolchain, and the uboot backend cannot yet produce
-# what this firmware boots. docs/todo.md is what stands in the way.
-status: planned
+# bringup. A NOSaic RAM-boot image built from this tree boots on the switch
+# over TFTP, and its datapath -- nosd-xcat over xcat-kdrv, bound through the
+# device tree -- brings the copper ports and both uplinks up and carries ARP
+# and ping. Not experimental yet: nothing installs to flash, so nothing
+# survives a power cycle, and only VLAN 1 is switched. docs/todo.md.
+status: bringup
 
 notes: >
   The switch core is on the SoC's internal bus (mbus target 0x0c, attribute
