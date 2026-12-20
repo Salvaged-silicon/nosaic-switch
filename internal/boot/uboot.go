@@ -28,7 +28,8 @@ type uboot struct{}
 func (uboot) ID() string { return "uboot" }
 
 // dtc because mkimage shells out to it to compile the FIT description.
-func (uboot) Tools() []string { return []string{"mkimage", "dtc"} }
+// fdtput for the legacy uImage, which edits the tree it appends.
+func (uboot) Tools() []string { return []string{"mkimage", "dtc", "fdtput"} }
 
 func (uboot) Describe() string {
 	return "a FIT image loaded by U-Boot, over TFTP during bring-up or from flash"
@@ -95,6 +96,20 @@ const itsFDT = `        fdt {
 func (u uboot) Wrap(img Image, outDir string, log io.Writer) (string, error) {
 	if img.Kernel == "" || img.Initramfs == "" {
 		return "", fmt.Errorf("uboot needs a kernel and an initramfs")
+	}
+	if img.UBootArch == "" {
+		return "", fmt.Errorf("uboot needs the board's u_boot_arch (ppc, arm, arm64, x86)")
+	}
+	if img.UBootLoad == "" || img.UBootEntry == "" {
+		return "", fmt.Errorf("uboot needs the board's load and entry addresses: " +
+			"they depend on where that board's RAM is, and a wrong one overwrites something")
+	}
+	switch img.UBootImage {
+	case "", "fit":
+	case "legacy":
+		return u.wrapLegacy(img, outDir, log)
+	default:
+		return "", fmt.Errorf("u_boot_image %q: fit or legacy", img.UBootImage)
 	}
 	if img.UBootArch == "" {
 		return "", fmt.Errorf("uboot needs the board's u_boot_arch (ppc, arm, arm64, x86)")

@@ -295,6 +295,7 @@ func checkBootTools(res *Result, root string) {
 	pkgFor := map[string]string{
 		"mkimage":   "u-boot-tools",
 		"dtc":       "device-tree-compiler",
+		"fdtput":    "device-tree-compiler",
 		"mkfs.vfat": "dosfstools",
 		"mcopy":     "mtools",
 		"mmd":       "mtools",

@@ -795,3 +795,120 @@ func TestUEFINetbootRequiresAnEmbeddedRootFilesystem(t *testing.T) {
 		t.Errorf("nosaic.ipxe hardcodes a location; the paths must stay relative:\n%s", s)
 	}
 }
+
+// legacyFixture is fixture plus what a legacy uImage needs: a compiled device
+// tree and the board's addresses.
+func legacyFixture(t *testing.T) (Image, string) {
+	t.Helper()
+	img, dir := fixture(t)
+	if _, err := exec.LookPath("dtc"); err != nil {
+		t.Skip("no dtc")
+	}
+	if _, err := exec.LookPath("fdtget"); err != nil {
+		t.Skip("no fdtget")
+	}
+	dts := filepath.Join(dir, "t.dts")
+	if err := os.WriteFile(dts, []byte("/dts-v1/;\n/ { model = \"t\"; chosen { }; };\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	img.DTB = filepath.Join(dir, "t.dtb")
+	if b, err := exec.Command("dtc", "-I", "dts", "-O", "dtb", "-o", img.DTB, dts).CombinedOutput(); err != nil {
+		t.Fatalf("dtc: %v\n%s", err, b)
+	}
+	img.Arch, img.UBootArch, img.UBootImage = "armel", "arm", "legacy"
+	img.UBootLoad, img.UBootEntry = "0x00008000", "0x00008000"
+	img.UBootStage, img.RamdiskAddr = "0x02000000", "0x04000000"
+	img.Console, img.KernelParams = "ttyS0,9600", "quiet"
+	return img, dir
+}
+
+func TestUBootLegacyImageCarriesItsTree(t *testing.T) {
+	mkimageOrSkip(t)
+	img, dir := legacyFixture(t)
+	out := t.TempDir()
+	b, _ := For("uboot")
+	uimg, err := b.Wrap(img, out, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err := exec.Command("mkimage", "-l", uimg).CombinedOutput()
+	if err != nil {
+		t.Fatalf("mkimage could not read the uImage: %v\n%s", err, listed)
+	}
+	for _, want := range []string{"ARM Linux Kernel Image (uncompressed)", "00008000"} {
+		if !strings.Contains(string(listed), want) {
+			t.Errorf("uImage header has no %q:\n%s", want, listed)
+		}
+	}
+
+	// The payload is the zImage with the tree after it; pull the tree back
+	// out and read /chosen, which is all the kernel will have.
+	raw, err := os.ReadFile(uimg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := raw[64:]
+	if !strings.HasPrefix(string(payload), "KERNEL-CONTENT") {
+		t.Fatalf("payload does not start with the kernel")
+	}
+	tree := filepath.Join(dir, "back.dtb")
+	if err := os.WriteFile(tree, payload[len("KERNEL-CONTENT"):], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	get := func(typ, prop string) string {
+		b, err := exec.Command("fdtget", "-t", typ, tree, "/chosen", prop).CombinedOutput()
+		if err != nil {
+			t.Fatalf("fdtget %s: %v\n%s", prop, err, b)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	if got := get("s", "bootargs"); got != "console=ttyS0,9600 quiet" {
+		t.Errorf("bootargs = %q", got)
+	}
+	if got := get("x", "linux,initrd-start"); got != "4000000" {
+		t.Errorf("initrd-start = %s", got)
+	}
+	end := fmt.Sprintf("%x", 0x04000000+len("INITRAMFS-CONTENT"))
+	if got := get("x", "linux,initrd-end"); got != end {
+		t.Errorf("initrd-end = %s, want %s: the kernel would unpack the wrong length", got, end)
+	}
+
+	// The initramfs goes out beside it, named for the same build, and the
+	// commands load both to the addresses the tree assumes.
+	rd := filepath.Join(out, "NOSaic-9.9.9-test-board.initramfs")
+	if b, err := os.ReadFile(rd); err != nil || string(b) != "INITRAMFS-CONTENT" {
+		t.Errorf("initramfs beside the uImage: %q, %v", b, err)
+	}
+	notes, err := os.ReadFile(filepath.Join(out, "uboot-commands.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"tftpboot 0x02000000 " + filepath.Base(uimg),
+		"tftpboot 0x04000000 " + filepath.Base(rd), "bootm 0x02000000"} {
+		if !strings.Contains(string(notes), want) {
+			t.Errorf("uboot-commands.txt has no %q:\n%s", want, notes)
+		}
+	}
+}
+
+func TestUBootLegacyRefusesWhatCannotBoot(t *testing.T) {
+	mkimageOrSkip(t)
+	b, _ := For("uboot")
+	for _, c := range []struct {
+		what string
+		mod  func(*Image)
+	}{
+		{"no device tree", func(i *Image) { i.DTB = "" }},
+		{"no initramfs address", func(i *Image) { i.RamdiskAddr = "" }},
+		{"initramfs on the staged image", func(i *Image) { i.RamdiskAddr = "0x02000010" }},
+		{"kernel unpacked onto the staged image", func(i *Image) { i.UBootLoad = "0x02000000" }},
+		{"an address that is not one", func(i *Image) { i.RamdiskAddr = "high" }},
+	} {
+		img, _ := legacyFixture(t)
+		c.mod(&img)
+		if _, err := b.Wrap(img, t.TempDir(), io.Discard); err == nil {
+			t.Errorf("legacy uImage built with %s", c.what)
+		}
+	}
+}

@@ -27,18 +27,13 @@ boot: uboot
 
 # ── U-Boot ───────────────────────────────────────────────────────────────────
 #
-# ⚠ THIS BOARD CANNOT BOOT WHAT THE uboot BACKEND BUILDS TODAY. The firmware is
-# Juniper's U-Boot 1.1.6 (2013 build), which predates FIT images: there is no
-# FIT support, no `fdt`, no `bootz`. What it boots is a legacy uImage, and the
-# device tree has to be appended to the zImage (CONFIG_ARM_APPENDED_DTB). That
-# is how mainline Linux 6.12 was first booted on this switch. The backend
-# needs a legacy-uImage mode before an image built from this file can start;
-# docs/todo.md carries it first.
-#
-# The backend is still the right one -- this is U-Boot, and every other fact
-# here is a U-Boot fact -- so the board says uboot and the gap is stated rather
-# than hidden behind a different backend name.
+# The firmware is Juniper's U-Boot 1.1.6 (2013 build), which predates FIT
+# images: there is no FIT support, no `fdt`, no `bootz`. What it boots is a
+# legacy uImage with the device tree appended to the zImage
+# (CONFIG_ARM_APPENDED_DTB), so the backend builds that: the kernel as a
+# legacy uImage and the initramfs beside it, loaded to u_boot_ramdisk_addr.
 u_boot_arch: arm
+u_boot_image: legacy
 
 # 0x01000000, NOT the ARM convention of DRAM base + 0x8000.
 #
@@ -67,6 +62,14 @@ u_boot_stage: "0x02000000"
 # `bootelf $loadaddr`, which starts Juniper's loader out of SPI NOR; whether
 # this build has working `usb` and `fatload`/`ext2load` has not been checked.
 # u_boot_nos_bootcmd:
+
+# Where the boot commands load the initramfs. The backend writes it, with the
+# initramfs's size, into the appended tree's /chosen as linux,initrd-start and
+# -end, because this U-Boot passes no ATAG_INITRD2 either. 64 MiB: above the
+# staged uImage, far below the 8 MiB DMA reservation at the top of RAM.
+# Proven on this hardware with the 6.12 rescue kernel (the second archive's
+# files were there after boot).
+u_boot_ramdisk_addr: "0x04000000"
 
 # The console runs at 9600, not 115200. The Kirkwood BootROM talks 115200,
 # but only for kwboot recovery; U-Boot and Linux both run at 9600.

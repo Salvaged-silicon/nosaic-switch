@@ -76,6 +76,13 @@ type Board struct {
 	// only crc32.
 	UBootFITHash string `yaml:"u_boot_fit_hash"`
 
+	// UBootImage is "legacy" for a U-Boot that predates FIT: the kernel goes
+	// out as a legacy uImage with the device tree appended, and the initramfs
+	// as a plain file loaded to u_boot_ramdisk_addr, which the tree names.
+	// The command line is the tree's /chosen/bootargs, for a firmware that
+	// passes none. Empty means a FIT.
+	UBootImage string `yaml:"u_boot_image"`
+
 	// UBootNOSBootCmd is what the installer writes into the firmware's
 	// nos_bootcmd, telling it where the NOS now lives.
 	//
@@ -411,6 +418,22 @@ func (b *Board) Validate(root string) []string {
 			bad("boot is uboot, so u_boot_load and u_boot_entry are required: " +
 				"they depend on where this board's RAM is and have no safe default")
 		}
+	}
+	switch b.UBootImage {
+	case "", "fit":
+	case "legacy":
+		// Everything the kernel needs rides in the image, because a U-Boot
+		// that old hands it nothing: the tree is appended, and the initramfs
+		// is found at an address the tree names.
+		if b.DeviceTree == "" {
+			bad("u_boot_image is legacy, so device_tree is required: it is appended to the kernel")
+		}
+		if b.UBootRamdiskAddr == "" {
+			bad("u_boot_image is legacy, so u_boot_ramdisk_addr is required: " +
+				"the device tree names it as where the initramfs is")
+		}
+	default:
+		bad("u_boot_image is %q; it is fit or legacy", b.UBootImage)
 	}
 
 	// The axes are directories. A board naming one that does not exist is a

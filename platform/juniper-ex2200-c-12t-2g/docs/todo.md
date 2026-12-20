@@ -63,16 +63,15 @@ Not done:
 The chip is 1G L2 with limited L3, so `show caps` will be short, and the
 capability model is how the board says so.
 
-### 4. The `uboot` backend needs a legacy-uImage mode
+### 4. The `uboot` backend's legacy-uImage mode: done
 
-U-Boot 1.1.6 predates FIT. The backend has to emit a legacy uImage: a zImage
-with the DTB appended, loaded at `u_boot_load`. It also has to stop relying on
-`bootargs`, which this firmware never passes. The command line belongs in the
-DTB's `/chosen`.
-
-The initramfs and root filesystem then need a route in: built into the kernel
-(`CONFIG_INITRAMFS_SOURCE`, which is how 6.12 was first booted here), or a
-second legacy image if this `bootm` takes a ramdisk.
+`u_boot_image: legacy` builds a legacy uImage of the zImage with the tree
+appended, and the initramfs beside it as a plain file. The backend writes
+`/chosen/bootargs` (console plus `kernel_params`) and
+`linux,initrd-start`/`-end` (`u_boot_ramdisk_addr` plus the initramfs's size)
+into the tree it appends, and refuses addresses whose contents would overlap.
+Shown on the switch with the 6.12 rescue kernel: the command line came from
+the tree and a second archive loaded to 0x04000000 was unpacked.
 
 ### 5. The device tree cannot be compiled by the image builder
 

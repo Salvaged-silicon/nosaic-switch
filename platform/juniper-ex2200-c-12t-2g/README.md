@@ -14,7 +14,7 @@ link yet under our own initialisation, so there is no datapath to package.
 |---|---|---|
 | Architecture | [`arch/armel`](../../arch/armel/arch.yml) | written; never compiled |
 | Device tree | [`dts/kirkwood-ex2200-c-12t-2g.dts`](dts/kirkwood-ex2200-c-12t-2g.dts) | compiles against Linux 6.12; has booted |
-| Boot | `uboot` backend | **cannot yet build what this firmware boots** (legacy uImage only) |
+| Boot | `uboot` backend, `u_boot_image: legacy` | builds a legacy uImage + initramfs pair; the route is shown on the switch with the rescue kernel, a NOSaic image is not built yet |
 | Datapath | `nosd-xcat` + `xcat-kdrv` | **works on hardware** (rescue kernel): 12 copper + 2 uplinks, ARP/ping through the taps |
 | Platform HAL | none | SysPLD on i2c, not yet mapped |
 

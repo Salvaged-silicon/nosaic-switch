@@ -81,6 +81,9 @@ type Image struct {
 	// U-Boot may know only crc32.
 	FITHash string
 
+	// UBootImage is "legacy" for a U-Boot too old for FIT; empty means FIT.
+	UBootImage string
+
 	// Console is the board's serial console as the kernel spells it, e.g.
 	// "ttyS0,115200". Needed because a U-Boot board must be handed an
 	// explicit command line.
