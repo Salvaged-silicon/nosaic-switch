@@ -1,0 +1,89 @@
+# EX2200-C-12T-2G: what is left
+
+In the order it has to happen. "Stops it working" items block a switch that
+forwards; the rest do not.
+
+## Stops it working
+
+### 1. Front-panel ports do not link
+
+The blocker, and it is in the reverse-engineering repository, not here. On a
+cold chip with our own initialisation, the QSGMII lane locks and holds, and the
+88E1540 reports copper link at 1G full duplex. But the port MAC status word
+(`0x0a800010 + port*0x400`) stays at `0xe000`, with bit 0 (link) clear, where
+Junos reads `0xe83b` (findings/173, /175, /176).
+
+Ruled out so far:
+- every configuration register the bring-up touches, compared with Junos
+- the per-port enable
+- MAC reset: `+0x08` already reads Junos's `0xc009`
+- the PHY's MAC-side page
+
+Marvell's GPL init for a 24-port QSGMII xCat board follows our SerDes sequence
+step for step, and only some values differ (findings/179).
+
+### 2. CPU-port transmit does not run
+
+Descriptors are never taken by the DMA engine: `OWN` never clears, on any of
+the eight queues (findings/160–165). Two register sets that Junos and
+Marvell's driver both program, and that we never have (findings/180):
+- the TX scheduler, `0x2870`/`0x2874`/`0x2780`
+- the host address-decode windows, `0x30c`–`0x34c`
+
+These are untested. Receive needs a port up first, which is item 1.
+
+### 3. `nosd-xcat`
+
+The datapath provider does not exist. It needs items 1 and 2.
+
+On licensing: Marvell's GPL driver is the usable reference. Code taken from it
+belongs in a GPL kernel module (register access, SDMA, interrupts), the way the
+7150S has `kmod/fm6000`, with an Apache-2.0 `nosd-xcat` above it. Junos-derived
+sequences are an oracle and are not to be written to the chip from this tree.
+
+The chip is 1G L2 with limited L3, so `show caps` will be short, and the
+capability model is how the board says so.
+
+### 4. The `uboot` backend needs a legacy-uImage mode
+
+U-Boot 1.1.6 predates FIT. The backend has to emit a legacy uImage: a zImage
+with the DTB appended, loaded at `u_boot_load`. It also has to stop relying on
+`bootargs`, which this firmware never passes. The command line belongs in the
+DTB's `/chosen`.
+
+The initramfs and root filesystem then need a route in: built into the kernel
+(`CONFIG_INITRAMFS_SOURCE`, which is how 6.12 was first booted here), or a
+second legacy image if this `bootm` takes a ramdisk.
+
+### 5. The device tree cannot be compiled by the image builder
+
+`compileDeviceTree` runs plain `dtc`, and this DTS `#include`s mainline's
+Kirkwood dtsi files. Either flatten it into a self-contained tree, as the
+AS4610's is, or give the compile a preprocessor and the kernel's include path.
+
+### 6. The armel toolchain
+
+`make toolchain-seed`, `toolchain` and `toolchain-test` with `ARCH=armel`.
+The arch file is written and the CPU facts are measured. Whether current gcc
+and glibc still build cleanly for ARMv5TE soft-float has not been tried.
+
+### 7. A kernel fragment for armel
+
+`recipes/linux/config/armel.fragment` with the options in
+[build.md](build.md), checked against the kernel version the fleet uses.
+
+## Does not stop it working
+
+- **Installing to flash.** It is not known whether this U-Boot has working
+  `usb` and `fatload`/`ext2load`. Check at the prompt before designing an
+  installer. Until then, TFTP is the only way in.
+- **The SysPLD.** It sits on i2c and carries resets (eight on registers
+  `0x0a`/`0x0b`, one on GPIO 39), the LEDs and the front button. Its i2c
+  address is `?`. A platform HAL driver needs it. The box is fanless, so
+  there is no cooling loop to run.
+- **The board watchdog** is disarmed at power-on and needs nothing during
+  bring-up. The SoC's own watchdog (`marvell,orion-wdt`) is separate.
+- **The 98DX part number.** The chip ID cannot give it, because its low bits
+  are straps.
+- **The management PHY** links at 100 Mb/s. Whether that is the PHY's limit
+  or the cabling is `?`.

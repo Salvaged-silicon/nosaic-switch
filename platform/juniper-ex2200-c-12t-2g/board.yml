@@ -1,0 +1,111 @@
+# Juniper EX2200-C-12T-2G -- Marvell Kirkwood 88F6281 with a Prestera xCat
+# switch core on the same SoC's internal bus. 12 x 1000BASE-T, 2 x 1G uplinks
+# (dual media), fanless.
+#
+# The second board in the fleet with no PCI between the CPU and the forwarding
+# silicon (the AS4610 is the first), the first with no FPU, and the first
+# Marvell switch. There is no vendor SDK to build against: the datapath is
+# written from Marvell's own GPL xCat driver and from what the running chip
+# reads back. See docs/hardware.md.
+
+id: juniper-ex2200-c-12t-2g
+vendor: juniper
+model: ex2200-c-12t-2g
+
+# ARMv5TE, no VFP. Not armhf: see arch/armel/arch.yml.
+arch: armel
+
+# The switch core is a Prestera DX xCat. Not "prestera": that is a product line
+# spanning a decade of incompatible register maps, and the mainline kernel's
+# own prestera driver is for later parts (AC3X, AC5) that run Marvell firmware.
+# The provider is keyed to the silicon, as td2 and helix4 are. Identified
+# three ways: dev_id[15:10] = 0x37 by Marvell's mvPrestera.h, the CPSS
+# device table inside Junos's chassism (family 13, CPSS_PP_FAMILY_DXCH_XCAT_E,
+# 28 ports), and U-Boot being Marvell's xCat board-support package.
+asic: xcat
+boot: uboot
+
+# ── U-Boot ───────────────────────────────────────────────────────────────────
+#
+# ⚠ THIS BOARD CANNOT BOOT WHAT THE uboot BACKEND BUILDS TODAY. The firmware is
+# Juniper's U-Boot 1.1.6 (2013 build), which predates FIT images: there is no
+# FIT support, no `fdt`, no `bootz`. What it boots is a legacy uImage, and the
+# device tree has to be appended to the zImage (CONFIG_ARM_APPENDED_DTB). That
+# is how mainline Linux 6.12 was first booted on this switch. The backend
+# needs a legacy-uImage mode before an image built from this file can start;
+# docs/todo.md carries it first.
+#
+# The backend is still the right one -- this is U-Boot, and every other fact
+# here is a U-Boot fact -- so the board says uboot and the gap is stated rather
+# than hidden behind a different backend name.
+u_boot_arch: arm
+
+# 0x01000000, NOT the ARM convention of DRAM base + 0x8000.
+#
+# This firmware runs from RAM at about 0x00300000 when booted from its
+# upgrade bank, which it normally is. A kernel loaded at 0x8000 is copied up
+# through U-Boot's own code and the board stops mid-copy with a register dump.
+# 16 MiB clears it with room for a 6 MiB kernel and its appended DTB, and is
+# the address the first successful boot used.
+u_boot_load: "0x01000000"
+u_boot_entry: "0x01000000"
+
+# Where TFTP parks the image before bootm copies it down to the load address.
+# Above both the firmware and the kernel's destination, and proven on this
+# hardware.
+u_boot_stage: "0x02000000"
+
+# ⚠ BOOTARGS LIVE IN THE DEVICE TREE, NOT HERE. This U-Boot never passes a
+# command line to the kernel. ATAG_CMDLINE does not arrive even with
+# CONFIG_ARM_ATAG_DTB_COMPAT, so `setenv bootargs` has no effect at all. The
+# kernel's command line is the DTB's /chosen/bootargs, and changing it means
+# rebuilding the DTB. So u_boot_nos_bootcmd is left unset: a bootcmd that sets
+# bootargs would look right and do nothing.
+#
+# Also unset because there is no proven way yet for this firmware to read a
+# kernel off the internal flash or a USB stick. Its stock bootcmd is
+# `bootelf $loadaddr`, which starts Juniper's loader out of SPI NOR; whether
+# this build has working `usb` and `fatload`/`ext2load` has not been checked.
+# u_boot_nos_bootcmd:
+
+# The console runs at 9600, not 115200. The Kirkwood BootROM talks 115200,
+# but only for kwboot recovery; U-Boot and Linux both run at 9600.
+console: ttyS0
+console_baud: 9600
+
+device_tree: dts/kirkwood-ex2200-c-12t-2g.dts
+
+# 512 MB of RAM, and root on USB-attached flash. Minimal until anything has
+# been built for armel and measured on it.
+profile: minimal
+kernel: ""
+
+# The swp ports come from nosd, and nosd-xcat does not exist, so nothing
+# should wait the default ten minutes for them.
+net_wait_secs: 60
+
+# planned. Mainline Linux boots on this switch (6.12, TFTP, with an initramfs
+# and the management port up), but nothing here has been built: there is no
+# armel toolchain, no nosd-xcat, and the uboot backend cannot yet produce what
+# this firmware boots. The front-panel ports do not yet link under our own
+# initialisation, and the switch's packet DMA does not yet transmit, so there
+# is no datapath to package. docs/todo.md is what stands in the way.
+status: planned
+
+notes: >
+  The switch core is on the SoC's internal bus (mbus target 0x0c, attribute
+  0x00, 64 MB at 0xf4000000, IRQ 113), reached through a paged window rather
+  than PCI. The register map is xCat, documented as source in Marvell's GPL
+  Prestera HAL; docs/hardware.md has the map, the port numbering and the
+  reads that hang the chip.
+
+  Front-panel numbering is not ASIC numbering: ge-0/0/N is ASIC port N XOR 1,
+  and the two uplinks are ASIC 26 and 27. A driver that assumes N -> N
+  addresses the neighbouring port of every pair, and that looks like a
+  cabling fault.
+
+  Reading 0x09803200-0x098033ff wedges the box until power is cut, and some
+  status words clear on read. Bring-up tools must not sweep blindly.
+
+  U-Boot 1.1.6 takes only a legacy uImage with an appended DTB, ignores
+  bootargs, and runs at 0x300000. The console is 9600 baud.
