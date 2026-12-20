@@ -77,6 +77,11 @@ type Arch struct {
 	// fails on hardware. Auditing the instruction stream is what catches it.
 	ForbiddenInsnRE string `yaml:"forbidden_insn_re"`
 
+	// InsnAuditAllowFns matches whole function names the audit excuses: code
+	// shown to reach a forbidden instruction only behind a runtime check of
+	// the CPU's capabilities. The arch file carries the evidence for each.
+	InsnAuditAllowFns string `yaml:"insn_audit_allow_fns"`
+
 	// MesonCPU is meson's cpu_family for this architecture, which uses its own
 	// names: ppc rather than powerpc, and so on. Defaults to the arch id.
 	MesonCPU string `yaml:"meson_cpu"`
@@ -232,6 +237,14 @@ func (a *Arch) Validate() []string {
 		bad("status %q must be one of %s", a.Status, strings.Join(validStatus, ", "))
 	}
 
+	if a.InsnAuditAllowFns != "" {
+		if a.ForbiddenInsnRE == "" {
+			bad("insn_audit_allow_fns excuses functions from an audit this arch does not run (no forbidden_insn_re)")
+		}
+		if _, err := regexp.Compile(a.InsnAuditAllowFns); err != nil {
+			bad("insn_audit_allow_fns is not a valid regexp: %v", err)
+		}
+	}
 	if a.ForbiddenInsnRE != "" {
 		if _, err := regexp.Compile(a.ForbiddenInsnRE); err != nil {
 			bad("forbidden_insn_re is not a valid regexp: %v", err)
