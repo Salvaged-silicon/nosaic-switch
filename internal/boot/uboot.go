@@ -200,7 +200,7 @@ func (u uboot) Wrap(img Image, outDir string, log io.Writer) (string, error) {
 	}
 
 	out, err := filepath.Abs(filepath.Join(outDir,
-		fmt.Sprintf("NOSaic-%s-%s.itb", img.Version, img.Board)))
+		ubootBase(img)+".itb"))
 	if err != nil {
 		return "", err
 	}

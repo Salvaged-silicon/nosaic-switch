@@ -912,3 +912,28 @@ func TestUBootLegacyRefusesWhatCannotBoot(t *testing.T) {
 		}
 	}
 }
+
+func TestUBootNetbootIsMarkedAndNeedsItsRoot(t *testing.T) {
+	mkimageOrSkip(t)
+	img, _ := legacyFixture(t)
+	b, _ := For("uboot")
+	nb, ok := b.(Netbooter)
+	if !ok {
+		t.Fatal("uboot is not a Netbooter: a --ram-boot build for a U-Boot board would produce nothing")
+	}
+	if _, err := nb.Netboot(img, t.TempDir(), io.Discard); err == nil {
+		t.Error("netboot image built without its root filesystem in the initramfs")
+	}
+	img.RAMBoot = true
+	out := t.TempDir()
+	dir, err := nb.Netboot(img, out, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"NOSaic-9.9.9-test-board-ramboot.uImage",
+		"NOSaic-9.9.9-test-board-ramboot.initramfs", "uboot-commands.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("netboot bundle has no %s: %v", f, err)
+		}
+	}
+}

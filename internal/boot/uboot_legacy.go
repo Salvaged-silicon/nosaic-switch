@@ -112,7 +112,7 @@ func (u uboot) wrapLegacy(img Image, outDir string, log io.Writer) (string, erro
 		return "", err
 	}
 
-	base := fmt.Sprintf("NOSaic-%s-%s", img.Version, img.Board)
+	base := ubootBase(img)
 	out, err := filepath.Abs(filepath.Join(outDir, base+".uImage"))
 	if err != nil {
 		return "", err
@@ -188,4 +188,43 @@ func parseAddr(s string) (uint64, error) {
 		return 0, fmt.Errorf("%q is not a 32-bit address", s)
 	}
 	return v, nil
+}
+
+// ubootBase names a build's U-Boot artifacts. A RAM-boot build is marked:
+// its initramfs carries a whole root filesystem where the installable one
+// expects to find a slot on disk, and the two would otherwise differ only by
+// the directory somebody copied from.
+func ubootBase(img Image) string {
+	base := fmt.Sprintf("NOSaic-%s-%s", img.Version, img.Board)
+	if img.RAMBoot {
+		base += "-ramboot"
+	}
+	return base
+}
+
+func (uboot) NetbootDescribe() string {
+	return "serve this directory over TFTP, then type the commands in its uboot-commands.txt"
+}
+
+// Netboot is Wrap with the root filesystem in the initramfs. U-Boot loads
+// whatever it boots into RAM, so there is no other format to make: what
+// differs is only that this image does not look for a disk, and so writes
+// nothing and needs nothing on the switch.
+func (u uboot) Netboot(img Image, outDir string, log io.Writer) (string, error) {
+	// The guard the other netbooting backends carry: an image booted from RAM
+	// has no slot of ours to mount, and without its root in the initramfs it
+	// stops in a rescue shell after a transfer that looked like it worked.
+	if !img.RAMBoot {
+		return "", fmt.Errorf("a netboot image for U-Boot must carry its root filesystem " +
+			"in the initramfs, or it will boot to a rescue shell looking for a disk slot " +
+			"that does not exist.\n       Rebuild with --ram-boot")
+	}
+	dir := filepath.Join(outDir, "netboot")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if _, err := u.Wrap(img, dir, log); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
