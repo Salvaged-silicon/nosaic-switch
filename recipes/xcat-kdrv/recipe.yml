@@ -27,6 +27,10 @@ build:
   subdir: xcat
   env:
     KDIR: "${STAGING}/usr/lib/modules/6.12.105/build"
+    # The make build system passes CROSS_COMPILE and not ARCH, and kbuild
+    # without ARCH takes the build machine's -- arch/x86/Makefile, which the
+    # armel tree does not have.
+    ARCH: "${KERNEL_ARCH}"
   targets:
     - all
 
