@@ -5,24 +5,23 @@ forwards; the rest do not.
 
 ## Stops it working
 
-### 1. Front-panel ports do not link
+### 1. Front-panel ports: link up, far end unproven
 
-The blocker, and it is in the reverse-engineering repository, not here. On a
-cold chip with our own initialisation, the QSGMII lane locks and holds, and the
-88E1540 reports copper link at 1G full duplex. But the port MAC status word
-(`0x0a800010 + port*0x400`) stays at `0xe000`, with bit 0 (link) clear, where
-Junos reads `0xe83b` (findings/173, /175, /176).
+Solved on the EX2200 side (findings/182). Each 88E1540's QSGMII side (page 4)
+comes out of reset with in-band auto-negotiation off (register 0 = `0x0140`).
+Turning it on (`0x1140`) takes the port MAC status from `0xe000` to `0xe83b`,
+Junos's link-up value. With the PHY in loopback, frames cross the MAC in both
+directions and the MIB counters count them.
 
-Ruled out so far:
-- every configuration register the bring-up touches, compared with Junos
-- the per-port enable
-- MAC reset: `+0x08` already reads Junos's `0xc009`
-- the PHY's MAC-side page
+Still open:
+- The 7050 at the other end of ge-0/0/0 has not yet shown a frame from us,
+  nor we one from it. That is the copper and the far end's configuration, not
+  this side as far as the PHY.
+- MAC configuration for ports 4–11 (Junos's values were never captured) and the
+  two uplinks.
+- A clean run of the whole sequence from a cold chip.
 
-Marvell's GPL init for a 24-port QSGMII xCat board follows our SerDes sequence
-step for step, and only some values differ (findings/179).
-
-### 2. CPU-port transmit: works, receive untested
+### 2. CPU-port transmit: works; receive to the CPU untested
 
 Solved on hardware (findings/181). On a cold chip the DMA engine takes a frame
 in 5 ms once three things are set, all of which Marvell's GPL driver sets
@@ -36,12 +35,12 @@ itself:
 - **Host decode windows** `0x30c`–`0x34c`, one per DRAM chip-select. Without
   them memory above 256 MB TxErrors.
 
-Still open: where a CPU frame goes (it needs a FROM_CPU DSA tag) and receive,
-which needs a port up (item 1).
+A FROM_CPU DSA tag (device number 1) sends a frame out a chosen port
+(findings/182). Still open: receive into the CPU's RX ring.
 
 ### 3. `nosd-xcat`
 
-The datapath provider does not exist. It needs item 1, and receive from item 2.
+The datapath provider does not exist. It needs item 1's far end proven, and receive from item 2.
 
 On licensing: Marvell's GPL driver is the usable reference. Code taken from it
 belongs in a GPL kernel module (register access, SDMA, interrupts), the way the
