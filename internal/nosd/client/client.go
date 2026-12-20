@@ -564,27 +564,35 @@ func (c *Client) DelRoute(p netip.Prefix) error {
 }
 
 func (c *Client) Routes() ([]switchapi.Route, error) {
+	routes, _, err := c.RoutesPartial()
+	return routes, err
+}
+
+// RoutesPartial reads datapath routes and preserves the partial flag when
+// hardware table traversal stopped early.
+func (c *Client) RoutesPartial() ([]switchapi.Route, bool, error) {
 	var raw []proto.RouteArgs
-	if err := c.call(proto.OpRoutes, nil, &raw); err != nil {
-		return nil, err
+	resp, err := c.callResp(proto.OpRoutes, nil, &raw)
+	if err != nil {
+		return nil, false, err
 	}
 	out := make([]switchapi.Route, 0, len(raw))
 	for _, r := range raw {
 		pfx, err := netip.ParsePrefix(r.Prefix)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		route := switchapi.Route{Prefix: pfx}
 		for _, nh := range r.NextHops {
 			via, err := netip.ParseAddr(nh.Via)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			route.NextHops = append(route.NextHops, switchapi.NextHop{Via: via, Port: nh.Port})
 		}
 		out = append(out, route)
 	}
-	return out, nil
+	return out, resp.Partial, nil
 }
 
 // dialError says why the socket could not be opened.

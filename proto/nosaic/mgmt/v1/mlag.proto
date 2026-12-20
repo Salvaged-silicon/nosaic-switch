@@ -1,0 +1,79 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// MLAGService manages peer-link Multi-Chassis Link Aggregation (MLAG).
+service MLAGService {
+  rpc GetMLAG(GetMLAGRequest) returns (GetMLAGResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetMLAG(SetMLAGRequest) returns (SetMLAGResponse);
+  rpc SetLAGMLAG(SetLAGMLAGRequest) returns (SetLAGMLAGResponse);
+}
+
+message MLAGConfig {
+  bool enabled = 1;
+  string peer_link = 2;
+  string peer_address = 3;
+  int32 priority = 4;
+  // Timers in milliseconds (0 uses defaults: hello 1000, dead 3500, settle 2500).
+  int32 hello_ms = 5;
+  int32 dead_ms = 6;
+  int32 settle_ms = 7;
+  // Management heartbeat UDP port (0 uses default 47101).
+  int32 heartbeat_port = 8;
+  // Reload delay in seconds (0..3600).
+  int32 reload_delay = 9;
+}
+
+message MLAGInterface {
+  string lag = 1;
+  int32 id = 2;
+  bool local = 3;
+  bool peer = 4;
+  string state = 5;
+  string held = 6;
+  int32 held_seconds = 7;
+}
+
+message MLAGStatus {
+  bool enabled = 1;
+  string role = 2;
+  string peer_link = 3;
+  bool peer_link_up = 4;
+  bool peer_alive = 5;
+  bool heartbeat = 6;
+  string peer = 7;
+  string system_id = 8;
+  repeated MLAGInterface interfaces = 9;
+  int32 synced_macs = 10;
+  string peer_address = 11;
+  int32 priority = 12;
+  int32 hello_ms = 13;
+  int32 dead_ms = 14;
+  int32 settle_ms = 15;
+  int32 heartbeat_port = 16;
+  int32 reload_delay = 17;
+}
+
+message GetMLAGRequest {}
+
+message GetMLAGResponse {
+  MLAGStatus status = 1;
+}
+
+message SetMLAGRequest {
+  MLAGConfig config = 1;
+}
+
+message SetMLAGResponse {}
+
+message SetLAGMLAGRequest {
+  string name = 1;
+  // 1..1000 binds the LAG to an MLAG id; 0 removes the MLAG binding.
+  int32 id = 2;
+}
+
+message SetLAGMLAGResponse {}

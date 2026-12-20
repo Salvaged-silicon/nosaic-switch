@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// GatewayService manages active-active anycast virtual gateways on SVIs.
+service GatewayService {
+  rpc ListVirtualGateways(ListVirtualGatewaysRequest) returns (ListVirtualGatewaysResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetVirtualMAC(SetVirtualMACRequest) returns (SetVirtualMACResponse);
+  rpc AddVirtualGateway(AddVirtualGatewayRequest) returns (AddVirtualGatewayResponse);
+  rpc DeleteVirtualGateway(DeleteVirtualGatewayRequest) returns (DeleteVirtualGatewayResponse);
+}
+
+message VirtualGateway {
+  string svi = 1;
+  string address = 2;
+  string mac = 3;
+}
+
+message ListVirtualGatewaysRequest {}
+
+message ListVirtualGatewaysResponse {
+  repeated VirtualGateway gateways = 1;
+}
+
+message SetVirtualMACRequest {
+  string mac = 1;
+}
+
+message SetVirtualMACResponse {}
+
+message AddVirtualGatewayRequest {
+  string svi = 1;
+  // CIDR prefix, e.g. "10.0.10.254/24" or "2001:db8:10::fe/64".
+  string address = 2;
+}
+
+message AddVirtualGatewayResponse {}
+
+message DeleteVirtualGatewayRequest {
+  string svi = 1;
+  string address = 2;
+}
+
+message DeleteVirtualGatewayResponse {}

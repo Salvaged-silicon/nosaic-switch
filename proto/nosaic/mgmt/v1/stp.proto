@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// STPService manages IEEE 802.1w Rapid Spanning Tree (RSTP) over switched
+// interfaces, including per-port BPDU guard and root guard.
+service STPService {
+  rpc GetSTP(GetSTPRequest) returns (GetSTPResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetSTP(SetSTPRequest) returns (SetSTPResponse);
+  rpc SetSTPPort(SetSTPPortRequest) returns (SetSTPPortResponse);
+}
+
+message STPConfig {
+  bool enabled = 1;
+  // Bridge priority: 0..61440 in steps of 4096 (0 => default 32768 when unset via switchapi).
+  int32 priority = 2;
+  // Timers in seconds; 0 uses 802.1D defaults (hello 2, forward_delay 15, max_age 20).
+  int32 hello_time = 3;
+  int32 forward_delay = 4;
+  int32 max_age = 5;
+}
+
+message STPPortConfig {
+  bool edge = 1;
+  // Path cost 1..200000000, or 0 for 802.1D-2004 speed-derived default.
+  int32 cost = 2;
+  // Port priority 16..240 in steps of 16, or 0 for default 128.
+  int32 priority = 3;
+  bool bpdu_guard = 4;
+  bool root_guard = 5;
+}
+
+message STPPort {
+  string port = 1;
+  string role = 2;
+  string state = 3;
+  bool edge = 4;
+  int32 cost = 5;
+  int32 priority = 6;
+  bool bpdu_guard = 7;
+  bool root_guard = 8;
+  // Guard currently holding the port discarding: "", "bpdu-guard", or "root-guard".
+  string guard = 9;
+}
+
+message STPStatus {
+  bool enabled = 1;
+  int32 priority = 2;
+  string bridge_id = 3;
+  string root_id = 4;
+  int32 root_cost = 5;
+  string root_port = 6;
+  int32 topology_changes = 7;
+  repeated STPPort ports = 8;
+  int32 hello_time = 9;
+  int32 forward_delay = 10;
+  int32 max_age = 11;
+  int32 root_hello_time = 12;
+  int32 root_forward_delay = 13;
+  int32 root_max_age = 14;
+}
+
+message GetSTPRequest {}
+
+message GetSTPResponse {
+  STPStatus status = 1;
+}
+
+message SetSTPRequest {
+  STPConfig config = 1;
+}
+
+message SetSTPResponse {}
+
+message SetSTPPortRequest {
+  string name = 1;
+  STPPortConfig config = 2;
+}
+
+message SetSTPPortResponse {}
