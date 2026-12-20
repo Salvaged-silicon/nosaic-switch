@@ -55,8 +55,6 @@ Not done:
 - **Port MTU.** Status reports it from the MAC's frame limit (1522 bytes at
   reset, so 1500); setting it is unsupported.
 - **The interrupt.** The CPU port is polled every 500 µs.
-- **The device-tree binding.** Proven only with `standalone=1` on a kernel
-  whose tree has no switch node.
 - **ge-0/1/0 receive** (its neighbour sends nothing) and **ge-0/0/2-11 labels**
   (the `N XOR 1` map is proven for ge-0/0/0 and 1 only).
 
@@ -73,11 +71,15 @@ into the tree it appends, and refuses addresses whose contents would overlap.
 Shown on the switch with the 6.12 rescue kernel: the command line came from
 the tree and a second archive loaded to 0x04000000 was unpacked.
 
-### 5. The device tree cannot be compiled by the image builder
+### 5. The device tree: done
 
-`compileDeviceTree` runs plain `dtc`, and this DTS `#include`s mainline's
-Kirkwood dtsi files. Either flatten it into a self-contained tree, as the
-AS4610's is, or give the compile a preprocessor and the kernel's include path.
+The DTS is flattened: mainline 6.12's `kirkwood.dtsi` and `kirkwood-6281.dtsi`
+inlined verbatim, `MBUS_ID()` expanded, so plain `dtc` compiles it to the same
+DTB the kernel's preprocessor gives the unflattened tree. Booted on the switch
+appended to the 6.12 rescue zImage: model, command line and management MAC as
+before, and `xcat_kdrv` bound to the switch node through the tree (no
+`standalone=1`), after which `nosd-xcat` brought the ports up and passed
+`verify contract`.
 
 ### 6. The armel toolchain
 
