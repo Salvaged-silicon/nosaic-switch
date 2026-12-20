@@ -22,19 +22,26 @@ Ruled out so far:
 Marvell's GPL init for a 24-port QSGMII xCat board follows our SerDes sequence
 step for step, and only some values differ (findings/179).
 
-### 2. CPU-port transmit does not run
+### 2. CPU-port transmit: works, receive untested
 
-Descriptors are never taken by the DMA engine: `OWN` never clears, on any of
-the eight queues (findings/160–165). Two register sets that Junos and
-Marvell's driver both program, and that we never have (findings/180):
-- the TX scheduler, `0x2870`/`0x2874`/`0x2780`
-- the host address-decode windows, `0x30c`–`0x34c`
+Solved on hardware (findings/181). On a cold chip the DMA engine takes a frame
+in 5 ms once three things are set, all of which Marvell's GPL driver sets
+itself:
 
-These are untested. Receive needs a port up first, which is item 1.
+- **TX scheduler:** `0x2870 = 0xff` (fixed priority) or
+  `0x2874 = 0xffffffc1` (WRR tokens). At reset it is WRR with parameters that
+  never grant a queue.
+- **Byte order:** `0x2800 = 0x8000ffc8` (TX swap off, RX swap on) and
+  descriptors in host little-endian order.
+- **Host decode windows** `0x30c`–`0x34c`, one per DRAM chip-select. Without
+  them memory above 256 MB TxErrors.
+
+Still open: where a CPU frame goes (it needs a FROM_CPU DSA tag) and receive,
+which needs a port up (item 1).
 
 ### 3. `nosd-xcat`
 
-The datapath provider does not exist. It needs items 1 and 2.
+The datapath provider does not exist. It needs item 1, and receive from item 2.
 
 On licensing: Marvell's GPL driver is the usable reference. Code taken from it
 belongs in a GPL kernel module (register access, SDMA, interrupts), the way the
