@@ -4,7 +4,8 @@
  *
  * Newline-delimited JSON on /run/nosd.sock, as every datapath in this tree
  * serves it; internal/nosd/proto and internal/switchapi are the
- * specification. As many requests per connection as the client sends.
+ * specification. As many requests per connection as the client sends, and
+ * as many connections at once as there are clients.
  *
  * WHAT IT ANSWERS IS MOSTLY "NO", ON PURPOSE. A capability reported before
  * the chip has been shown to do it gives a switch that accepts configuration
@@ -194,29 +195,56 @@ static void answer(FILE *out, const char *req)
 		unsupported(out, op);
 }
 
+/*
+ * One thread per connection. The controller and the gNMI server each hold a
+ * connection open for as long as they run, so a server that answered one
+ * connection at a time would belong to whichever connected first, and every
+ * `nosaic` command after it would wait forever.
+ *
+ * Requests are answered one at a time across all connections. Each is short,
+ * and a PHY write is a page select followed by the write, which two clients
+ * must not interleave.
+ */
+static pthread_mutex_t answer_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void *conn(void *arg)
+{
+	int cfd = (int)(intptr_t)arg;
+	char line[4096];
+	FILE *f = fdopen(cfd, "r+");
+
+	if (f == NULL) {
+		close(cfd);
+		return NULL;
+	}
+	while (fgets(line, sizeof(line), f) != NULL) {
+		pthread_mutex_lock(&answer_lock);
+		answer(f, line);
+		pthread_mutex_unlock(&answer_lock);
+		fflush(f);
+	}
+	fclose(f);
+	return NULL;
+}
+
 static void *serve(void *arg)
 {
 	int lfd = (int)(intptr_t)arg;
 
 	for (;;) {
-		char line[4096];
+		pthread_t th;
 		int cfd = accept(lfd, NULL, NULL);
-		FILE *f;
 
 		if (cfd < 0) {
-			if (errno == EINTR)
+			if (errno == EINTR || errno == ECONNABORTED)
 				continue;
 			break;
 		}
-		if ((f = fdopen(cfd, "r+")) == NULL) {
+		if (pthread_create(&th, NULL, conn, (void *)(intptr_t)cfd) != 0) {
 			close(cfd);
 			continue;
 		}
-		while (fgets(line, sizeof(line), f) != NULL) {
-			answer(f, line);
-			fflush(f);
-		}
-		fclose(f);
+		pthread_detach(th);
 	}
 	return NULL;
 }
