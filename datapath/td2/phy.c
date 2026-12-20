@@ -60,6 +60,27 @@
  *
  * A port is matched once and then left alone until its link drops, which is the
  * event that can change the negotiated speed.
+ *
+ * ⚠ AND THE SDK NEVER SAYS THE LINK DROPPED.
+ *
+ * bcm_port_link_status_get reports link on every copper port of this board,
+ * cabled or not (see the LED note below), so "cleared only when the link drops"
+ * never fired: a port matched once stayed matched through every later flap. The
+ * far end rebooting, a cable re-plugged, a PHY reset -- after any of them the
+ * MAC can come back deaf exactly as above, and nothing re-applied the interface
+ * until the datapath restarted. Seen on the 7050TX-64: et44, 1G to a
+ * neighbour that had rebooted dozens of times, linked both ends, passed nothing
+ * either way for days, and "SGMII re-applied" at the next restart brought it
+ * back instantly.
+ *
+ * So the drop is detected from the one signal that does move: the negotiated
+ * speed, which reads 0 with no link. Each pass re-reads ONE matched port, round
+ * robin, and un-matches it when its speed reads 0 or differs from the speed it
+ * was matched at; the normal path then re-applies when the link is back. That
+ * is one extra MDIO read a second, its own budget rather than a share of
+ * PHY_READS_PER_PASS, which unconnected ports (link, speed 0, never matched)
+ * use up every pass. The cost is latency: a drop and recovery both shorter
+ * than one round over the matched ports can still be missed.
  */
 #include <stdio.h>
 #include <string.h>
@@ -97,6 +118,10 @@
  * second to be matched costs nothing.
  */
 #define PHY_READS_PER_PASS 4
+
+/* Re-reads of already matched ports per poll, to notice a link that dropped
+ * when the SDK will not say so (see the header). Its own budget. */
+#define PHY_RECHECKS_PER_PASS 1
 
 /*
  * The front-panel LED for a copper port, which is on the PHY and nowhere else.
@@ -140,7 +165,9 @@ static int phy_any;                        /* any external PHY on this board */
 static char phy_led_lit[PHY_MAX_PORT + 1]; /* what we last wrote to 0xa83b */
 static char phy_copper[PHY_MAX_PORT + 1];  /* port has an external PHY */
 static char phy_matched[PHY_MAX_PORT + 1]; /* interface agrees with the wire */
+static int  phy_speed[PHY_MAX_PORT + 1];   /* speed it was matched at, Mb */
 static int  phy_rr = 1;                    /* round robin across candidates */
+static int  phy_rr_chk = 1;                /* round robin across matched ports */
 
 /*
  * Does this port really have link? The answer tapbridge's silent-port
@@ -660,6 +687,7 @@ int nosaic_phy_bind(int unit)
 	nosaic_query_set_phywrite(nosaic_phy_write);
 	memset(phy_copper, 0, sizeof(phy_copper));
 	memset(phy_matched, 0, sizeof(phy_matched));
+	memset(phy_speed, 0, sizeof(phy_speed));
 	phy_any = 0;
 
 	phy_scan_properties();
@@ -802,6 +830,7 @@ int nosaic_phy_start(int unit)
 	nosaic_tap_link_filter(phy_link_is_real);
 	memset(phy_copper, 0, sizeof(phy_copper));
 	memset(phy_matched, 0, sizeof(phy_matched));
+	memset(phy_speed, 0, sizeof(phy_speed));
 	phy_any = 0;
 
 	phy_scan_properties();
@@ -820,7 +849,7 @@ int nosaic_phy_start(int unit)
 
 void nosaic_phy_poll(void)
 {
-	int reads = 0, n;
+	int reads = 0, checks, n;
 
 	if (phy_unit < 0 || !phy_any)
 		return;
@@ -836,6 +865,33 @@ void nosaic_phy_poll(void)
 			continue;
 		if (bcm_port_link_status_get(phy_unit, n, &link) != BCM_E_NONE || !link)
 			phy_matched[n] = 0;
+	}
+
+	/* The drop the SDK does not report: re-read the speed of one matched
+	 * port per pass. 0 means the link went away; a different speed means it
+	 * came back as something else. Either way the interface has to be
+	 * applied again, which the budgeted loop below does once the port has a
+	 * real speed. */
+	for (n = 0, checks = 0; n < PHY_MAX_PORT && checks < PHY_RECHECKS_PER_PASS; n++) {
+		int port = 1 + ((phy_rr_chk + n) % PHY_MAX_PORT);
+		int speed = 0;
+
+		if (!phy_copper[port] || !phy_matched[port])
+			continue;
+		phy_rr_chk = port + 1;
+		checks++;
+		if (bcm_port_speed_get(phy_unit, port, &speed) != BCM_E_NONE)
+			continue;
+		if (speed == phy_speed[port])
+			continue;
+		phy_matched[port] = 0;
+		if (speed <= 0)
+			printf("phy: port %d lost its %d Mb link; the MAC interface "
+			       "is applied again when it returns\n", port, phy_speed[port]);
+		else
+			printf("phy: port %d went from %d Mb to %d Mb; applying the MAC "
+			       "interface again\n", port, phy_speed[port], speed);
+		fflush(stdout);
 	}
 
 	/* The panel follows phy_matched[], which is already "link with a real
@@ -896,6 +952,7 @@ void nosaic_phy_poll(void)
 			continue;
 		}
 		phy_matched[port] = 1;
+		phy_speed[port] = speed;
 		if (have == want)
 			printf("phy: port %d negotiated %d Mb, MAC interface %s "
 			       "re-applied\n", port, speed, phy_if_name(want));
