@@ -78,6 +78,13 @@ CONFIG_MARVELL_PHY=y
 CONFIG_MODULES=y
 CONFIG_MODULE_UNLOAD=y
 
+# --- the RAM root ------------------------------------------------------------
+# The root is an overlay whose upper layer is tmpfs. Without xattrs on tmpfs
+# overlayfs logs "failed to set xattr on upper" and falls back to
+# redirect_dir=nofollow and uuid=null; mvebu_v5_defconfig leaves it off, which
+# the first NOSaic boot on the switch showed.
+CONFIG_TMPFS_XATTR=y
+
 # --- i2c: the board's ID EEPROM --------------------------------------------
 # The IDPROM at 0x72 holds the unit's base MAC address, read at run time.
 CONFIG_I2C=y
