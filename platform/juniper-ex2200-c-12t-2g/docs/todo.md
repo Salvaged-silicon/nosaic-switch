@@ -5,47 +5,55 @@ forwards; the rest do not.
 
 ## Stops it working
 
-### 1. Front-panel ports: link up, far end unproven
+### 1. Front-panel ports: done
 
-Solved on the EX2200 side (findings/182). Each 88E1540's QSGMII side (page 4)
-comes out of reset with in-band auto-negotiation off (register 0 = `0x0140`).
-Turning it on (`0x1140`) takes the port MAC status from `0xe000` to `0xe83b`,
-Junos's link-up value. With the PHY in loopback, frames cross the MAC in both
-directions and the MIB counters count them.
+All twelve copper ports and both uplinks link from a cold chip under our own
+initialisation and pass traffic with the 7050 at the far end (item 3). The
+copper PHYs need in-band auto-negotiation on their QSGMII side (page 4
+register 0, reset `0x0140`); the MACs need in-band auto-negotiation on
+(`+0x0c` = `0xb0e4`). The uplinks need their stacking ports out of HGS mode
+(`0x28` bits 28/29 clear) and out of cascade mode, and their combo PHYs set up.
 
-Still open:
-- The 7050 at the other end of ge-0/0/0 has not yet shown a frame from us,
-  nor we one from it. That is the copper and the far end's configuration, not
-  this side as far as the PHY.
-- MAC configuration for ports 4–11 (Junos's values were never captured) and the
-  two uplinks.
-- A clean run of the whole sequence from a cold chip.
+### 2. CPU port: done
 
-### 2. CPU-port transmit: works; receive to the CPU untested
+Transmit and receive both work (item 3). The DMA engine needs host decode
+windows, a TX scheduler that grants a queue, and the GPL driver's byte order;
+the chip delivers to the CPU what an FDB entry with destination port 63
+traps, and ARP broadcasts once the bridge mirrors them.
 
-Solved on hardware (findings/181). On a cold chip the DMA engine takes a frame
-in 5 ms once three things are set, all of which Marvell's GPL driver sets
-itself:
+### 3. `nosd-xcat`: works on hardware; not yet a full nosd
 
-- **TX scheduler:** `0x2870 = 0xff` (fixed priority) or
-  `0x2874 = 0xffffffc1` (WRR tokens). At reset it is WRR with parameters that
-  never grant a queue.
-- **Byte order:** `0x2800 = 0x8000ffc8` (TX swap off, RX swap on) and
-  descriptors in host little-endian order.
-- **Host decode windows** `0x30c`–`0x34c`, one per DRAM chip-select. Without
-  them memory above 256 MB TxErrors.
+Written and proven on the switch (rescue kernel, cold chip each time):
+`kmod/xcat` (`xcat-kdrv`, GPL-2.0) and `datapath/xcat` (`nosd-xcat`,
+Apache-2.0). All twelve copper ports and both uplinks link. A neighbour on
+ge-0/0/0 and on ge-0/1/1 gets ARP and ping answered through the taps: 500/500
+at 10 ms, and 1400-byte frames.
 
-A FROM_CPU DSA tag (device number 1) sends a frame out a chosen port
-(findings/182). Still open: receive into the CPU's RX ring.
+The split:
+- **The module** holds everything from GPL sources: the paged register window,
+  SMI (as mainline `mvmdio.c`), Marvell's GPL chip bring-up as two tables (the
+  network ports: the xCat 24GE board's sequence with the xCat2 board's
+  62.5 MHz lane values; the uplinks: the 2SFP board's 1000Base-X lanes), the
+  CPU port's SDMA rings and DSA tags (`mvPrestera.c`), DRAM decode windows (as
+  `mv643xx_eth.c`), and FDB entries to the CPU (`setCPUAddressInMACTAble`).
+  It refuses the reads that hang the chip.
+- **The daemon** holds port policy, each setting measured on the hardware: the
+  device number, ARP to the CPU, PHY power-up and QSGMII in-band
+  auto-negotiation, MAC in-band auto-negotiation, the uplinks out of cascade
+  mode and into VLAN 1, the uplink combo PHYs' setup, one tap per front-panel
+  port from `config/ports.conf`, carrier from MAC link, and an FDB entry per
+  tap MAC.
 
-### 3. `nosd-xcat`
-
-The datapath provider does not exist. It needs item 1's far end proven, and receive from item 2.
-
-On licensing: Marvell's GPL driver is the usable reference. Code taken from it
-belongs in a GPL kernel module (register access, SDMA, interrupts), the way the
-7150S has `kmod/fm6000`, with an Apache-2.0 `nosd-xcat` above it. Junos-derived
-sequences are an oracle and are not to be written to the chip from this tree.
+Not done:
+- **`/run/nosd.sock`.** The controller dials it and treats a failed dial as a
+  failed reconcile, so on a built image nothing above the taps converges.
+- **VLANs other than 1, learning and aging policy, counters, STP/LACP/LLDP to
+  the CPU.** The chip bridges every front-panel port in VLAN 1 by itself.
+- **The interrupt.** The CPU port is polled every 500 µs.
+- **The device-tree binding.** Proven only with `standalone=1` on a kernel
+  whose tree has no switch node.
+- **ge-0/1/0 receive** (its neighbour sends nothing) and **ge-0/0/2-11 labels**
+  (the `N XOR 1` map is proven for ge-0/0/0 and 1 only).
 
 The chip is 1G L2 with limited L3, so `show caps` will be short, and the
 capability model is how the board says so.

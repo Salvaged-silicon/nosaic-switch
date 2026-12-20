@@ -1,0 +1,36 @@
+# xcat-kdrv — the kernel half of the Prestera xCat datapath (Juniper EX2200-C).
+#
+# Everything nosd-xcat needs that comes from GPL sources: paged access to the
+# switch window on the Kirkwood's internal bus, the SMI bus to the PHYs (as
+# mainline mvmdio.c), Marvell's GPL chip bring-up tables, the CPU port's
+# SDMA rings and DSA tags, and FDB entries to the CPU. Exposed as /dev/xcat.
+# GPL-2.0 because its tables and register usage come from Marvell's GPL
+# Prestera HAL; the Apache-2.0 daemon above it holds the port policy.
+#
+# Binds the board DTS's "marvell,prestera-xcat" node. A kernel booted without
+# that node can load it with standalone=1.
+name: xcat-kdrv
+version: "0.1.0"
+summary: Prestera xCat on the Kirkwood internal bus — registers, SMI, init, CPU port
+
+license: GPL-2.0-only
+redistributable: true
+
+source:
+  local: kmod
+
+build_depends:
+  - linux-headers
+
+build:
+  system: make
+  subdir: xcat
+  env:
+    KDIR: "${STAGING}/usr/lib/modules/6.12.105/build"
+  targets:
+    - all
+
+  install_args:
+    - "DESTDIR=${DESTDIR}"
+    - "KVER=6.12.105"
+    - install

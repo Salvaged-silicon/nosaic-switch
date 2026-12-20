@@ -1,0 +1,608 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * nosd-xcat -- the datapath daemon for Prestera xCat boards (the Juniper
+ * EX2200-C-12T-2G).
+ *
+ * The chip work that comes from GPL sources -- register access, the PHY
+ * management bus, Marvell's chip bring-up tables and the CPU port's DMA --
+ * is in the kernel module xcat_kdrv, behind /dev/xcat. This daemon is the
+ * policy above it: what each port's PHY and MAC are set to, which ports are
+ * bridged, which frames reach the CPU, and one Linux interface per
+ * front-panel port. Every setting below was measured on the hardware, from a
+ * cold chip; the comments say what each one does and what happens without it.
+ *
+ * The chip bridges the front-panel ports itself, in VLAN 1. Each port also
+ * has a tap, so Linux sees what the chip sends the CPU (ARP broadcasts and
+ * frames for the CPU's own addresses) and can send out of any one port.
+ *
+ *   nosd-xcat --probe   is the module there, and is the chip what it should be
+ *   nosd-xcat --ports   bring the chip and ports up, report link, exit
+ *   nosd-xcat           bring up and serve
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <net/if.h>
+#include <linux/if_tun.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+
+#include "props.h"
+#include "xcat_uapi.h"
+
+#define TAG "nosd-xcat"
+
+static const char *const datapath_conf[] = {
+	"/etc/nosaic",
+	NOSAIC_CONFIG_DIR,
+};
+
+static int xfd = -1;
+
+/* ----- chip access through /dev/xcat ------------------------------------- */
+
+static uint32_t rd(uint32_t addr)
+{
+	struct xcat_reg r = { .addr = addr };
+
+	if (ioctl(xfd, XCAT_IOC_REG_READ, &r) < 0) {
+		fprintf(stderr, TAG ": read %#010x: %s\n", addr, strerror(errno));
+		return 0;
+	}
+	return r.val;
+}
+
+static void wr(uint32_t addr, uint32_t val)
+{
+	struct xcat_reg r = { .addr = addr, .val = val };
+
+	if (ioctl(xfd, XCAT_IOC_REG_WRITE, &r) < 0)
+		fprintf(stderr, TAG ": write %#010x: %s\n", addr, strerror(errno));
+}
+
+static void rmw(uint32_t addr, uint32_t clear, uint32_t set)
+{
+	wr(addr, (rd(addr) & ~clear) | set);
+}
+
+static int smi_rd(int bus, int phy, int reg, uint16_t *val)
+{
+	struct xcat_smi s = { .bus = bus, .phy = phy, .reg = reg };
+
+	if (ioctl(xfd, XCAT_IOC_SMI_READ, &s) < 0)
+		return -1;
+	*val = s.val;
+	return 0;
+}
+
+static void smi_wr(int bus, int phy, int reg, uint16_t val)
+{
+	struct xcat_smi s = { .bus = bus, .phy = phy, .reg = reg, .val = val };
+
+	if (ioctl(xfd, XCAT_IOC_SMI_WRITE, &s) < 0)
+		fprintf(stderr, TAG ": smi%d phy %d reg %d: %s\n", bus, phy, reg,
+			strerror(errno));
+}
+
+/* Marvell PHYs keep most registers on pages, selected by register 22. Every
+ * helper here leaves page 0 selected, which is what a reader assumes. */
+#define PHY_PAGE 22
+
+static void phy_wr(int bus, int phy, int page, int reg, uint16_t val)
+{
+	smi_wr(bus, phy, PHY_PAGE, page);
+	smi_wr(bus, phy, reg, val);
+	smi_wr(bus, phy, PHY_PAGE, 0);
+}
+
+/* Set the field [bit+len-1:bit] of a paged register. */
+static void phy_field(int bus, int phy, int page, int reg, int bit, int len,
+		      uint16_t val)
+{
+	uint16_t v = 0, m = ((1u << len) - 1) << bit;
+
+	smi_wr(bus, phy, PHY_PAGE, page);
+	if (smi_rd(bus, phy, reg, &v) == 0)
+		smi_wr(bus, phy, reg, (v & ~m) | ((val << bit) & m));
+	smi_wr(bus, phy, PHY_PAGE, 0);
+}
+
+static int init(unsigned what)
+{
+	if (ioctl(xfd, XCAT_IOC_INIT, what) < 0) {
+		fprintf(stderr, TAG ": init %u: %s\n", what, strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
+/* ----- the board ------------------------------------------------------------ */
+
+/*
+ * ASIC ports. The twelve copper ports are 0-11, each behind one port of
+ * three quad 88E1540-class PHYs on SMI0, PHY address = port + 4. The two
+ * uplinks are stacking ports 26 and 27, each behind a combo PHY on SMI1:
+ * the external (front-panel) halves at addresses 5 and 7, with 4 and 6 their
+ * internal partners. Front-panel names are in the properties (tap_*).
+ */
+#define NCOPPER       12
+#define UPLINK0       26
+#define UPLINK1       27
+#define COPPER_PHY(p) ((p) + 4)
+
+#define MAC_REG(p, off)   (0x0a800000u + (uint32_t)(p) * 0x400 + (off))
+#define MAC_CTRL2         0x08
+#define MAC_AN_CFG        0x0c
+#define MAC_STATUS        0x10
+#define MAC_STATUS_LINK   (1u << 0)
+
+#define GLOBAL_CTRL       0x58		/* device number in [8:4] */
+#define DEVNUM            0
+#define BRIDGE_GLOBAL0    0x02040000	/* [7] ARP broadcast: mirror to CPU */
+#define CASCADE_CFG       0x0f000004	/* bit P: stacking port P (24-27) is a cascade port */
+#define VLAN1_ENTRY       0x0a200020	/* two bits per port from word 0 bit 24 */
+
+static void vlan1_add_untagged(int port)
+{
+	int bit = 24 + 2 * port;
+
+	rmw(VLAN1_ENTRY + 4 * (bit / 32), 3u << (bit % 32), 1u << (bit % 32));
+}
+
+/*
+ * Network ports, after the module's GPL bring-up of the chip and its lanes.
+ */
+static void copper_up(void)
+{
+	int p;
+
+	/*
+	 * The device number, which every FROM_CPU tag must match or the chip
+	 * drops what the CPU sends. It resets to 1; any number works as long
+	 * as the tag agrees. The module is told at CPU-port start.
+	 */
+	rmw(GLOBAL_CTRL, 0x1f << 4, DEVNUM << 4);
+
+	/*
+	 * ARP to the CPU. Without these, Linux never hears an ARP request, so
+	 * it never answers one, and every port looks dead from outside:
+	 * bridge global config bit 7 mirrors ARP broadcasts to the CPU, and VLAN
+	 * 1's IPv4-control-to-CPU bit (word 0 bit 18) lets them out of the VLAN.
+	 */
+	rmw(BRIDGE_GLOBAL0, 0, 1u << 7);
+	rmw(VLAN1_ENTRY, 0, 1u << 18);
+
+	/*
+	 * Each copper PHY: power up and restart auto-negotiation on the copper
+	 * side (page 0), then turn on in-band auto-negotiation on its QSGMII side
+	 * (page 4), which resets off. Without the second the PHY links on the
+	 * wire and the MAC never hears about it.
+	 */
+	for (p = 0; p < NCOPPER; p++) {
+		phy_wr(0, COPPER_PHY(p), 0, 0, 0x1340);
+		phy_wr(0, COPPER_PHY(p), 4, 0, 0x1340);
+	}
+
+	/*
+	 * MAC auto-negotiation config: in-band auto-negotiation on (bit 2) and
+	 * its bypass off (bit 3). At reset (0xb0e8) a port takes link from a
+	 * PHY with a far end, but never from one in loopback or one whose far
+	 * end came up later.
+	 */
+	for (p = 0; p < NCOPPER; p++)
+		wr(MAC_REG(p, MAC_AN_CFG), 0xb0e4);
+}
+
+/*
+ * The uplinks, after the module's GPL bring-up of their lanes.
+ */
+static void uplinks_up(void)
+{
+	static const int up[] = { UPLINK0, UPLINK1 };
+	int i, a;
+
+	/* Stacking ports come up as cascade ports, which expect a DSA tag on
+	 * every frame and put one on everything they send: the far end sees
+	 * garbage. Front-panel ports are not cascade ports. */
+	rmw(CASCADE_CFG, (1u << up[0]) | (1u << up[1]), 0);
+
+	/* VLAN 1 at reset has 26 but not 27. Both, untagged. */
+	for (i = 0; i < 2; i++)
+		vlan1_add_untagged(up[i]);
+
+	for (i = 0; i < 2; i++)
+		wr(MAC_REG(up[i], MAC_AN_CFG), 0xb0e4);
+
+	/*
+	 * The combo PHYs on SMI1. Measured one setting at a time from a cold
+	 * chip, through the PHY's own copper loopback: each of the four
+	 * vendor-specific settings below is needed, in this order, and the
+	 * PHY passes nothing without any one of them.
+	 *
+	 *  1. Power up and restart auto-negotiation, pages 0 and 4 (all four).
+	 *  2. Mode (page 18 register 20) 0, with its reset bit, on the
+	 *     external halves. They reset to mode 5.
+	 *  3. Page 4 register 0: reset, auto-negotiation on, power-down off
+	 *     (they reset powered down, 0x1940). This applies 2.
+	 *  4. Page 4 register 27, bit 14 and bits 1:0 = 3, external halves:
+	 *     with these the MAC gets link.
+	 *  5. Page 18 register 27 bit 13 = 0 (all four): with it, frames.
+	 */
+	for (a = 4; a <= 7; a++) {
+		phy_wr(1, a, 0, 0, 0x1340);
+		phy_wr(1, a, 4, 0, 0x1340);
+	}
+	for (a = 5; a <= 7; a += 2)
+		phy_wr(1, a, 18, 20, 0x8000);
+	for (a = 4; a <= 7; a++) {
+		uint16_t v = 0;
+
+		smi_wr(1, a, PHY_PAGE, 4);
+		if (smi_rd(1, a, 0, &v) == 0)
+			smi_wr(1, a, 0, (v | 0x9000) & ~0x0800);
+		smi_wr(1, a, PHY_PAGE, 0);
+	}
+	for (a = 5; a <= 7; a += 2) {
+		phy_field(1, a, 4, 27, 14, 1, 1);
+		phy_field(1, a, 4, 27, 0, 2, 3);
+	}
+	for (a = 4; a <= 7; a++)
+		phy_field(1, a, 18, 27, 13, 1, 0);
+}
+
+static int bring_up(void)
+{
+	if (init(XCAT_INIT_NETWORK) || init(XCAT_INIT_SDMA))
+		return -1;
+	copper_up();
+	if (init(XCAT_INIT_STACK))
+		return -1;
+	uplinks_up();
+	return 0;
+}
+
+static void report_ports(void)
+{
+	int p;
+
+	printf("ports       ");
+	for (p = 0; p < NCOPPER; p++)
+		printf(" %d=%s", p, rd(MAC_REG(p, MAC_STATUS)) & MAC_STATUS_LINK ? "up" : "-");
+	printf(" %d=%s %d=%s\n",
+	       UPLINK0, rd(MAC_REG(UPLINK0, MAC_STATUS)) & MAC_STATUS_LINK ? "up" : "-",
+	       UPLINK1, rd(MAC_REG(UPLINK1, MAC_STATUS)) & MAC_STATUS_LINK ? "up" : "-");
+}
+
+/* ----- the module ------------------------------------------------------------ */
+
+static int open_chip(void)
+{
+	uint32_t ver = 0;
+	struct stat st;
+
+	if (stat("/dev/xcat", &st) != 0) {
+		/* Loaded on demand. A failure here is reported by the open. */
+		if (system("modprobe xcat_kdrv 2>/dev/null") != 0)
+			fprintf(stderr, TAG ": modprobe xcat_kdrv failed\n");
+	}
+	xfd = open("/dev/xcat", O_RDWR | O_NONBLOCK);
+	if (xfd < 0) {
+		fprintf(stderr, TAG ": /dev/xcat: %s (is xcat_kdrv loaded?)\n",
+			strerror(errno));
+		return -1;
+	}
+	if (ioctl(xfd, XCAT_IOC_VERSION, &ver) < 0 || ver != XCAT_ABI_VERSION) {
+		fprintf(stderr, TAG ": xcat_kdrv speaks ABI %u, this is %u: rebuild "
+			"the two together\n", ver, XCAT_ABI_VERSION);
+		return -1;
+	}
+	return 0;
+}
+
+static int probe(void)
+{
+	/* Device id register: [19:4] device, [3:0] revision. The family is
+	 * the device's [15:10]: 0x37 is xCat (mvPrestera.h). */
+	uint32_t id = rd(0x4c), vendor = rd(0x50);
+	unsigned dev = (id >> 4) & 0xffff, family = dev >> 10;
+
+	printf("module       xcat_kdrv, ABI %u\n", XCAT_ABI_VERSION);
+	printf("chip         device %#06x rev %u, family %#x, vendor %#x%s\n", dev,
+	       id & 0xf, family, vendor & 0xffff,
+	       family == 0x37 ? " (xCat)" : "  ** not xCat **");
+	report_ports();
+	return family == 0x37 ? 0 : 1;
+}
+
+/* ----- taps ---------------------------------------------------------------- */
+
+#define MAXTAP 32
+
+struct tap {
+	char name[IFNAMSIZ];
+	int port, fd;
+	int carrier;
+	unsigned char mac[6];		/* the one the chip sends to the CPU */
+	unsigned long rx, tx, txdrop;
+};
+
+static struct tap taps[MAXTAP];
+static int ntap, tap_of_port[64];
+static unsigned long st_unmapped;
+
+static int tap_open(struct tap *t)
+{
+	struct ifreq ifr;
+	int fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK);
+
+	if (fd < 0 && errno == ENOENT) {
+		mkdir("/dev/net", 0755);
+		mknod("/dev/net/tun", S_IFCHR | 0666, makedev(10, 200));
+		fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK);
+	}
+	if (fd < 0) {
+		fprintf(stderr, TAG ": /dev/net/tun: %s\n", strerror(errno));
+		return -1;
+	}
+	memset(&ifr, 0, sizeof(ifr));
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
+	snprintf(ifr.ifr_name, IFNAMSIZ, "%s", t->name);
+	if (ioctl(fd, TUNSETIFF, &ifr) < 0) {
+		fprintf(stderr, TAG ": tap %s: %s\n", t->name, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	t->fd = fd;
+	t->carrier = -1;
+	return 0;
+}
+
+/* tap_<name>=<asic port>, as the other datapaths declare theirs. */
+static int taps_from_props(void)
+{
+	int i;
+
+	for (i = 0; i < 64; i++)
+		tap_of_port[i] = -1;
+	for (i = 0; i < nosaic_props_count() && ntap < MAXTAP; i++) {
+		const char *name = nosaic_props_name(i), *val = nosaic_props_value(i);
+		struct tap *t = &taps[ntap];
+
+		if (!name || strncmp(name, "tap_", 4) != 0 || !val)
+			continue;
+		if (strlen(name + 4) >= sizeof(t->name)) {
+			fprintf(stderr, TAG ": %s: longer than an interface name can be\n", name);
+			continue;
+		}
+		memcpy(t->name, name + 4, strlen(name + 4) + 1);
+		t->port = atoi(val);
+		if (t->port < 0 || t->port > 63 || tap_of_port[t->port] >= 0) {
+			fprintf(stderr, TAG ": %s: port %s is not usable\n", name, val);
+			continue;
+		}
+		if (tap_open(t) != 0)
+			return -1;
+		tap_of_port[t->port] = ntap++;
+	}
+	return ntap;
+}
+
+/*
+ * Each tap's MAC gets a static FDB entry to the CPU. Without one, a frame for
+ * the interface's own address is bridged as unknown unicast and never reaches
+ * Linux: ARP resolves, and nothing after it is answered. Re-checked every
+ * second, so `ip link set ... address` takes effect.
+ */
+static void sync_fdb(void)
+{
+	int s = socket(AF_INET, SOCK_DGRAM, 0), i;
+
+	if (s < 0)
+		return;
+	for (i = 0; i < ntap; i++) {
+		struct ifreq ifr;
+		struct xcat_fdb e = { .vid = 1 };
+
+		memset(&ifr, 0, sizeof(ifr));
+		memcpy(ifr.ifr_name, taps[i].name, IFNAMSIZ);	/* both IFNAMSIZ, NUL-ended */
+		if (ioctl(s, SIOCGIFHWADDR, &ifr) < 0 ||
+		    !memcmp(ifr.ifr_hwaddr.sa_data, taps[i].mac, 6))
+			continue;
+		memcpy(e.mac, ifr.ifr_hwaddr.sa_data, 6);
+		if (ioctl(xfd, XCAT_IOC_FDB_CPU, &e) == 0)
+			memcpy(taps[i].mac, e.mac, 6);
+		else
+			fprintf(stderr, TAG ": %s: FDB entry: %s\n", taps[i].name,
+				strerror(errno));
+	}
+	close(s);
+}
+
+/* Linux's carrier follows the port's MAC link, so an unplugged port reads
+ * NO-CARRIER rather than up and silent. */
+static void sync_carrier(void)
+{
+	int i;
+
+	for (i = 0; i < ntap; i++) {
+		int on = !!(rd(MAC_REG(taps[i].port, MAC_STATUS)) & MAC_STATUS_LINK);
+
+		if (on == taps[i].carrier)
+			continue;
+		if (ioctl(taps[i].fd, TUNSETCARRIER, &on) == 0)
+			taps[i].carrier = on;
+	}
+}
+
+static volatile sig_atomic_t stop, dump;
+
+static void on_sig(int s)
+{
+	if (s == SIGUSR1)
+		dump = 1;
+	else
+		stop = 1;
+}
+
+static void tap_stats(void)
+{
+	int i;
+
+	for (i = 0; i < ntap; i++)
+		printf("%-10s asic %2d  carrier %s  to-linux %lu  from-linux %lu  dropped %lu\n",
+		       taps[i].name, taps[i].port, taps[i].carrier > 0 ? "on " : "off",
+		       taps[i].rx, taps[i].tx, taps[i].txdrop);
+	printf("frames from ports with no tap: %lu\n", st_unmapped);
+	fflush(stdout);
+}
+
+static int serve(void)
+{
+	struct pollfd pf[MAXTAP + 1];
+	uint8_t buf[sizeof(struct xcat_pkt) + 2048 + 64];
+	struct xcat_pkt *h = (struct xcat_pkt *)buf;
+	time_t last = 0;
+	int i;
+
+	if (ioctl(xfd, XCAT_IOC_CPU_START, DEVNUM) < 0) {
+		fprintf(stderr, TAG ": CPU port: %s\n", strerror(errno));
+		return -1;
+	}
+	signal(SIGINT, on_sig);
+	signal(SIGTERM, on_sig);
+	signal(SIGUSR1, on_sig);
+	printf("serving      %d tap%s\n", ntap, ntap == 1 ? "" : "s");
+	fflush(stdout);
+
+	pf[0].fd = xfd;
+	pf[0].events = POLLIN;
+	for (i = 0; i < ntap; i++) {
+		pf[i + 1].fd = taps[i].fd;
+		pf[i + 1].events = POLLIN;
+	}
+	while (!stop) {
+		time_t now = time(NULL);
+
+		if (now != last) {
+			sync_fdb();
+			sync_carrier();
+			last = now;
+		}
+		if (dump) {
+			dump = 0;
+			tap_stats();
+		}
+		if (poll(pf, ntap + 1, 1000) <= 0)
+			continue;
+
+		/* chip -> Linux */
+		if (pf[0].revents & POLLIN) {
+			for (i = 0; i < 64; i++) {
+				ssize_t n = read(xfd, buf, sizeof(buf));
+				int t;
+
+				if (n <= (ssize_t)sizeof(*h))
+					break;
+				t = h->port < 64 ? tap_of_port[h->port] : -1;
+				if (t < 0) {
+					st_unmapped++;
+					continue;
+				}
+				if (write(taps[t].fd, buf + sizeof(*h), h->len) == h->len)
+					taps[t].rx++;
+			}
+		}
+
+		/* Linux -> chip */
+		for (i = 0; i < ntap; i++) {
+			int k;
+
+			if (!(pf[i + 1].revents & POLLIN))
+				continue;
+			for (k = 0; k < 16; k++) {
+				ssize_t n = read(taps[i].fd, buf + sizeof(*h), 2048);
+
+				if (n <= 0)
+					break;
+				h->port = taps[i].port;
+				h->len = n;
+				if (write(xfd, buf, sizeof(*h) + n) == (ssize_t)(sizeof(*h) + n))
+					taps[i].tx++;
+				else
+					taps[i].txdrop++;
+			}
+		}
+	}
+	tap_stats();
+	return 0;
+}
+
+/* ----- main ------------------------------------------------------------------- */
+
+static void usage(void)
+{
+	fprintf(stderr,
+"usage: nosd-xcat [--probe | --ports]\n"
+"\n"
+"With no argument it brings the chip and its ports up and serves the datapath.\n"
+"\n"
+"  --probe   check the module and identify the chip. Reads only: safe on a\n"
+"            switch that is running.\n"
+"  --ports   bring the chip and ports up, report link, and exit\n");
+}
+
+int main(int argc, char **argv)
+{
+	int do_probe = 0, do_ports = 0, i, n;
+
+	for (i = 1; i < argc; i++) {
+		if (!strcmp(argv[i], "--probe"))
+			do_probe = 1;
+		else if (!strcmp(argv[i], "--ports"))
+			do_ports = 1;
+		else {
+			usage();
+			return 2;
+		}
+	}
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	if (open_chip() != 0)
+		return 1;
+	if (do_probe)
+		return probe();
+
+	for (i = 0, n = 0; i < (int)(sizeof(datapath_conf) / sizeof(*datapath_conf)); i++) {
+		int got = nosaic_props_load_dir(datapath_conf[i]);
+
+		if (got > 0) {
+			printf("config       %d propert%s from %s\n", got,
+			       got == 1 ? "y" : "ies", datapath_conf[i]);
+			n += got;
+		}
+	}
+
+	if (bring_up() != 0)
+		return 1;
+	/* The PHYs take a few seconds to negotiate; report what they reached. */
+	sleep(5);
+	report_ports();
+	if (do_ports)
+		return 0;
+
+	if (taps_from_props() < 0)
+		return 1;
+	if (ntap == 0)
+		printf("taps         none declared; no port is on the Linux stack\n"
+		       "             (add tap_<name>=<asic port> to have one)\n");
+	return serve() == 0 ? 0 : 1;
+}

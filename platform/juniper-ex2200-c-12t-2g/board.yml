@@ -80,16 +80,17 @@ device_tree: dts/kirkwood-ex2200-c-12t-2g.dts
 profile: minimal
 kernel: ""
 
-# The swp ports come from nosd, and nosd-xcat does not exist, so nothing
-# should wait the default ten minutes for them.
+# The front-panel interfaces come from nosd-xcat, which has them up within
+# about 20 seconds of starting (the PHYs negotiate in 5), so nothing should
+# wait the default ten minutes for them.
 net_wait_secs: 60
 
 # planned. Mainline Linux boots on this switch (6.12, TFTP, with an initramfs
-# and the management port up), but nothing here has been built: there is no
-# armel toolchain, no nosd-xcat, and the uboot backend cannot yet produce what
-# this firmware boots. The front-panel ports do not yet link under our own
-# initialisation, and the switch's packet DMA does not yet transmit, so there
-# is no datapath to package. docs/todo.md is what stands in the way.
+# and the management port up), and the datapath works on it: nosd-xcat over
+# xcat-kdrv brings all twelve copper ports and both uplinks up from a cold chip
+# and answers a neighbour through the taps. What has not been built is an
+# image: there is no armel toolchain, and the uboot backend cannot yet produce
+# what this firmware boots. docs/todo.md is what stands in the way.
 status: planned
 
 notes: >

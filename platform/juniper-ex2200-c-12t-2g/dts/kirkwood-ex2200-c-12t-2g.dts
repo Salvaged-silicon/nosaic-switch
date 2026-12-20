@@ -9,7 +9,7 @@
  * Every address and IRQ below was taken from a live Junos boot on the target,
  * not from a datasheet, and the board has booted mainline Linux 6.12 with this
  * tree appended to the zImage (U-Boot 1.1.6 cannot pass one). The switch node
- * stays disabled: no driver binds it yet.
+ * is bound by xcat_kdrv (kmod/xcat).
  *
  * The switch was first identified as Cheetah-3 by static analysis. It is xCat:
  * dev_id[15:10] = 0x37 by Marvell's own mvPrestera.h, and family 13 in the
@@ -267,14 +267,17 @@
 
 	pp0: packet-processor@c00 {
 		/* Not an upstream binding: nothing in mainline matches xCat on
-		 * mbus. These name the part for nosd-xcat, once it exists. */
+		 * mbus. xcat_kdrv (kmod/xcat) binds "marvell,prestera-xcat".
+		 * That path has not yet run on hardware: the datapath was proven
+		 * on a rescue kernel without this node, loading the module with
+		 * standalone=1. */
 		compatible = "juniper,ex2200-prestera", "marvell,prestera-xcat";
 		reg = <MBUS_ID(0x0c, 0x00) 0 0x4000000>;	/* 4 x 16 MB windows */
 		interrupt-parent = <&intc>;
 		interrupts = <113>;
 		memory-region = <&pfe_dma>;
 		/*
-		 * No driver exists yet. Port map for whoever writes one --
+		 * The port map, as nosd-xcat's ports.conf carries it --
 		 * READ FROM THE LIVE ASIC, and NOT the identity map that
 		 * static analysis first suggested (findings/49 corrects
 		 * findings/38):
@@ -292,6 +295,6 @@
 		 * VLAN member bitmap 0x0C000FF4 (bits 26/27 set, 12/13 clear).
 		 * Quad PHY is an 88E1540, driven by mainline marvell.c.
 		 */
-		status = "disabled";
+		status = "okay";
 	};
 };
