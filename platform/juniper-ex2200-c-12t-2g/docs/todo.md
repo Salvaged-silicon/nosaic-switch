@@ -5,8 +5,10 @@ forwards; the rest do not.
 
 **Where it is:** a NOSaic RAM-boot image (`make netboot`) boots on the switch
 and forwards: ports up, ARP and ping through the taps, `nosaic show ports`
-from the chip. What is left is below; installing to flash and VLANs beyond 1
-are the next two that matter.
+from the chip. Linux on the switch routes between its ports through the CPU
+(ip_forward and static routes; 100/100 each way between ge-0-0-0 and
+ge-0-1-1). What is left is below; installing to flash, VLANs beyond 1 and
+routing in the chip are what matter next.
 
 ## Stops it working
 
@@ -57,6 +59,9 @@ operation answers unsupported, which the controller tolerates.
 Not done:
 - **VLANs other than 1, learning and aging policy, counters, STP/LACP/LLDP to
   the CPU.** The chip bridges every front-panel port in VLAN 1 by itself.
+- **Routing in the chip.** The xCat has a router engine; nothing programs
+  it, so every routed packet goes through the CPU and back. The capability
+  model reports routing unsupported.
 - **Port MTU.** Status reports it from the MAC's frame limit (1522 bytes at
   reset, so 1500); setting it is unsupported.
 - **The interrupt.** The CPU port is polled every 500 µs.
@@ -97,12 +102,14 @@ evidence.
 On a host where Docker cannot give a container its own network namespace (an
 unprivileged LXC), run the container targets with `DOCKER_NETWORK=host`.
 
-### 7. A kernel fragment for armel: written
+### 7. The armel kernel: done
 
 `recipes/linux/config/armel.fragment`, from the 6.12 kernel that has run on the
-switch. Merged over `mvebu_v5_defconfig` with `common.fragment` in a 6.12
-tree, every symbol asked for takes effect. Not yet built as the fleet's
-6.12.105 by the linux recipe, which needs the toolchain (6).
+switch, merged over `mvebu_v5_defconfig` with `common.fragment`. The linux
+recipe builds it as the fleet's 6.12.105, and that kernel is the one in the
+netboot image that runs the switch. `CONFIG_TMPFS_XATTR` was added after that
+build (it silences overlayfs at boot); the package has not been rebuilt with
+it.
 
 ## Does not stop it working
 
