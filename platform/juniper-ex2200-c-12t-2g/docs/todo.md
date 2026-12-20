@@ -87,10 +87,12 @@ before, and `xcat_kdrv` bound to the switch node through the tree (no
 The arch file is written and the CPU facts are measured. Whether current gcc
 and glibc still build cleanly for ARMv5TE soft-float has not been tried.
 
-### 7. A kernel fragment for armel
+### 7. A kernel fragment for armel: written
 
-`recipes/linux/config/armel.fragment` with the options in
-[build.md](build.md), checked against the kernel version the fleet uses.
+`recipes/linux/config/armel.fragment`, from the 6.12 kernel that has run on the
+switch. Merged over `mvebu_v5_defconfig` with `common.fragment` in a 6.12
+tree, every symbol asked for takes effect. Not yet built as the fleet's
+6.12.105 by the linux recipe, which needs the toolchain (6).
 
 ## Does not stop it working
 

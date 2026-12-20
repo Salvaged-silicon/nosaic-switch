@@ -1,0 +1,86 @@
+# ARMv5TE, Feroceon 88FR131 in a Marvell Kirkwood 88F6281 — the EX2200-C-12T-2G.
+#
+# The architecture's defconfig is mvebu_v5_defconfig, which is every Marvell
+# ARMv5 board in one config and already carries Kirkwood, its Ethernet
+# (mv643xx_eth), its USB, SPI, I2C and RTC, and ARM_APPENDED_DTB. This fragment
+# is what the one armel board needs on top of it. Each line was in the 6.12
+# kernel that has booted on the switch and run the datapath.
+
+# --- the SoC ---------------------------------------------------------------
+# Stated rather than inherited, as the armhf fragment does: a board that
+# cannot boot without these should say so itself.
+CONFIG_ARCH_MULTI_V5=y
+CONFIG_ARCH_MVEBU=y
+CONFIG_MACH_KIRKWOOD=y
+
+# --- how this firmware boots -----------------------------------------------
+# ⚠ U-BOOT 1.1.6 CANNOT PASS A DEVICE TREE. It has no fdt and no bootz: what
+# it boots is a legacy uImage, and the tree rides on the end of the zImage
+# (the uboot backend's u_boot_image: legacy builds exactly that). Without
+# APPENDED_DTB the kernel looks for ATAGs alone, finds no machine it knows,
+# and stops before the console exists.
+CONFIG_ARM_APPENDED_DTB=y
+# The firmware's ATAGs (memory, in particular) folded into the appended tree.
+# Its ATAG_CMDLINE never arrives, so the command line is the tree's
+# /chosen/bootargs; FROM_BOOTLOADER is the defconfig's choice and is harmless
+# for that reason. The initramfs is found from /chosen too.
+CONFIG_ARM_ATAG_DTB_COMPAT=y
+
+# --- console ---------------------------------------------------------------
+# ttyS0 at 9600, the SoC's own 16550 at 0xf1012000.
+CONFIG_SERIAL_8250=y
+CONFIG_SERIAL_8250_CONSOLE=y
+CONFIG_SERIAL_OF_PLATFORM=y
+
+# The decompressor's and early kernel's output, on the same UART.
+#
+# Without it the zImage decompressor is silent, so every failure before the
+# console driver probes -- a load address on top of U-Boot, a tree it cannot
+# parse -- looks identical to a hang. With it, the first boot attempt on this
+# switch produced a register dump naming the faulting address.
+#
+# ALTERNATE, not DEBUG_MVEBU_UART0. The plain option assumes the bootloader
+# left the SoC's internal registers at 0xd0000000; this U-Boot leaves them at
+# 0xf1000000, and by its own Kconfig help the wrong choice means "the system
+# silently crashes, with no serial output at all". ALTERNATE's address,
+# 0xf1012000, is the one the Junos boot log reports for this UART.
+#
+# This ties the kernel to that UART, which is right while the EX2200-C is the
+# only armel board. A second board with its console elsewhere moves this into
+# a board fragment.
+CONFIG_DEBUG_LL=y
+CONFIG_DEBUG_MVEBU_UART0_ALTERNATE=y
+CONFIG_EARLY_PRINTK=y
+
+# --- storage ---------------------------------------------------------------
+# The internal flash and the front USB port are both USB mass storage behind
+# the SoC's EHCI. Built in for the same reason as everywhere else: a module
+# cannot be loaded from a root that has not been mounted.
+CONFIG_USB=y
+CONFIG_USB_EHCI_HCD=y
+CONFIG_USB_EHCI_HCD_ORION=y
+CONFIG_USB_STORAGE=y
+CONFIG_SCSI=y
+CONFIG_BLK_DEV_SD=y
+
+# --- management port -------------------------------------------------------
+# The SoC's own gigabit MAC and the Marvell PHY in front of it. me0 on Junos;
+# eth0 here. Proven at 100 Mb/s full duplex to the management switch.
+CONFIG_MV643XX_ETH=y
+CONFIG_MVMDIO=y
+CONFIG_MARVELL_PHY=y
+
+# --- the switch chip -------------------------------------------------------
+# The Prestera xCat is not a PCI device and has no mainline driver. It sits in
+# a window on the SoC's internal bus, and xcat_kdrv (kmod/xcat, built as an
+# out-of-tree module by recipes/xcat-kdrv) binds its device-tree node. So
+# this kernel needs loadable modules and nothing chip-specific.
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
+
+# --- i2c: the board's ID EEPROM --------------------------------------------
+# The IDPROM at 0x72 holds the unit's base MAC address, read at run time.
+CONFIG_I2C=y
+CONFIG_I2C_CHARDEV=y
+CONFIG_I2C_MV64XXX=y
+CONFIG_EEPROM_AT24=y

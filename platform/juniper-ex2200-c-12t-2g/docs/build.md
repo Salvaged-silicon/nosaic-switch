@@ -7,7 +7,8 @@ does not work yet.
 ## Toolchain
 
 The CPU is an ARMv5TE with no FPU, so the board needs the `armel`
-architecture rather than `armhf`. Neither has been built yet:
+architecture rather than `armhf`. The defconfig is seeded
+(`bootstrap/configs/armel.defconfig`); the toolchain build is under way:
 
 ```
 make toolchain-seed ARCH=armel
@@ -25,54 +26,41 @@ instruction on the switch.
 
 ## Kernel
 
-`mvebu_v5_defconfig` (from the arch file), plus these, which the first
-successful boot needed:
+`mvebu_v5_defconfig` (from the arch file), plus
+[`recipes/linux/config/armel.fragment`](../../../recipes/linux/config/armel.fragment),
+which carries what this board needs with the reason for each line:
+`ARM_APPENDED_DTB`, `ARM_ATAG_DTB_COMPAT`, and `DEBUG_LL` with
+`DEBUG_MVEBU_UART0_ALTERNATE`, among others. Use `DEBUG_MVEBU_UART0_ALTERNATE`,
+not `DEBUG_MVEBU_UART0`. The plain option assumes the bootloader left the
+internal registers at `0xd0000000`. This U-Boot leaves them at `0xf1000000`,
+and the wrong choice crashes the kernel with no output at all.
 
-```
-CONFIG_ARM_APPENDED_DTB=y       U-Boot 1.1.6 cannot pass a device tree
-CONFIG_ARM_ATAG_DTB_COMPAT=y
-CONFIG_BLK_DEV_INITRD=y
-CONFIG_DEVTMPFS_MOUNT=y
-CONFIG_DEBUG_LL=y               without it a pre-console failure is silent
-CONFIG_DEBUG_MVEBU_UART0_ALTERNATE=y
-```
-
-Use `DEBUG_MVEBU_UART0_ALTERNATE`, not `DEBUG_MVEBU_UART0`. The plain option
-assumes the bootloader left the internal registers at `0xd0000000`. This
-U-Boot leaves them at `0xf1000000`, and the wrong choice crashes the kernel
-with no output at all.
-
-There is no `recipes/linux/config/armel.fragment` yet. These belong in it, or
-in a board fragment once the build can take one.
+Merged over the 6.12 defconfig with `common.fragment`, every symbol either
+fragment asks for takes effect (Kirkwood has PCIe, so the common fragment's
+PCI entries stay).
 
 ## Device tree
 
-[`dts/kirkwood-ex2200-c-12t-2g.dts`](../dts/kirkwood-ex2200-c-12t-2g.dts)
-`#include`s mainline's `kirkwood.dtsi` and `kirkwood-6281.dtsi`, so it
-compiles with the kernel's include paths:
+[`dts/kirkwood-ex2200-c-12t-2g.dts`](../dts/kirkwood-ex2200-c-12t-2g.dts) is
+flattened: mainline's `kirkwood.dtsi` and `kirkwood-6281.dtsi` are inlined, so
+the image builder's plain `dtc` compiles it. The file says how it was made and
+that the result is the same DTB the preprocessed original gives.
 
-```
-cpp -nostdinc -undef -x assembler-with-cpp \
-    -I $LINUX/arch/arm/boot/dts/marvell -I $LINUX/include \
-    -I $LINUX/scripts/dtc/include-prefixes \
-    kirkwood-ex2200-c-12t-2g.dts | dtc -I dts -O dtb -o ex2200.dtb
-```
-
-The image builder runs plain `dtc` with no preprocessor, so it cannot compile
-this file as it stands. See [todo.md](todo.md).
-
-The kernel command line is `/chosen/bootargs` in this file, because the
-firmware passes none. Changing kernel arguments means rebuilding the DTB.
+The kernel command line is `/chosen/bootargs`, because the firmware passes
+none. The image builder writes it there (console plus `kernel_params`) when it
+builds the boot image, so changing kernel arguments means rebuilding the image,
+not editing the tree.
 
 ## The boot image
 
-What the firmware boots, by hand until the backend can make it:
+`board.yml` sets `u_boot_image: legacy`, so the `uboot` backend builds two
+files, a pair from one build:
 
-```
-cat zImage ex2200.dtb > zImage-dtb
-mkimage -A arm -O linux -T kernel -C none \
-        -a 0x01000000 -e 0x01000000 -d zImage-dtb uImage
-```
+- `NOSaic-<version>-juniper-ex2200-c-12t-2g.uImage`: the zImage with the tree
+  appended, as a legacy uImage loaded at `0x01000000`;
+- `NOSaic-<version>-juniper-ex2200-c-12t-2g.initramfs`: loaded to
+  `0x04000000`, which the appended tree names, with its size, in `/chosen`.
 
-`make image BOARD=juniper-ex2200-c-12t-2g` would build a FIT, and this U-Boot
-cannot load a FIT.
+`uboot-commands.txt` beside them has the commands to load both over TFTP. The
+route is proven on the switch with the 6.12 rescue kernel; a NOSaic image has
+not yet been built for it.
