@@ -38,6 +38,7 @@
 #include <sys/sysmacros.h>
 
 #include "props.h"
+#include "xcat.h"
 #include "xcat_uapi.h"
 
 #define TAG "nosd-xcat"
@@ -332,6 +333,7 @@ struct tap {
 	char name[IFNAMSIZ];
 	int port, fd;
 	int carrier;
+	volatile int admin;		/* set by the socket thread */
 	unsigned char mac[6];		/* the one the chip sends to the CPU */
 	unsigned long rx, tx, txdrop;
 };
@@ -364,6 +366,7 @@ static int tap_open(struct tap *t)
 	}
 	t->fd = fd;
 	t->carrier = -1;
+	t->admin = 1;			/* bring_up() left every port up */
 	return 0;
 }
 
@@ -435,7 +438,8 @@ static void sync_carrier(void)
 	int i;
 
 	for (i = 0; i < ntap; i++) {
-		int on = !!(rd(MAC_REG(taps[i].port, MAC_STATUS)) & MAC_STATUS_LINK);
+		int on = taps[i].admin &&
+			 !!(rd(MAC_REG(taps[i].port, MAC_STATUS)) & MAC_STATUS_LINK);
 
 		if (on == taps[i].carrier)
 			continue;
@@ -481,6 +485,8 @@ static int serve(void)
 	signal(SIGINT, on_sig);
 	signal(SIGTERM, on_sig);
 	signal(SIGUSR1, on_sig);
+	signal(SIGPIPE, SIG_IGN);	/* a CLI that hangs up mid-answer */
+	xcat_sock_start("/run/nosd.sock");
 	printf("serving      %d tap%s\n", ntap, ntap == 1 ? "" : "s");
 	fflush(stdout);
 
@@ -544,6 +550,71 @@ static int serve(void)
 		}
 	}
 	tap_stats();
+	return 0;
+}
+
+/* ----- for the socket (xcat.h) ---------------------------------------------- */
+
+int xcat_nports(void) { return ntap; }
+const char *xcat_port_name(int i) { return taps[i].name; }
+int xcat_port_asic(int i) { return taps[i].port; }
+
+int xcat_port_find(const char *name)
+{
+	int i;
+
+	for (i = 0; i < ntap; i++)
+		if (!strcmp(taps[i].name, name))
+			return i;
+	return -1;
+}
+
+uint32_t xcat_port_mac_status(int i)
+{
+	return rd(MAC_REG(taps[i].port, MAC_STATUS));
+}
+
+/* MAC control 0 [14:2]: the largest frame accepted, in units of two bytes --
+ * the Marvell gigabit MAC's layout (mvneta.c's MAX_RX_SIZE). */
+int xcat_port_max_frame(int i)
+{
+	return (int)((rd(MAC_REG(taps[i].port, 0x00)) >> 2) & 0x1fff) * 2;
+}
+
+int xcat_port_admin(int i) { return taps[i].admin; }
+
+/* The PHY that carries the port's line side: SMI address and bus. */
+static int port_phy(int port, int *bus)
+{
+	*bus = port < NCOPPER ? 0 : 1;
+	if (port < NCOPPER)
+		return COPPER_PHY(port);
+	return port == UPLINK0 ? 5 : port == UPLINK1 ? 7 : -1;
+}
+
+/*
+ * Admin down powers the line side of the port's PHY down (register 0 bit 11),
+ * so the far end sees the link go, as it would on any switch; admin up powers
+ * it up and restarts auto-negotiation. The carrier follows at the next second.
+ */
+int xcat_port_set_admin(int i, int up)
+{
+	int bus, phy = port_phy(taps[i].port, &bus);
+
+	if (phy < 0)
+		return -1;
+	phy_wr(bus, phy, 0, 0, up ? 0x1340 : 0x1940);
+	taps[i].admin = up;
+	return 0;
+}
+
+int xcat_reg_read(uint32_t addr, uint32_t *val)
+{
+	struct xcat_reg r = { .addr = addr };
+
+	if (ioctl(xfd, XCAT_IOC_REG_READ, &r) < 0)
+		return -errno;
+	*val = r.val;
 	return 0;
 }
 

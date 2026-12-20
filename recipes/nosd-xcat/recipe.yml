@@ -9,9 +9,10 @@
 #
 # WHAT IT IS TODAY. Measured on the hardware from a cold chip: all twelve
 # copper ports and both uplinks link, and a neighbour on a copper port and on
-# an uplink gets ARP and ping answered through the taps. It does not yet serve
-# /run/nosd.sock, so the controller cannot reconcile against it; VLANs other
-# than 1, learning policy and counters are not programmed.
+# an uplink gets ARP and ping answered through the taps. It serves
+# /run/nosd.sock and passes `nosaic verify contract`, claiming only ports,
+# their status and admin state; everything else answers unsupported. VLANs
+# other than 1, learning policy and counters are not programmed.
 name: nosd-xcat
 version: "0.1.0"
 summary: Prestera xCat datapath — Juniper EX2200-C

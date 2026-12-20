@@ -44,11 +44,16 @@ The split:
   port from `config/ports.conf`, carrier from MAC link, and an FDB entry per
   tap MAC.
 
+It serves `/run/nosd.sock` (`datapath/xcat/sock.c`) and passes
+`nosaic verify contract` on the switch. It claims ports, port status and
+admin state (admin down powers the PHY's line side down); every other
+operation answers unsupported, which the controller tolerates.
+
 Not done:
-- **`/run/nosd.sock`.** The controller dials it and treats a failed dial as a
-  failed reconcile, so on a built image nothing above the taps converges.
 - **VLANs other than 1, learning and aging policy, counters, STP/LACP/LLDP to
   the CPU.** The chip bridges every front-panel port in VLAN 1 by itself.
+- **Port MTU.** Status reports it from the MAC's frame limit (1522 bytes at
+  reset, so 1500); setting it is unsupported.
 - **The interrupt.** The CPU port is polled every 500 µs.
 - **The device-tree binding.** Proven only with `standalone=1` on a kernel
   whose tree has no switch node.

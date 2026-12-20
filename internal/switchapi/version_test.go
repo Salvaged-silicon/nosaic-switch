@@ -20,3 +20,16 @@ func TestDatapathContractMatchesVersion(t *testing.T) {
 		t.Errorf("datapath/common/query.c does not report contract %s; update it with Version", Version)
 	}
 }
+
+// The xCat datapath answers caps from its own sock.c, with the version as a
+// macro so it is written once.
+func TestXcatContractMatchesVersion(t *testing.T) {
+	src, err := os.ReadFile("../../datapath/xcat/sock.c")
+	if err != nil {
+		t.Skipf("no xcat datapath source here: %v", err)
+	}
+	want := `#define CONTRACT "` + Version + `"`
+	if !strings.Contains(string(src), want) {
+		t.Errorf("datapath/xcat/sock.c does not report contract %s; update CONTRACT with Version", Version)
+	}
+}
