@@ -40,6 +40,8 @@
 
 #include "props.h"
 #include "xcat.h"
+#include "lldp.h"
+#include "tapbridge.h"
 #include "xcat_uapi.h"
 
 #define TAG "nosd-xcat"
@@ -150,7 +152,16 @@ static int init(unsigned what)
 
 #define GLOBAL_CTRL       0x58		/* device number in [8:4] */
 #define DEVNUM            0
-#define BRIDGE_GLOBAL0    0x02040000	/* [7] ARP broadcast: mirror to CPU */
+#define BRIDGE_GLOBAL0    0x02040000	/* [7] ARP broadcast: mirror to CPU;
+					 * [5] IEEE reserved multicast commands on */
+/*
+ * IEEE reserved multicast (01:80:c2:00:00:pp, pp < 0x10), one 2-bit command
+ * per pp, pp = 0 in bits 1:0: 0 forward, 2 trap to the CPU. Measured from a
+ * cold chip: LACP (pp 0x02) and LLDP (pp 0x0e) reach the CPU 5 of 5 with
+ * both this and BRIDGE_GLOBAL0 bit 5 set, and 0 of 5 with either alone.
+ */
+#define RSVD_MC_CMD       0x02000800
+#define RSVD_MC_TRAP(pp)  (2u << (2 * (pp)))
 #define CASCADE_CFG       0x0f000004	/* bit P: stacking port P (24-27) is a cascade port */
 /*
  * VLAN entries: 0x0a200000 + 0x20 per VID.
@@ -254,6 +265,10 @@ static void copper_up(void)
 	 * 1's IPv4-control-to-CPU bit (word 0 bit 18) lets them out of the VLAN.
 	 */
 	rmw(BRIDGE_GLOBAL0, 0, 1u << 7);
+
+	/* LACP and LLDP to the CPU, for the host's own daemons. */
+	wr(RSVD_MC_CMD, RSVD_MC_TRAP(0x02) | RSVD_MC_TRAP(0x0e));
+	rmw(BRIDGE_GLOBAL0, 0, 1u << 5);
 	{
 		uint32_t w[VLAN_WORDS];
 
@@ -660,6 +675,53 @@ static void tap_stats(void)
 	fflush(stdout);
 }
 
+/*
+ * For the common LLDP agent (lldp.c, built without the Broadcom SDK): the
+ * taps, a send through the CPU port, and link. It runs in its own thread;
+ * the module serialises writes and register access.
+ */
+int nosaic_tap_count(void) { return ntap; }
+
+int nosaic_tap_info(int i, const char **name, int *port, int *vlan, int *mtu,
+		    unsigned char mac[6])
+{
+	if (i < 0 || i >= ntap)
+		return -1;
+	if (name)
+		*name = taps[i].name;
+	if (port)
+		*port = taps[i].port;
+	if (vlan)
+		*vlan = taps[i].vid;
+	if (mtu)
+		*mtu = 0;
+	if (mac)
+		memcpy(mac, taps[i].mac, 6);
+	return 0;
+}
+
+int nosaic_tap_xmit(int port, int vid, const unsigned char *frame, int len)
+{
+	uint8_t buf[sizeof(struct xcat_pkt) + 2048];
+	struct xcat_pkt *h = (struct xcat_pkt *)buf;
+
+	if (len <= 0 || len > 2048)
+		return -1;
+	h->port = port;
+	h->len = len;
+	h->vid = vid;
+	h->rsvd = 0;
+	memcpy(buf + sizeof(*h), frame, len);
+	return write(xfd, buf, sizeof(*h) + len) == (ssize_t)(sizeof(*h) + len) ? 0 : -1;
+}
+
+static int lldp_link(int port)
+{
+	int t = port >= 0 && port < 64 ? tap_of_port[port] : -1;
+
+	return t >= 0 && taps[t].carrier > 0;
+}
+
 static int serve(void)
 {
 	struct pollfd pf[MAXTAP + 1];
@@ -677,6 +739,7 @@ static int serve(void)
 	signal(SIGUSR1, on_sig);
 	signal(SIGPIPE, SIG_IGN);	/* a CLI that hangs up mid-answer */
 	xcat_sock_start("/run/nosd.sock");
+	nosaic_lldp_start_host(lldp_link);
 	printf("serving      %d tap%s\n", ntap, ntap == 1 ? "" : "s");
 	fflush(stdout);
 
@@ -715,6 +778,9 @@ static int serve(void)
 					st_unmapped++;
 					continue;
 				}
+				/* LLDP is the agent's, as on the Broadcom boards. */
+				if (nosaic_lldp_input(h->port, buf + sizeof(*h), h->len))
+					continue;
 				if (write(taps[t].fd, buf + sizeof(*h), h->len) == h->len)
 					taps[t].rx++;
 			}

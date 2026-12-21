@@ -21,12 +21,20 @@
 #include <time.h>
 #include <unistd.h>
 
+/*
+ * Built with NOSAIC_LLDP_NO_BCM for a datapath without the Broadcom SDK: it
+ * hands received LLDP frames to nosaic_lldp_input(), says which ports have
+ * link through nosaic_lldp_start_host(), and provides nosaic_tap_count(),
+ * nosaic_tap_info() and nosaic_tap_xmit() itself.
+ */
+#ifndef NOSAIC_LLDP_NO_BCM
 #include <sal/types.h>
 #include <bcm/error.h>
 #include <bcm/l2.h>
 #include <bcm/pkt.h>
 #include <bcm/port.h>
 #include <bcm/rx.h>
+#endif
 
 #include "lldp.h"
 #include "tapbridge.h"
@@ -36,6 +44,10 @@
 #define LLDP_TX_INTERVAL 30
 #define LLDP_TX_TTL      120
 #define LLDP_ETHERTYPE   0x88cc
+/* The lowest front-panel port number: on Broadcom chips port 0 is the CPU. */
+#ifndef LLDP_PORT_MIN
+#define LLDP_PORT_MIN    1
+#endif
 
 static const unsigned char lldp_da[6] = { 0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e };
 
@@ -51,7 +63,10 @@ struct lldp_nbr {
 	time_t expires;
 };
 
+#ifndef NOSAIC_LLDP_NO_BCM
 static int lldp_unit = -1;
+#endif
+static int (*lldp_link_fn)(int port);
 static pthread_mutex_t lldp_lock = PTHREAD_MUTEX_INITIALIZER;
 static int lldp_enabled = 1;
 static int eth0_enabled = 0;
@@ -94,6 +109,7 @@ static void format_mac(char *dst, size_t dlen, const unsigned char *m)
 		 m[0], m[1], m[2], m[3], m[4], m[5]);
 }
 
+#ifndef NOSAIC_LLDP_NO_BCM
 static int lldp_rx_port(int unit, bcm_pkt_t *pkt)
 {
 	bcm_gport_t gp;
@@ -104,6 +120,7 @@ static int lldp_rx_port(int unit, bcm_pkt_t *pkt)
 		return pkt->src_port;
 	return local;
 }
+#endif
 
 static void find_tap_name(int port, char *out, size_t len)
 {
@@ -193,33 +210,33 @@ static int parse_lldpdu(const unsigned char *p, int len, const char *local,
 	return ttl;
 }
 
-static bcm_rx_t lldp_rx(int unit, bcm_pkt_t *pkt, void *cookie)
+/*
+ * An LLDP frame received on front-panel port `port`. Returns 1 if the frame
+ * was LLDP (and is consumed), 0 if it was something else.
+ */
+int nosaic_lldp_input(int port, const unsigned char *p, int len)
 {
-	const unsigned char *p = pkt->pkt_data[0].data;
-	int len = (int)pkt->pkt_data[0].len, port, ttl;
 	char local[32];
 	struct lldp_nbr n;
+	int ttl;
 
-	(void)cookie;
 	if (len < 18 || memcmp(p, lldp_da, 6) != 0)
-		return BCM_RX_NOT_HANDLED;
+		return 0;
 	if (!((p[12] == 0x88 && p[13] == 0xcc) ||
 	      (p[12] == 0x81 && p[13] == 0x00 && p[16] == 0x88 && p[17] == 0xcc)))
-		return BCM_RX_NOT_HANDLED;
-
-	port = lldp_rx_port(unit, pkt);
+		return 0;
 	if (port < 0 || port >= LLDP_MAX_PORT)
-		return BCM_RX_HANDLED;
+		return 1;
 
 	find_tap_name(port, local, sizeof(local));
 	ttl = parse_lldpdu(p, len, local, &n);
 	if (ttl < 0)
-		return BCM_RX_HANDLED;
+		return 1;
 
 	pthread_mutex_lock(&lldp_lock);
 	if (!lldp_enabled || port_disabled[port]) {
 		pthread_mutex_unlock(&lldp_lock);
-		return BCM_RX_HANDLED;
+		return 1;
 	}
 	if (ttl == 0) {
 		nbrs[port].valid = 0;
@@ -229,8 +246,29 @@ static bcm_rx_t lldp_rx(int unit, bcm_pkt_t *pkt, void *cookie)
 		nbrs[port] = n;
 	}
 	pthread_mutex_unlock(&lldp_lock);
-	return BCM_RX_HANDLED;
+	return 1;
 }
+
+#ifndef NOSAIC_LLDP_NO_BCM
+static bcm_rx_t lldp_rx(int unit, bcm_pkt_t *pkt, void *cookie)
+{
+	const unsigned char *p = pkt->pkt_data[0].data;
+	int len = (int)pkt->pkt_data[0].len;
+
+	(void)cookie;
+	if (len < 18 || memcmp(p, lldp_da, 6) != 0)
+		return BCM_RX_NOT_HANDLED;
+	return nosaic_lldp_input(lldp_rx_port(unit, pkt), p, len) ?
+	       BCM_RX_HANDLED : BCM_RX_NOT_HANDLED;
+}
+
+static int lldp_bcm_link(int port)
+{
+	int link = 0;
+
+	return bcm_port_link_status_get(lldp_unit, port, &link) == BCM_E_NONE && link;
+}
+#endif
 
 static int put_tlv(unsigned char *buf, int pos, int cap, unsigned type,
 		   const void *data, unsigned len)
@@ -419,17 +457,17 @@ static void lldp_tx_all(void)
 		const char *name = NULL;
 		unsigned char mac[6];
 		unsigned char frame[512];
-		int port = -1, vid = 1, link = 0, pos = 0, dis;
+		int port = -1, vid = 1, pos = 0, dis;
 
 		if (nosaic_tap_info(i, &name, &port, &vid, NULL, mac) != 0 ||
-		    name == NULL || port <= 0 || port >= LLDP_MAX_PORT)
+		    name == NULL || port < LLDP_PORT_MIN || port >= LLDP_MAX_PORT)
 			continue;
 		pthread_mutex_lock(&lldp_lock);
 		dis = port_disabled[port];
 		pthread_mutex_unlock(&lldp_lock);
 		if (dis)
 			continue;
-		if (bcm_port_link_status_get(lldp_unit, port, &link) != BCM_E_NONE || !link)
+		if (!lldp_link_fn(port))
 			continue;
 
 		pos = build_lldpdu(frame, sizeof(frame), mac, chassis, name, host, have_ip4, ip4);
@@ -543,7 +581,7 @@ int nosaic_lldp_set(const char *iface, int enabled, char *err, size_t errlen)
 
 		if (nosaic_tap_info(i, &nm, &p, NULL, NULL, NULL) == 0 &&
 		    nm != NULL && strcmp(nm, iface) == 0 &&
-		    p > 0 && p < LLDP_MAX_PORT) {
+		    p >= LLDP_PORT_MIN && p < LLDP_MAX_PORT) {
 			port_disabled[p] = enabled ? 0 : 1;
 			if (!enabled)
 				nbrs[p].valid = 0;
@@ -556,11 +594,25 @@ int nosaic_lldp_set(const char *iface, int enabled, char *err, size_t errlen)
 	return -1;
 }
 
+/* Start the agent: a thread that advertises every 30 s and reads eth0. */
+int nosaic_lldp_start_host(int (*link)(int port))
+{
+	pthread_t th;
+
+	lldp_link_fn = link;
+	if (pthread_create(&th, NULL, lldp_thread, NULL) != 0) {
+		fprintf(stderr, "lldp: pthread_create: %s\n", strerror(errno));
+		return -1;
+	}
+	pthread_detach(th);
+	return 0;
+}
+
+#ifndef NOSAIC_LLDP_NO_BCM
 int nosaic_lldp_start(int unit)
 {
 	bcm_l2_cache_addr_t addr;
 	int idx = -1, rv;
-	pthread_t th;
 
 	lldp_unit = unit;
 
@@ -587,13 +639,9 @@ int nosaic_lldp_start(int unit)
 		fprintf(stderr, "lldp: bcm_rx_register: %s\n", bcm_errmsg(rv));
 		return -1;
 	}
-	if (pthread_create(&th, NULL, lldp_thread, NULL) != 0) {
-		fprintf(stderr, "lldp: pthread_create: %s\n", strerror(errno));
-		return -1;
-	}
-	pthread_detach(th);
-	return 0;
+	return nosaic_lldp_start_host(lldp_bcm_link);
 }
+#endif
 
 static void emit_nbr(FILE *out, struct lldp_nbr *n, time_t now, int *emitted)
 {
@@ -641,7 +689,7 @@ void nosaic_lldp_config_query(FILE *out)
 		int p = -1;
 
 		if (nosaic_tap_info(i, &nm, &p, NULL, NULL, NULL) == 0 &&
-		    nm != NULL && p > 0 && p < LLDP_MAX_PORT && port_disabled[p]) {
+		    nm != NULL && p >= LLDP_PORT_MIN && p < LLDP_MAX_PORT && port_disabled[p]) {
 			fprintf(out, "%s\"%s\"", emitted++ ? "," : "", nm);
 		}
 	}

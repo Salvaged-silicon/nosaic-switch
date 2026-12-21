@@ -57,8 +57,12 @@ admin state (admin down powers the PHY's line side down); every other
 operation answers unsupported, which the controller tolerates.
 
 Not done:
-- **User VLANs and SVIs, learning and aging policy, counters, RSTP, LACP/LLDP
-  to the CPU.** Each routed port is alone in its own service VLAN (ports.conf,
+- **LLDP: done.** LACP and LLDP frames trap to the CPU (`0x02000800`
+  per-protocol command and `0x02040000` bit 5, both needed), and the common
+  agent (`datapath/common/lldp.c`, built without the Broadcom SDK) runs in
+  nosd-xcat: `nosaic show lldp` lists the neighbours on all four cabled ports,
+  and the neighbours list the switch.
+- **User VLANs and SVIs, learning and aging policy, counters, RSTP, LACP.** Each routed port is alone in its own service VLAN (ports.conf,
   1001 onwards): port and CPU, untagged, the port's PVID, routing on. The
   chip side of spanning tree is measured (state table `0x0a080000`, two bits
   per port, 1/2 discard and 3 forwards; BPDU trap `0x02040000` bit 21, which

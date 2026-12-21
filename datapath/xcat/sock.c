@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include "xcat.h"
+#include "lldp.h"
 
 #define CONTRACT "1.15"
 #define DRIVER   "xcat"
@@ -174,6 +175,18 @@ static void asic_reg(FILE *out, const char *req)
 		fprintf(out, "{\"ok\":true,\"result\":{\"Addr\":%u,\"Value\":%u}}\n", addr, v);
 }
 
+static void lldp_set(FILE *out, const char *req)
+{
+	char name[32] = "", err[128];
+
+	req_str(req, "name", name, sizeof(name));
+	if (nosaic_lldp_set(name, strstr(req, "\"enabled\":true") != NULL,
+			    err, sizeof(err)) != 0)
+		fail(out, err);
+	else
+		fprintf(out, "{\"ok\":true,\"result\":{}}\n");
+}
+
 static void answer(FILE *out, const char *req)
 {
 	char op[40];
@@ -194,6 +207,12 @@ static void answer(FILE *out, const char *req)
 		asic_reg(out, req);
 	else if (!strcmp(op, "l3.routes"))
 		xcat_route_dump(out);
+	else if (!strcmp(op, "lldp"))
+		nosaic_lldp_query(out);
+	else if (!strcmp(op, "lldp.config"))
+		nosaic_lldp_config_query(out);
+	else if (!strcmp(op, "lldp.set"))
+		lldp_set(out, req);
 	else
 		unsupported(out, op);
 }
