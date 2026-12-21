@@ -3,12 +3,15 @@
 In the order it has to happen. "Stops it working" items block a switch that
 forwards; the rest do not.
 
-**Where it is:** a NOSaic RAM-boot image (`make netboot`) boots on the switch
-and forwards: ports up, ARP and ping through the taps, `nosaic show ports`
-from the chip. Linux on the switch routes between its ports through the CPU
-(ip_forward and static routes; 100/100 each way between ge-0-0-0 and
-ge-0-1-1). What is left is below; installing to flash, VLANs beyond 1 and
-routing in the chip are what matter next.
+**Where it is:** installed. NOSaic installs to a disk from its own RAM image
+(`install.sh`), boots unattended from a power cut through Juniper's U-Boot
+(`bootcmd.prior`), keeps its configuration, and upgrades A/B with automatic
+commit and rollback. All shown on the switch, installed to a USB stick
+([install.md](install.md)). Every front-panel port is a routed port: IPv4 and
+IPv6 unicast routes and ECMP are forwarded in the chip, with the rest
+trapped to the kernel, and LLDP runs on every port. Status `experimental`.
+What matters next: the internal flash install, switching between ports (user
+VLANs, RSTP), and the rest of the items below.
 
 ## Stops it working
 
@@ -131,6 +134,18 @@ into the tree it appends, and refuses addresses whose contents would overlap.
 Shown on the switch with the 6.12 rescue kernel: the command line came from
 the tree and a second archive loaded to 0x04000000 was unpacked.
 
+**Installing: done, on USB.** With `fit_mib` set and a DOS disk, the build
+writes the uImage at the start of partition 1 and the initramfs at its half
+way point, and emits `install/`: the compressed disk image, `install.sh` and
+the U-Boot commands. The boot command is generated, and goes in the variable
+`u_boot_nos_bootvar` names (`bootcmd.prior`, because this firmware rebuilds
+`bootcmd` at every boot). Shown on the switch: written to a USB stick from the
+RAM image and read back matching, then a power cut boots it unattended (57 s
+to login), with Junos as the fallback if the stick is pulled. The A/B upgrade
+writes the slot partitions (`internal/upgrade/dos.go`), commits a healthy
+trial, and rolls back from one that won't mount. Configuration
+(`nosaic config save`) and `/etc` changes survive reboots.
+
 ### 5. The device tree: done
 
 The DTS is flattened: mainline 6.12's `kirkwood.dtsi` and `kirkwood-6281.dtsi`
@@ -163,9 +178,23 @@ it.
 
 ## Does not stop it working
 
-- **Installing to flash.** It is not known whether this U-Boot has working
-  `usb` and `fatload`/`ext2load`. Check at the prompt before designing an
-  installer. Until then, TFTP is the only way in.
+- **The internal flash install.** The same image, installer and boot command
+  as the USB install, with `/dev/sda` and `nos_dev 0`, but not yet run on
+  hardware. The development unit's flash is failing (Junos reported a damaged
+  slice), so it needs its own test: a full read of `/dev/sda` first, then the
+  install, then the same boot, upgrade and rollback checks as on USB.
+- **When the internal flash dies, the stick becomes U-Boot device 0** and
+  `nos_dev 1` no longer finds it. A boot command that tries device 1 and then
+  device 0 would cover it, but must not boot Junos's disk by mistake (its
+  partition 1 has no uImage, so `usbboot` would fail there, which is safe).
+  Unmeasured.
+- **A new kernel needs a reinstall.** `nosaic upgrade` replaces the root
+  filesystem only. Writing partition 1 from a running system (both halves,
+  then a read-back) would let a kernel upgrade keep the data partition.
+- **An upgrade starts the new slot with an empty overlay**, so `passwd` and
+  other `/etc` changes stay with the old slot. `nosaic config save` output is
+  kept. Carrying the password across is a NOSaic-wide question, not this
+  board's.
 - **The SysPLD.** It sits on i2c and carries resets (eight on registers
   `0x0a`/`0x0b`, one on GPIO 39), the LEDs and the front button. Its i2c
   address is `?`. A platform HAL driver needs it. The box is fanless, so

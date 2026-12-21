@@ -50,7 +50,7 @@ hand-maintained list of hardware on the front page is the first thing to go stal
 | [dell s6000-on](platform/dell-s6000-on/) | td2 | x86_64 | onie-sfx | bringup |
 | [edgecore as4610-54t](platform/edgecore-as4610-54t/) | helix4 | armhf | onie-sfx | planned |
 | [edgecore as5610-52x](platform/edgecore-as5610-52x/) | tdp | powerpc | onie-sfx | experimental |
-| [juniper ex2200-c-12t-2g](platform/juniper-ex2200-c-12t-2g/) | xcat | armel | uboot | bringup |
+| [juniper ex2200-c-12t-2g](platform/juniper-ex2200-c-12t-2g/) | xcat | armel | uboot | experimental |
 | [nosaic virt](platform/virt-x86_64/) | virt | x86_64 | virt | bringup |
 
 Status is what has been demonstrated on that board, not what is intended:

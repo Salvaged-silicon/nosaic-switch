@@ -54,14 +54,11 @@ u_boot_stage: "0x02000000"
 # command line to the kernel. ATAG_CMDLINE does not arrive even with
 # CONFIG_ARM_ATAG_DTB_COMPAT, so `setenv bootargs` has no effect at all. The
 # kernel's command line is the DTB's /chosen/bootargs, and changing it means
-# rebuilding the DTB. So u_boot_nos_bootcmd is left unset: a bootcmd that sets
-# bootargs would look right and do nothing.
+# rebuilding the DTB.
 #
-# Also unset because there is no proven way yet for this firmware to read a
-# kernel off the internal flash or a USB stick. Its stock bootcmd is
-# `bootelf $loadaddr`, which starts Juniper's loader out of SPI NOR; whether
-# this build has working `usb` and `fatload`/`ext2load` has not been checked.
-# u_boot_nos_bootcmd:
+# u_boot_nos_bootcmd is not set either: for a legacy uImage the backend
+# generates the boot command from where the disk layout puts the kernel and
+# initramfs (install/uboot-install.txt), because it reads them by block number.
 
 # Where the boot commands load the initramfs. The backend writes it, with the
 # initramfs's size, into the appended tree's /chosen as linux,initrd-start and
@@ -71,6 +68,33 @@ u_boot_stage: "0x02000000"
 # files were there after boot).
 u_boot_ramdisk_addr: "0x04000000"
 
+# ── The disk ─────────────────────────────────────────────────────────────────
+#
+# What this firmware can read off a disk, checked at its prompt: `usbboot
+# <addr> <dev>:<part>` loads the uImage at the start of a DOS partition, and
+# `usb read <addr> <blk> <cnt>` reads raw blocks (in hex). There is NO
+# fatload, ext2load or fatls, and no GPT support. So: a DOS table, and a raw
+# first partition holding the kernel uImage in its first half and the
+# initramfs in its second, which the boot command reads whole.
+#
+# Sized for the internal flash, the smaller of the two disks this switch can
+# boot: 2,048,000 sectors (1000 MiB). 32 + 2 x 192 + 512 + 8 = 936 MiB.
+#   fit_mib  32: a 6.2 MiB kernel and a 1.1 MiB initramfs, each in 16 MiB
+#   slot_mib 192: a 34 MiB root squashfs, with five times that to grow
+#   data_mib 512: configuration, secrets, logs, slot state
+# The same image installs to a USB stick, where the space past it is unused.
+partition_table: dos
+fit_mib: 32
+slot_mib: 192
+data_mib: 512
+
+# Where the boot command has to go. Juniper's U-Boot rebuilds bootcmd at every
+# boot as "<bootcmd.prior>; bootelf $loadaddr": a saved bootcmd is back to
+# `bootelf $loadaddr` at the next power-on and Junos boots, with no error.
+# bootcmd.prior is honoured, and leaves Junos's own boot behind ours as the
+# fallback when the NOSaic disk is missing or will not load.
+u_boot_nos_bootvar: bootcmd.prior
+
 # The console runs at 9600, not 115200. The Kirkwood BootROM talks 115200,
 # but only for kwboot recovery; U-Boot and Linux both run at 9600.
 console: ttyS0
@@ -78,8 +102,8 @@ console_baud: 9600
 
 device_tree: dts/kirkwood-ex2200-c-12t-2g.dts
 
-# 512 MB of RAM, and root on USB-attached flash. Minimal until anything has
-# been built for armel and measured on it.
+# 512 MB of RAM, and root on USB-attached flash. Minimal (s6, BusyBox, the
+# Go CLI, FRR) is what has been built for armel and measured on it.
 profile: minimal
 kernel: ""
 
@@ -88,12 +112,15 @@ kernel: ""
 # wait the default ten minutes for them.
 net_wait_secs: 60
 
-# bringup. A NOSaic RAM-boot image built from this tree boots on the switch
-# over TFTP, and its datapath -- nosd-xcat over xcat-kdrv, bound through the
-# device tree -- brings the copper ports and both uplinks up and carries ARP
-# and ping. Not experimental yet: nothing installs to flash, so nothing
-# survives a power cycle, and only VLAN 1 is switched. docs/todo.md.
-status: bringup
+# experimental. Measured on the switch: NOSaic installs to a disk with
+# install.sh, boots unattended from a power cut through Juniper's own U-Boot
+# (bootcmd.prior), keeps its configuration, and upgrades A/B with rollback.
+# nosd-xcat over xcat-kdrv brings up all twelve copper ports and both
+# uplinks; each port is routed, with IPv4 and IPv6 unicast routes and ECMP
+# in the chip, and LLDP. Not production: the install has run on a USB stick,
+# not yet on the internal flash, and there is no switching between ports
+# (user VLANs, STP). docs/todo.md.
+status: experimental
 
 notes: >
   The switch core is on the SoC's internal bus (mbus target 0x0c, attribute

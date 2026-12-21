@@ -1,9 +1,26 @@
 # EX2200-C-12T-2G hardware
 
-Everything on this page was read off one running unit, from Junos 12.3R12 and
-from mainline Linux 6.12, or read out of Marvell's GPL Prestera source.
-Anything not established is marked `?`. "findings/N" refers to the
-reverse-engineering repository named in the board README.
+How this switch works, as far as NOSaic needs to know it: the SoC, the
+firmware it boots through, the disks, and the switch core with the tables
+NOSaic programs. [architecture.md](architecture.md) is how NOSaic's software
+uses all this.
+
+Everything on this page was read off one running unit, from Junos 12.3R12,
+from mainline Linux 6.12 and from NOSaic itself, or read out of Marvell's GPL
+Prestera source. Anything not established is marked `?`. "findings/N" refers
+to the reverse-engineering notes this port was developed from. They are kept
+privately and aren't needed to use anything here.
+
+- [Block diagram](#block-diagram)
+- [Boot chain](#boot-chain): BootROM, U-Boot, and what that U-Boot can and
+  can't do
+- [Storage](#storage)
+- [The switch chip](#the-switch-chip): identity, register access, the
+  register map, reads to avoid
+- [Port map](#port-map)
+- [The CPU port](#the-cpu-port)
+- [The router](#the-router): the tables, as measured
+- [The references](#the-references-and-what-each-is-good-for)
 
 ## Block diagram
 
@@ -15,7 +32,8 @@ reverse-engineering repository named in the board README.
   │   UART0 ── console, 9600 8N1                                         │
   │   GbE0 (mv643xx_eth) ── 88E1118, MDIO addr 1 ── management RJ45      │
   │   SPI ── 8 MB NOR: two U-Boot banks, two Juniper loaders, env        │
-  │   USB ── 1 GB internal flash (Junos da0), and the front USB port     │
+  │   USB (EHCI) ── internal hub ─┬─ 1 GB internal flash (ST72682)       │
+  │                               └─ front-panel USB port                │
   │   I2C0 ── IDPROM at 0x72, SysPLD                                     │
   │                                                                      │
   │   mbus target 0x0c attr 0x00, 64 MB at 0xf4000000, IRQ 113           │
@@ -41,25 +59,66 @@ disables both.
 ## Boot chain
 
 ```
-  BootROM (115200, kwboot only)
-    └─ U-Boot 1.1.6 from SPI NOR, upgrade bank at 0x100000, runs at ~0x00300000
-         bootcmd = bootelf $loadaddr      (Juniper's loader at 0xf8180000)
-           └─ Junos kernel from the internal flash
+  BootROM (boot from SPI; kwboot over UART at 115200 if asked)
+    └─ U-Boot 1.1.6, Juniper's build of Marvell's xCat BSP, from SPI NOR
+       (upgrade bank at 0x100000), relocates to RAM at about 0x00300000
+         bootcmd = <bootcmd.prior>; bootelf $loadaddr    rebuilt at every boot
+           ├─ bootcmd.prior unset (as shipped):
+           │    bootelf 0xf8180000  → Juniper's FreeBSD loader → Junos from da0
+           └─ bootcmd.prior = run nos_boot (NOSaic installed):
+                usbboot + usb read → bootm → Linux, initramfs → NOSaic
+                (and if any step fails, bootelf runs: Junos is the fallback)
 ```
 
-What NOSaic has to live with in that firmware:
+The banner identifies it as `U-Boot 1.1.6 (Apr  4 2013 - 10:33:10)`, `Board:
+EX2200-C-12T-2G 4.11`. The console is UART0 at 9600 8N1 throughout, BootROM
+aside. After its USB scan, U-Boot waits `bootdelay=1` second for a key, with
+no countdown.
 
-- **Legacy uImage only.** There is no FIT, `fdt` or `bootz`. The device tree
-  goes on the end of the zImage, which needs `CONFIG_ARM_APPENDED_DTB` and
-  `CONFIG_ARM_ATAG_DTB_COMPAT`.
-- **No command line reaches the kernel.** `setenv bootargs` has no effect, so
-  the DTS's `/chosen/bootargs` is the command line.
-- **Load at `0x01000000`.** U-Boot runs from RAM at about `0x300000`, and a
-  kernel copied to `0x8000` overruns it.
-- **`netmask` must be set before TFTP.** Without it U-Boot assumes a classful
-  /8, decides the server is on-link and never uses the gateway.
-- Two U-Boot banks: a read-only golden bank at `0x000000` and an upgrade bank
-  at `0x100000`. The SPI partitions in the DTS mark the golden bank read-only.
+### What that U-Boot can and can't do
+
+Each of these was established by running it at the prompt (findings/211
+unless noted):
+
+| | |
+|---|---|
+| **Legacy uImage only** | No FIT, no `fdt`, no `bootz`. The device tree is appended to the zImage (`CONFIG_ARM_APPENDED_DTB`, with `CONFIG_ARM_ATAG_DTB_COMPAT` to take the memory size from the ATAGs). |
+| **No command line, no initrd** | `setenv bootargs` has no effect, and `bootm <kernel> <initrd>` passes no ATAG_INITRD2. The device tree's `/chosen` carries both the command line and `linux,initrd-start`/`-end`, which the image builder writes. |
+| **Load addresses** | U-Boot runs from about `0x00300000`. A kernel copied to `0x8000` overruns it (a data abort and a reset), so the uImage loads and runs at `0x01000000`. NOSaic stages the uImage at `0x02000000` and the initramfs at `0x04000000`. |
+| **Network** | `tftpboot` works on the management port. `netmask` must be set: without it U-Boot assumes a classful /8, decides a 10.x server is on-link and never uses the gateway. |
+| **No filesystem reads** | No `fatload`, `fatls`, `ext2load` or `ext2ls`. Not compiled in. |
+| **`usb reset`, `usb storage`, `usb dev N`** | Scans the bus, finds both disks: device 0 is always the internal flash when it answers, device 1 the front-port stick. |
+| **`usbboot <addr> <dev>:<part>`** | Reads the uImage at the first block of DOS partition `<part>`, then the rest of it by the length in its header. It ignores the partition type (every partition shows `Type: U-Boot`) and needs no filesystem. |
+| **`usb read <addr> <blk> <cnt>`** | Raw block reads. `<blk>` and `<cnt>` are **hexadecimal** with or without `0x`: `usb read ... 34816 1` reads block 0x34816. |
+| **`usb write`** | Exists. NOSaic never uses it. Disks are written from Linux. |
+| **No GPT** | DOS partition tables only. |
+| **Shell** | Hush: `&&` stops a chain at the first failing command, `;` doesn't, and `${var}` in a variable is expanded when `run` executes it. There is no `echo` command. |
+| **`bootcmd` is rebuilt at every boot** | as `<bootcmd.prior>; bootelf $loadaddr`. A `bootcmd` saved with `saveenv` is back to `bootelf $loadaddr` after the next power cycle. `bootcmd.prior` is the variable that persists, and an empty one leaves stock behaviour. |
+| **`saveenv`** | Writes the environment sector in SPI NOR (`Erasing Flash...Erased 1 sectors`, `Writing to Flash... done`). |
+
+Two U-Boot banks sit in SPI NOR: a read-only golden bank at `0x000000` and an
+upgrade bank at `0x100000`. The SPI partitions in the DTS mark the golden bank
+read-only. NOSaic never writes SPI NOR, apart from the environment `saveenv`
+writes.
+
+## Storage
+
+| | internal flash | front USB port |
+|---|---|---|
+| what | ST72682 USB-to-flash controller, 1000 MB (2,048,000 × 512 B) | any USB mass-storage stick |
+| U-Boot | device 0 | device 1 |
+| Linux | `/dev/sda` | `/dev/sdb` |
+| Junos | `da0`, four `a5` (FreeBSD) slices, `/kernel` on `da0s1a` | `da1` |
+
+Both sit behind the SoC's single EHCI controller (U-Boot's scan finds four
+USB devices, two of them storage).
+
+**The internal flash is old and may be failing.** On the unit this port was
+developed on, Junos reported one of its slices damaged. Test it before
+installing to it: from the RAM image, `doas dd if=/dev/sda of=/dev/null bs=1M`
+should read 1000 MiB with no I/O errors in `dmesg`.
+
+NOSaic's layout on either disk is in [build.md](build.md#what-make-image-produces).
 
 ## The switch chip
 
@@ -106,6 +165,8 @@ an access goes through the aperture at `(addr & 0xffffff) | 0x03000000`
 
 - **`0x09803200`–`0x098033ff` wedges the box** under Junos and Linux alike,
   until power is cut. Marvell's init writes this range and never reads it.
+  Reads in the lane group at `0x0980b000`–`0x0980bfff` do the same.
+  `xcat_kdrv`'s register ioctls refuse both ranges.
 - **Blind page sweeps hang the chip.** Read only ranges that are known to be
   implemented.
 - **Read-to-clear:** `0x01800110`, `0x2840`–`0x285c`, and per-port MAC
@@ -127,6 +188,69 @@ an access goes through the aperture at `(addr & 0xffffff) | 0x03000000`
 neighbouring port of each pair, and the symptom, traffic on the port next
 door, reads as a cabling fault. Confirmed three ways (findings/49): PHY reads,
 Junos `show phy`, and the hardware VLAN member bitmap.
+
+## The CPU port
+
+ASIC port 63 is the CPU. The chip moves frames to and from host DRAM by SDMA,
+on rings `xcat-kdrv` sets up (`0x2600`–`0x28ff`). Every frame on it carries a
+Marvell DSA tag, saying which port it came from or which port to send it out
+of. Frames to the CPU are:
+
+- ARP broadcasts: bridge global config `0x02040000` bit 7 mirrors them, and a
+  VLAN's word 0 bit 18 (IPv4 control to the CPU) lets them out of the VLAN.
+- Reserved multicast (LLDP, `01:80:c2:00:00:0e`): `0x02000800`, a 2-bit
+  command per reserved address, `2` = trap.
+- Frames to a MAC the FDB marks as the CPU's: each tap's own address, per VLAN.
+- Packets the router won't forward: no route in the chip, TTL or hop limit 1,
+  IPv6 link-local. See below.
+
+The uplinks (ASIC 26 and 27) come up as **cascade ports**, which expect DSA
+tags on the wire. `0x0f000004` bit P (P = 24–27) is cascade mode for port P,
+and NOSaic clears 26 and 27, or the uplinks pass no ordinary traffic.
+
+## The router
+
+The chip has a router: a TCAM for the lookup, a lookup translation table
+(LTT) that turns a match into a next hop, next hops, and an ARP table of
+destination MACs. Everything below was measured by programming it, routing
+a packet, and taking each write away again to show it was needed (findings
+203–210). The register-level detail, with every word and bit NOSaic writes,
+is in [`datapath/xcat/route.c`](../../../datapath/xcat/route.c).
+
+| | address | what |
+|---|---|---|
+| TCAM | `0x0e840000 + (row×4 + col)×16` | 3328 rows × 4 columns. Each entry is X0 X1 Y0 Y1 (X = key & mask, Y = ~key & mask). A lower row matches first. At reset every entry matches everything, so all are invalidated before routing is turned on. |
+| LTT | `0x0e8c0000 + row×0x20 + col×4` | one per TCAM entry: bits 21:8 the next hop, bits 3:1 the number of ECMP paths less one |
+| next hop | `0x02b00000 + 16i` | egress VLAN, command (route or trap), ARP entry, decrement TTL, device and port |
+| ARP table | `0x0f040000` | 48-bit destination MACs, four per 32-byte line |
+| router MAC | `0x0f000108`, `0x0f00010c` | bits 47:12 of the routed frames' source MAC |
+| per port | `0x02800108`, `0x02800208` | bit N: IPv4 / IPv6 unicast routing on ingress port N |
+| per VLAN | VLAN entry word 2, bits 14 and 16 | IPv4 / IPv6 unicast routing in the VLAN. Both the port bit and the VLAN bit are needed. |
+| exceptions | `0x02800100`, `0x02800200` | what happens to IPv4 / IPv6 packets with TTL or hop limit 1 and the like. NOSaic sets them to trap: the reset value **drops** them, which breaks traceroute through the switch (findings/210). |
+| ECMP hash | `0x0c000070` | which fields pick the path. NOSaic sets IP addresses plus L4 ports (`0x000fff35`): 16 flows over two paths split 8/8. |
+
+What the measurements showed:
+
+- **An IPv4 entry is one TCAM column, an IPv6 entry a whole row.** NOSaic
+  places IPv4 prefixes in bands of 80 rows per prefix length, longest first,
+  2640 rows in all. IPv6 entries take the rows after that, sorted by length
+  with gaps, 686 in all.
+- **A lookup that misses is dropped, not trapped.** The last TCAM row holds
+  0.0.0.0/0 to a trap next hop, and the row before it ::/0, below any default
+  route the kernel has, so a miss reaches the kernel.
+- **ECMP:** the LTT's path count selects consecutive next hops. 2, 3 and 4
+  paths were measured, spreading 8/8, 6/5/5 and 4/4/4/4. The field allows 8.
+- **Routed frames' source MAC**: bits 47:12 from the router MAC registers,
+  bits 11:0 the egress VLAN ID. With a VLAN per port, that is distinct per
+  port.
+- **What stays with the CPU**: connected subnets are not installed as
+  subnets. Their hosts come from the kernel's resolved neighbours, one host
+  entry each, so an unresolved host's traffic reaches the kernel, which
+  resolves it. So do routes the chip can't take: a gateway not resolved yet,
+  an interface that is not a front-panel port, more than 8 paths. When a
+  prefix length's band is full, routing in the chip is turned off for that
+  family until it fits again, because a missing route would otherwise fall
+  through to a shorter, wrong one.
 
 ## The references, and what each is good for
 
