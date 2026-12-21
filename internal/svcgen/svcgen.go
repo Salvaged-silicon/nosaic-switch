@@ -36,6 +36,20 @@ type Service struct {
 	// of chip setup into ten minutes of unusable console. The output is worth
 	// keeping and is not worth watching.
 	Verbose bool
+
+	// DownSignal is the signal that stops this service, when SIGTERM does
+	// not. Empty means SIGTERM. A non-empty one also gets a short kill
+	// timeout, so a service that ignores even this cannot hold a shutdown.
+	//
+	// The console getty is the case: once somebody logs in, the supervised
+	// process is their interactive shell, and an interactive shell ignores
+	// SIGTERM. Every reboot with a console session open then waited out
+	// s6-rc's 15-second stop timeout and rebooted with the data partition
+	// still mounted -- journal recovery at every boot, and a change made
+	// just before the reboot (a password, say) gone. Measured on the
+	// EX2200-C: stopping getty-console alone timed out at 20 s; SIGHUP ends
+	// the shell at once.
+	DownSignal string
 }
 
 // File is one generated file to install.
@@ -149,6 +163,9 @@ func (systemd) Generate(s Service) ([]File, error) {
 	}
 	b.WriteString("\n[Service]\n")
 	fmt.Fprintf(&b, "ExecStart=%s\n", s.Exec)
+	if s.DownSignal != "" {
+		fmt.Fprintf(&b, "KillSignal=%s\nTimeoutStopSec=3\n", s.DownSignal)
+	}
 	switch s.Restart {
 	case "never":
 		b.WriteString("Restart=no\n")
@@ -236,6 +253,12 @@ func (s6) Generate(s Service) ([]File, error) {
 		}
 		if s.Verbose {
 			files = append(files, logger(s)...)
+		}
+		if s.DownSignal != "" {
+			files = append(files,
+				File{Path: dir + "/down-signal", Mode: 0o644, Content: s.DownSignal + "\n"},
+				// Milliseconds after the signal before s6 sends SIGKILL.
+				File{Path: dir + "/timeout-kill", Mode: 0o644, Content: "3000\n"})
 		}
 	}
 
