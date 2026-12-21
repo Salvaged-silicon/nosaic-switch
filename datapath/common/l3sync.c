@@ -1565,6 +1565,17 @@ static void host6_add(int ifindex, const uint8_t *ip, const uint8_t *mac, void *
 	int ifx, i, rv;
 
 	(void)mac;
+	/*
+	 * Not a link-local neighbour. fe80::/10 is unique only per interface,
+	 * and a host entry is keyed on the address alone, so one link-local
+	 * seen on two ports (two routed ports in one broadcast domain) moved
+	 * between them on every poll, rewriting the entry each time. Nothing is
+	 * routed to a link-local destination, and a route through a link-local
+	 * gateway gets its egress from nexthop6(), not from this table, so the
+	 * kernel keeps these: it scopes them by interface.
+	 */
+	if (ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80)
+		return;
 	if (if_indextoname((unsigned)ifindex, name) == NULL)
 		return;
 	ifp = if_by_name(name);
