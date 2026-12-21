@@ -20,6 +20,7 @@ import (
 	"github.com/salvaged-silicon/nosaic-switch/internal/health"
 	"github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi"
 	nosdclient "github.com/salvaged-silicon/nosaic-switch/internal/nosd/client"
+	"github.com/salvaged-silicon/nosaic-switch/internal/platformhal"
 )
 
 func apiSiteDir() string {
@@ -243,6 +244,19 @@ func apiRunCmd(args []string) error {
 						return err
 					}
 					return health.CheckController(controlSocketPath(), os.Stdout)
+				},
+			},
+			Platform: mgmtapi.PlatformDeps{
+				OpenHAL: func() (platformhal.HAL, func() error, error) {
+					hal, _, err := openBoardHAL("")
+					if err != nil {
+						return nil, nil, fmt.Errorf("%v: %w", err, platformhal.ErrUnsupported)
+					}
+					var closeFn func() error
+					if c, ok := hal.(interface{ Close() error }); ok {
+						closeFn = c.Close
+					}
+					return hal, closeFn, nil
 				},
 			},
 		})

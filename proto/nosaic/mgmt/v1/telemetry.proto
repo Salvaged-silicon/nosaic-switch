@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+import "google/protobuf/timestamp.proto";
+import "nosaic/mgmt/v1/port.proto";
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// TelemetryService streams periodic port counters and operational state-change
+// events over Connect / gRPC / gRPC-Web server-streaming RPCs. Standards-based
+// OpenConfig collector streaming remains in internal/gnmi.
+service TelemetryService {
+  rpc StreamCounters(StreamCountersRequest) returns (stream StreamCountersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc WatchEvents(WatchEventsRequest) returns (stream WatchEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+message StreamCountersRequest {
+  // Optional port filter; empty samples every front-panel port.
+  repeated string ports = 1;
+  // Sampling cadence in milliseconds (default 5000; 500..600000).
+  int32 interval_ms = 2;
+  // Include per-port CPU-punt counters (returns Unimplemented if unsupported).
+  bool include_cpu = 3;
+  // 0 streams until the client disconnects; > 0 stops after N samples.
+  int32 max_samples = 4;
+}
+
+message StreamCountersResponse {
+  google.protobuf.Timestamp timestamp = 1;
+  repeated PortCountersEntry ports = 2;
+  repeated PortCPUCountersEntry cpu_ports = 3;
+}
+
+message WatchEventsRequest {
+  // Internal poll cadence in milliseconds (default 2000; 500..60000).
+  int32 poll_interval_ms = 1;
+  // Emit an initial snapshot event for current port/STP/MLAG state.
+  bool include_initial = 2;
+}
+
+message WatchEventsResponse {
+  google.protobuf.Timestamp timestamp = 1;
+  // Event kind: "port.link", "stp.change", or "mlag.change".
+  string kind = 2;
+  // Affected port, LAG, or subsystem ("stp", "mlag").
+  string subject = 3;
+  string summary = 4;
+}

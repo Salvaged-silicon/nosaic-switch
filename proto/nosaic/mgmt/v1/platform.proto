@@ -1,0 +1,97 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// PlatformService exposes chassis hardware (board identity, thermal sensors,
+// fans, PSUs, pluggable optics DOM, and locator beacon), serialized across
+// processes with the thermal cooling loop via platformhal's flock.
+service PlatformService {
+  rpc GetPlatformStatus(GetPlatformStatusRequest) returns (GetPlatformStatusResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListTransceivers(ListTransceiversRequest) returns (ListTransceiversResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetBeacon(SetBeaconRequest) returns (SetBeaconResponse);
+}
+
+message BoardIdentity {
+  string model = 1;
+  string serial = 2;
+  string revision = 3;
+  string sid = 4;
+  string base_mac = 5;
+  int32 mac_count = 6;
+}
+
+message TemperatureSensor {
+  string name = 1;
+  int32 millidegrees_c = 2;
+}
+
+message FanStatus {
+  int32 index = 1;
+  bool present = 2;
+  int32 rpm = 3;
+  int32 percent = 4;
+  string raw = 5;
+}
+
+message PSUStatus {
+  string name = 1;
+  bool present = 2;
+}
+
+message GetPlatformStatusRequest {}
+
+message GetPlatformStatusResponse {
+  BoardIdentity identity = 1;
+  repeated TemperatureSensor temperatures = 2;
+  repeated FanStatus fans = 3;
+  repeated PSUStatus psus = 4;
+  bool beacon_supported = 5;
+  bool beacon_on = 6;
+}
+
+message OpticalLane {
+  int32 index = 1;
+  int32 tx_bias_ua = 2;
+  int32 tx_power_uw = 3;
+  int32 rx_power_uw = 4;
+  bool tx_power_ok = 5;
+}
+
+message TransceiverModule {
+  int32 cage = 1;
+  bool present = 2;
+  string kind = 3;
+  uint32 identifier = 4;
+  string vendor = 5;
+  string part_number = 6;
+  string serial_number = 7;
+  int32 temp_millidegrees_c = 8;
+  bool temp_ok = 9;
+  int32 vcc_mv = 10;
+  bool vcc_ok = 11;
+  repeated OpticalLane lanes = 12;
+  string error = 13;
+}
+
+message ListTransceiversRequest {
+  // 0 reads all cages; 1..N reads one specific 1-based front-panel cage.
+  int32 cage = 1;
+  // Include vendor/part/serial strings (costs an extra page select on QSFP).
+  bool include_identity = 2;
+}
+
+message ListTransceiversResponse {
+  repeated TransceiverModule modules = 1;
+}
+
+message SetBeaconRequest {
+  bool on = 1;
+}
+
+message SetBeaconResponse {}

@@ -126,74 +126,86 @@ func Run(ctx context.Context, c platformhal.Cooling, s Sensors, curve Curve, onc
 
 	lastLampErr := ""
 	cur := 100
-	if refused, err := c.SetFanPercent(cur); err != nil {
+	var initRefused int
+	var initErr error
+	_ = platformhal.WithLockBestEffort("", func() error {
+		initRefused, initErr = c.SetFanPercent(cur)
+		return nil
+	})
+	if initErr != nil {
 		return fmt.Errorf("cannot command the fans at all (%d of %d refused): %w",
-			refused, c.FanCount(), err)
+			initRefused, c.FanCount(), initErr)
 	}
 
 	defer func() {
 		// Nothing renders health once this returns, so a green status lamp
 		// would be a stale claim rather than a reading. Amber says "not being
 		// managed", which is what is true.
-		if l, ok := c.(Lamps); ok {
-			_ = l.LampsUnmanaged()
-		}
-		fmt.Fprintf(log, "thermal: stopping, setting fans to 100%%\n")
-		if refused, err := c.SetFanPercent(100); err != nil {
-			fmt.Fprintf(log, "thermal: COULD NOT RESTORE FULL COOLING "+
-				"(%d of %d refused): %v\n", refused, c.FanCount(), err)
-		}
+		_ = platformhal.WithLockBestEffort("", func() error {
+			if l, ok := c.(Lamps); ok {
+				_ = l.LampsUnmanaged()
+			}
+			fmt.Fprintf(log, "thermal: stopping, setting fans to 100%%\n")
+			if refused, err := c.SetFanPercent(100); err != nil {
+				fmt.Fprintf(log, "thermal: COULD NOT RESTORE FULL COOLING "+
+					"(%d of %d refused): %v\n", refused, c.FanCount(), err)
+			}
+			return nil
+		})
 	}()
 
 	fmt.Fprintf(log, "thermal: floor %d%%, %d°C->%d°C maps %d%%->100%%, every %s\n",
 		floor, curve.MinC, curve.MaxC, floor, curve.Interval)
 
 	for {
-		hot, temps := Hottest(s)
-		want := curve.Target(hot, floor)
+		_ = platformhal.WithLockBestEffort("", func() error {
+			hot, temps := Hottest(s)
+			want := curve.Target(hot, floor)
 
-		// Up immediately, down slowly. Falling instantly makes the fans
-		// oscillate around a threshold; rising slowly would be a thermal risk,
-		// so the asymmetry is deliberate.
-		switch {
-		case want > cur:
-			cur = want
-		case cur-want > curve.SlewDownMax:
-			cur -= curve.SlewDownMax
-		default:
-			cur = want
-		}
-
-		note := ""
-		if refused, err := c.SetFanPercent(cur); err != nil {
-			// The hardware holds its last value, which is why this starts
-			// high. Say so loudly and keep trying.
-			note = fmt.Sprintf("   *** %d of %d FANS REFUSED ***", refused, c.FanCount())
-		}
-		if hot < 0 {
-			fmt.Fprintf(log, "thermal: NO SENSOR READABLE -> %d%%%s\n", cur, note)
-		} else {
-			fmt.Fprintf(log, "thermal: hottest %d°C %v -> %d%%%s\n", hot, temps, cur, note)
-		}
-
-		// The panel, from the same measurements. A lamp that cannot be written
-		// is worth one log line and nothing more: cooling is the job here, and
-		// a switch that stops cooling itself because an LED refused a write
-		// would be a far worse bug than a dark lamp.
-		if l, ok := c.(Lamps); ok {
-			fans, fanErr := c.Fans()
-			if err := l.HealthLamps(fans, hot, curve.MaxC, fanErr); err != nil {
-				// Once per distinct fault, not once per sweep. A board with no
-				// lamp map is in a steady state, and repeating it every
-				// interval for ever is how a log stops being read.
-				if s := err.Error(); s != lastLampErr {
-					fmt.Fprintf(log, "thermal: chassis lamps: %v\n", err)
-					lastLampErr = s
-				}
-			} else {
-				lastLampErr = ""
+			// Up immediately, down slowly. Falling instantly makes the fans
+			// oscillate around a threshold; rising slowly would be a thermal risk,
+			// so the asymmetry is deliberate.
+			switch {
+			case want > cur:
+				cur = want
+			case cur-want > curve.SlewDownMax:
+				cur -= curve.SlewDownMax
+			default:
+				cur = want
 			}
-		}
+
+			note := ""
+			if refused, err := c.SetFanPercent(cur); err != nil {
+				// The hardware holds its last value, which is why this starts
+				// high. Say so loudly and keep trying.
+				note = fmt.Sprintf("   *** %d of %d FANS REFUSED ***", refused, c.FanCount())
+			}
+			if hot < 0 {
+				fmt.Fprintf(log, "thermal: NO SENSOR READABLE -> %d%%%s\n", cur, note)
+			} else {
+				fmt.Fprintf(log, "thermal: hottest %d°C %v -> %d%%%s\n", hot, temps, cur, note)
+			}
+
+			// The panel, from the same measurements. A lamp that cannot be written
+			// is worth one log line and nothing more: cooling is the job here, and
+			// a switch that stops cooling itself because an LED refused a write
+			// would be a far worse bug than a dark lamp.
+			if l, ok := c.(Lamps); ok {
+				fans, fanErr := c.Fans()
+				if err := l.HealthLamps(fans, hot, curve.MaxC, fanErr); err != nil {
+					// Once per distinct fault, not once per sweep. A board with no
+					// lamp map is in a steady state, and repeating it every
+					// interval for ever is how a log stops being read.
+					if s := err.Error(); s != lastLampErr {
+						fmt.Fprintf(log, "thermal: chassis lamps: %v\n", err)
+						lastLampErr = s
+					}
+				} else {
+					lastLampErr = ""
+				}
+			}
+			return nil
+		})
 
 		if once {
 			return nil
