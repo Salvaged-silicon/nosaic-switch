@@ -25,6 +25,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "rstp.h"
 #include "xcat.h"
 #include "lldp.h"
 
@@ -79,11 +80,11 @@ static void capabilities(FILE *out)
 	fprintf(out,
 		"{\"ok\":true,\"result\":{\"Contract\":\"" CONTRACT "\","
 		"\"Driver\":\"" DRIVER "\",\"MaxPorts\":%d,"
-		"\"VLANs\":false,\"MaxVLANs\":0,\"SVIs\":false,"
+		"\"VLANs\":true,\"MaxVLANs\":4094,\"SVIs\":true,"
 		"\"LAGs\":false,\"MaxLAGs\":0,\"MaxLAGMembers\":0,\"LACP\":false,"
-		"\"STP\":false,\"MLAG\":false,"
+		"\"STP\":%s,\"MLAG\":false,"
 		"\"VirtualGateway\":false,\"VirtualGateway6\":false,"
-		"\"MACAging\":false,\"QinQ\":false,"
+		"\"MACAging\":true,\"QinQ\":false,"
 		"\"L2Learning\":false,\"MaxFDB\":0,"
 		"\"L3\":%s,\"MaxV4\":%d,\"MaxV6\":%d,\"IPv6\":%s,"
 		"\"ECMP\":%s,\"MaxECMP\":%d,"
@@ -91,7 +92,8 @@ static void capabilities(FILE *out)
 		"\"ACL6\":false,\"ACL6Entries\":0,"
 		"\"Counters\":false,\"SFP\":false,\"Breakout\":false,"
 		"\"VXLAN\":false,\"CPUCounters\":false}}\n",
-		xcat_nports(), xcat_route_enabled() ? "true" : "false",
+		xcat_nports(), nosaic_rstp_supported() ? "true" : "false",
+		xcat_route_enabled() ? "true" : "false",
 		xcat_route_capacity(), xcat_route6_capacity(),
 		xcat_route6_capacity() ? "true" : "false",
 		xcat_route_max_paths() ? "true" : "false", xcat_route_max_paths());
@@ -189,6 +191,87 @@ static void lldp_set(FILE *out, const char *req)
 		fprintf(out, "{\"ok\":true,\"result\":{}}\n");
 }
 
+static void json_str(FILE *out, const char *s)
+{
+	fputc('"', out);
+	for (; *s != '\0'; s++) {
+		if (*s == '"' || *s == '\\')
+			fputc('\\', out);
+		if ((unsigned char)*s >= 0x20)
+			fputc(*s, out);
+	}
+	fputc('"', out);
+}
+
+static void reply(FILE *out, int rv, const char *err)
+{
+	if (rv == 0) {
+		fprintf(out, "{\"ok\":true,\"result\":{}}\n");
+		return;
+	}
+	fprintf(out, "{\"ok\":false,\"error\":");
+	json_str(out, err[0] != '\0' ? err : "failed");
+	fprintf(out, "%s}\n", rv == -2 ? ",\"unsupported\":true" : "");
+}
+
+/*
+ * VLANs, SVIs and the spanning tree (vlan.c, ../common/rstp.c), as the
+ * Broadcom datapaths answer them (common/query.c). Matched on the op exactly:
+ * "vlan.port" is a prefix of "vlan.port.del".
+ */
+static int l2_op(FILE *out, const char *op, const char *req)
+{
+	char port[64] = "", name[64] = "", err[160] = "";
+	int vid = req_int(req, "vid", 0), rv;
+
+	req_str(req, "port", port, sizeof(port));
+	req_str(req, "name", name, sizeof(name));
+	if (!strcmp(op, "vlans")) {
+		nosaic_vlan_query(out);
+		return 1;
+	} else if (!strcmp(op, "stp")) {
+		nosaic_rstp_query(out);
+		return 1;
+	} else if (!strcmp(op, "vlan.add")) {
+		rv = nosaic_vlan_add(vid, err, sizeof(err));
+	} else if (!strcmp(op, "vlan.del")) {
+		rv = nosaic_vlan_del(vid, err, sizeof(err));
+	} else if (!strcmp(op, "vlan.port")) {
+		rv = nosaic_vlan_port_set(port, vid, strstr(req, "\"tagged\":true") != NULL,
+					  err, sizeof(err));
+	} else if (!strcmp(op, "vlan.port.del")) {
+		rv = nosaic_vlan_port_del(port, vid, err, sizeof(err));
+	} else if (!strcmp(op, "svi.add")) {
+		rv = nosaic_svi_add(vid, err, sizeof(err));
+	} else if (!strcmp(op, "svi.del")) {
+		rv = nosaic_svi_del(vid, err, sizeof(err));
+	} else if (!strcmp(op, "mac.aging")) {
+		fprintf(out, "{\"ok\":true,\"result\":{\"seconds\":%d}}\n", xcat_fdb_aging_get());
+		return 1;
+	} else if (!strcmp(op, "mac.aging.set")) {
+		int sec = req_int(req, "seconds", 300);
+
+		rv = xcat_fdb_aging_set(sec);
+		if (rv != 0)
+			snprintf(err, sizeof(err), "mac aging %d s: must be 10 to 630 in steps "
+				 "of 10 on this chip", sec);
+	} else if (!strcmp(op, "stp.set")) {
+		rv = nosaic_rstp_set(strstr(req, "\"enabled\":true") != NULL,
+				     req_int(req, "priority", 32768), req_int(req, "hello_time", 0),
+				     req_int(req, "forward_delay", 0), req_int(req, "max_age", 0),
+				     err, sizeof(err));
+	} else if (!strcmp(op, "stp.port")) {
+		rv = nosaic_rstp_port(name, strstr(req, "\"edge\":true") != NULL,
+				      req_int(req, "cost", 0), req_int(req, "port_priority", 0),
+				      strstr(req, "\"bpdu_guard\":true") != NULL,
+				      strstr(req, "\"root_guard\":true") != NULL, err, sizeof(err));
+	} else {
+		return 0;
+	}
+	reply(out, rv, err);
+	return 1;
+}
+
 static void answer(FILE *out, const char *req)
 {
 	char op[40];
@@ -217,7 +300,7 @@ static void answer(FILE *out, const char *req)
 		nosaic_lldp_config_query(out);
 	else if (!strcmp(op, "lldp.set"))
 		lldp_set(out, req);
-	else
+	else if (!l2_op(out, op, req))
 		unsupported(out, op);
 }
 
