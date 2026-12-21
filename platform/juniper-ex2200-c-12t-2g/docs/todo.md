@@ -67,6 +67,30 @@ Not done:
 - **The interrupt.** The CPU port is polled every 500 µs.
 - **ge-0/1/0 receive** (its neighbour sends nothing) and **ge-0/0/2-11 labels**
   (the `N XOR 1` map is proven for ge-0/0/0 and 1 only).
+- **Loop protection.** STP is unsupported and every port bridges in VLAN 1,
+  so one loop (a cable, or a PHY in loopback) floods the whole domain. Its
+  neighbours then see their own frames come back. Needs BPDUs to the CPU and
+  the common RSTP, or ports kept out of VLAN 1 until configured.
+- **VLAN 1 member bit for port 27 is wrong.** `vlan1_add_untagged` sets entry
+  bit `24+2*port`. For port 27 that is bit 78, the VLAN's IPv4
+  unicast route enable. The GPL layout puts port 27's member bit at bit 104.
+- **Taps can come up admin-down** after a cold boot, until `ip link set up`.
+  The cause isn't known yet.
+- **Router source MAC.** The router-MAC base is left at reset, so frames the
+  chip routes would carry `00:00:00:00:00:01`. Program it with route support.
+
+Found here, outside this board:
+- `datapath/common/l3sync.c` keys IPv6 hosts on the address alone. A
+  link-local address seen on two routed ports that share a broadcast domain is
+  treated as a move on every poll and re-added with `BCM_L3_REPLACE`, which
+  churns the host table and logs each time. Link-local hosts should stay on the
+  CPU, or be keyed on (interface, address).
+- On a Trident II board, after its own frames looped back to it, the routed ports
+  discarded every unicast frame (ARP replies included) until nosd restarted.
+  Suspected cause: its own MAC learned dynamically on the front port. A
+  router MAC should be a static entry the chip can't relearn.
+- `nosaic show mac` printed an empty table on the same board while traffic
+  flowed.
 
 The chip is 1G L2 with limited L3, so `show caps` will be short, and the
 capability model is how the board says so.
