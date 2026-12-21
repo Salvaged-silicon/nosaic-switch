@@ -11,8 +11,14 @@
  *
  * Every layout here was measured on the switch, by programming it and
  * watching a packet routed, then taking each write away to show it was
- * needed. The source MAC of routed frames is the exception: the chip takes it
- * from the router MAC base below plus a low byte not yet pinned down.
+ * needed.
+ *
+ * THE ROUTED SOURCE MAC IS 36 BITS OF BASE AND 12 OF SOMETHING ELSE. Captured
+ * at the far end: bits 47:12 come from the base registers (changing the low
+ * byte's bottom nibble there changes nothing), and bits 11:0 read 0x001 out
+ * of two different ports, which fits the VLAN id (1); a second VLAN will say.
+ * So it is not the tap's own MAC: 02:xx:xx:xx:x0:01 out of VLAN 1, from the
+ * same switch address, and unique per switch up to that lost nibble.
  *
  * What the chip needs, and where it is:
  *
@@ -80,7 +86,7 @@
 #define ROUTE_PORTS 0x02800108u
 #define VLAN1_W2    0x0a200028u
 #define VLAN_IPV4UC (1u << 14)
-#define RMAC_LO     0x0f000108u	/* router MAC base: bytes 1-4 */
+#define RMAC_LO     0x0f000108u	/* router MAC base: bytes 1-4 (4's low nibble unused) */
 #define RMAC_HI     0x0f00010cu	/* byte 0 */
 
 #define TCAM_X1_V4   0x00010000u	/* valid IPv4 unicast, VR 0 */

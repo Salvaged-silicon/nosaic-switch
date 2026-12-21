@@ -63,13 +63,14 @@ Not done:
   main table is mirrored once a second, and a TTL-2 test routes 50 of 50 both ways
   between an uplink and a copper port with nothing reaching the CPU. A route
   the chip can't take (connected, multipath, unresolved, off the front panel)
-  traps to the CPU. Not done: IPv6, ECMP, VLANs other than 1, and the source MAC's
-  low byte (the base is programmed, but which register supplies the last byte is
-  unmeasured).
+  traps to the CPU. A routed frame's source MAC is the base's top 36 bits plus
+  `0x001` (the VLAN id, presumably), not the tap's MAC. Not done: IPv6, ECMP,
+  VLANs other than 1.
+- **ge-0/1/0 receive works** (its neighbour answers).
 - **Port MTU.** Status reports it from the MAC's frame limit (1522 bytes at
   reset, so 1500); setting it is unsupported.
 - **The interrupt.** The CPU port is polled every 500 µs.
-- **ge-0/1/0 receive** (its neighbour sends nothing) and **ge-0/0/2-11 labels**
+- **ge-0/0/2-11 labels**
   (the `N XOR 1` map is proven for ge-0/0/0 and 1 only).
 - **Loop protection.** STP is unsupported and every port bridges in VLAN 1,
   so one loop (a cable, or a PHY in loopback) floods the whole domain. Its
