@@ -11,9 +11,14 @@
  * front-panel port. Every setting below was measured on the hardware, from a
  * cold chip; the comments say what each one does and what happens without it.
  *
- * The chip bridges the front-panel ports itself, in VLAN 1. Each port also
- * has a tap, so Linux sees what the chip sends the CPU (ARP broadcasts and
- * frames for the CPU's own addresses) and can send out of any one port.
+ * Each front-panel port is a routed port: it has a VLAN of its own
+ * (tap_<name>=<asic port>:<vid> in config/ports.conf, 1001 upwards), so the
+ * chip switches nothing between ports, and a tap, so Linux sees what the
+ * chip sends the CPU (ARP and neighbour discovery, LLDP, frames for the
+ * CPU's own addresses, packets the chip cannot route) and can send out of
+ * any one port. route.c mirrors the kernel's IPv4 and IPv6 routes into the
+ * chip's router. A port listed without a VLAN is bridged in VLAN 1, which
+ * is how the board first came up.
  *
  *   nosd-xcat --probe   is the module there, and is the chip what it should be
  *   nosd-xcat --ports   bring the chip and ports up, report link, exit

@@ -32,7 +32,7 @@ func (uboot) ID() string { return "uboot" }
 func (uboot) Tools() []string { return []string{"mkimage", "dtc", "fdtput"} }
 
 func (uboot) Describe() string {
-	return "a FIT image loaded by U-Boot, over TFTP during bring-up or from flash"
+	return "a FIT image, or a legacy uImage with its initramfs, loaded by U-Boot: over TFTP into RAM, or from the disk an installer run from that RAM image writes"
 }
 
 // its is the FIT description mkimage compiles.

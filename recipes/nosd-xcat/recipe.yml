@@ -3,16 +3,18 @@
 # No vendor SDK. The chip work that comes from GPL sources is in xcat-kdrv,
 # behind /dev/xcat; this is the policy above it: each port's PHY and MAC
 # settings, the uplinks out of cascade mode, ARP and the taps' own MACs to the
-# CPU, and one Linux interface per front-panel port (tap_<name>=<asic port>
-# in /etc/nosaic, from the board's config/ports.conf), with carrier following
-# the port's link. The chip bridges the front-panel ports itself, in VLAN 1.
+# CPU, and one Linux interface per front-panel port (tap_<name>=<asic
+# port>:<vid> in /etc/nosaic, from the board's config/ports.conf), with carrier
+# following the port's link. Each port has a VLAN of its own, so each is a
+# routed port.
 #
 # WHAT IT IS TODAY. Measured on the hardware from a cold chip: all twelve
-# copper ports and both uplinks link, and a neighbour on a copper port and on
-# an uplink gets ARP and ping answered through the taps. It serves
-# /run/nosd.sock and passes `nosaic verify contract`, claiming only ports,
-# their status and admin state; everything else answers unsupported. VLANs
-# other than 1, learning policy and counters are not programmed.
+# copper ports and both uplinks link; the kernel's IPv4 and IPv6 unicast
+# routes, with ECMP (2, 3 and 4 paths measured; 8 by the layout), are mirrored
+# into the chip's router and forwarded there, with anything the chip cannot
+# route trapped to the CPU; and LLDP runs on every port. It serves /run/nosd.sock: ports, port status and
+# admin state, routes, LLDP. Bridging between ports (user VLANs, STP),
+# multicast, ACLs and counters are not programmed.
 name: nosd-xcat
 version: "0.1.0"
 summary: Prestera xCat datapath — Juniper EX2200-C
