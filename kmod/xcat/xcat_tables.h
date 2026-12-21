@@ -25,6 +25,27 @@
  * copper ports and both uplinks pass traffic with these tables and
  * nosd-xcat's port setup above them. Each register write is preceded by its
  * mvOsDelay(1), as in the source.
+ *
+ * ---------------------------------------------------------------------------
+ * Copyright (C) Marvell International Ltd. and its affiliates
+ * Copyright 2026 The NOSaic Authors
+ *
+ * The register tables in this file are transcribed from
+ * Marvell's Prestera HAL (arch/arm/plat-feroceon/mv_hal/prestera/: mvPresteraEEPROM.c), as
+ * distributed in D-Link's GPL source release for the DGS-1500, part of a
+ * Linux 2.6.22 kernel released under the GPL. Marvell offers those files under
+ * a choice of a commercial, a GPL and a BSD licence; as their header asks of
+ * anyone distributing them, this file elects the GPL option, and is
+ * distributed under the GNU General Public License version 2 (June 1991)
+ * only. The other two alternatives are deleted, and Marvell's copyright notice
+ * above is kept. THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND,
+ * AND THE IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR
+ * PURPOSE ARE EXPRESSLY DISCLAIMED.
+ *
+ * Modified by The NOSaic Authors, 2026 (GPL-2.0 section 2(a)): the tables were
+ * selected, combined and edited for this board as described above, then
+ * converted to this C form.
+ * ---------------------------------------------------------------------------
  */
 #ifndef XCAT_TABLES_H
 #define XCAT_TABLES_H

@@ -38,6 +38,31 @@
  * "marvell,prestera-xcat" with its interrupt and DMA region. A kernel booted
  * without that node (a rescue kernel) can load the module with standalone=1,
  * which registers the device at the window's fixed address.
+ *
+ * ---------------------------------------------------------------------------
+ * Copyright (C) Marvell International Ltd. and its affiliates
+ * Copyright 2026 The NOSaic Authors
+ *
+ * Register addresses, descriptor and DSA tag layouts and the CPU port
+ * procedure in this file were learned from
+ * Marvell's Prestera HAL (arch/arm/plat-feroceon/mv_hal/prestera/: mvPrestera.c,
+ * mvPresteraPriv.h, mvPrestera.h, mvPresteraEEPROM.c), as
+ * distributed in D-Link's GPL source release for the DGS-1500, part of a
+ * Linux 2.6.22 kernel released under the GPL. Marvell offers those files under
+ * a choice of a commercial, a GPL and a BSD licence; as their header asks of
+ * anyone distributing them, this file elects the GPL option, and is
+ * distributed under the GNU General Public License version 2 (June 1991)
+ * only. The other two alternatives are deleted, and Marvell's copyright notice
+ * above is kept. THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND,
+ * AND THE IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR
+ * PURPOSE ARE EXPRESSLY DISCLAIMED.
+ *
+ * Modified by The NOSaic Authors, 2026 (GPL-2.0 section 2(a)): this is a new
+ * implementation for Linux 6.12, written for this board, not a copy of the
+ * HAL's functions. The SMI access follows the register layout mainline
+ * drivers/net/ethernet/marvell/mvmdio.c uses, and the DRAM decode windows the
+ * layout of mv643xx_eth.c (both GPL-2.0); no code is copied from either.
+ * ---------------------------------------------------------------------------
  */
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>

@@ -7,4 +7,16 @@ This product includes software developed by the NOSaic project
 Images built by NOSaic may additionally include third-party software under
 other licenses, including source-available vendor SDKs and firmware. Each
 built image ships its own NOTICE and SBOM enumerating every component and its
-license. NOSaic itself, as distributed in this repository, is Apache-2.0.
+license. NOSaic itself, as distributed in this repository, is Apache-2.0,
+with these exceptions, each marked with its SPDX identifier:
+
+  kmod/                     Linux kernel modules: GPL-2.0-only.
+  kmod/xcat/                includes material from Marvell's Prestera HAL,
+                            Copyright (C) Marvell International Ltd. and its
+                            affiliates, used under the GPL-2.0 option of
+                            Marvell's licence (see the file headers).
+  kmod/xcat/xcat_uapi.h,    the interface between the kernel module and the
+  datapath/xcat/xcat_uapi.h datapath: (GPL-2.0-only WITH Linux-syscall-note)
+                            OR Apache-2.0.
+  platform/*/dts/*.dts      device trees that include mainline Linux device
+                            tree source: GPL-2.0, where their headers say so.
