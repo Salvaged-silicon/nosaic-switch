@@ -300,3 +300,27 @@ func TestVerboseOneshotStillRedirects(t *testing.T) {
 		t.Errorf("verbose oneshot does not capture its output:\n%s", up)
 	}
 }
+
+// A logged-in console is an interactive shell, which ignores SIGTERM: without
+// its own stop signal the getty held every reboot for the full stop timeout,
+// and the reboot then went ahead with the data partition still mounted.
+func TestDownSignalStopsWhatSIGTERMDoesNot(t *testing.T) {
+	getty := Service{Name: "getty-console", Exec: "/sbin/getty -L ttyS0 9600 vt100", DownSignal: "SIGHUP"}
+	files := gen(t, s6{}, getty)
+	if got := files["/etc/s6-rc/source/getty-console/down-signal"]; got != "SIGHUP\n" {
+		t.Errorf("down-signal = %q, want SIGHUP", got)
+	}
+	if got := files["/etc/s6-rc/source/getty-console/timeout-kill"]; got != "3000\n" {
+		t.Errorf("timeout-kill = %q, want a kill backstop", got)
+	}
+	unit := gen(t, systemd{}, getty)
+	for _, u := range unit {
+		if !strings.Contains(u, "KillSignal=SIGHUP") {
+			t.Errorf("systemd unit has no KillSignal=SIGHUP:\n%s", u)
+		}
+	}
+	plain := gen(t, s6{}, Service{Name: "nosd", Exec: "/usr/sbin/nosd"})
+	if _, ok := plain["/etc/s6-rc/source/nosd/down-signal"]; ok {
+		t.Error("a service with no DownSignal got a down-signal file")
+	}
+}
