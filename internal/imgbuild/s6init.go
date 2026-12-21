@@ -287,6 +287,18 @@ s6-rc -t 15000 -da change 2>&1 || echo "NOSAIC-S6-WARN services did not all stop
 
 sync
 
+# Read-only before the reboot, so the data partition's journal is clean and
+# the next boot doesn't replay it. The overlay root first: its upper layer is
+# on the data partition, so that can't go read-only while the overlay writes.
+# Best effort: sync has already made the data safe, and a filesystem still
+# busy only costs a journal replay at the next boot.
+mount -o remount,ro / 2>/dev/null || echo "NOSAIC-S6-WARN root not remounted read-only"
+if grep -q ' /mnt/data ' /proc/mounts; then
+    mount -o remount,ro /mnt/data 2>/dev/null \
+        && echo "NOSAIC-S6 data partition read-only" \
+        || echo "NOSAIC-S6-WARN /mnt/data not remounted read-only"
+fi
+
 # The kernel directly. -f skips signalling init, which is us.
 case "$action" in
     poweroff) exec busybox poweroff -f ;;
