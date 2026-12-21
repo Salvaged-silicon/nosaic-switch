@@ -17,6 +17,16 @@ Proven on 2026-09-26, between NOSaic switches, with traffic:
 | [Edgecore AS5610-52X](../platform/edgecore-as5610-52x/README.md) | Trident+ | tdp | ✅ | ✅ | ✅ | ✅ | ✅ |
 | [Arista 7050TX-64](../platform/arista-7050tx-64/README.md) | Trident2 | td2 | ✅ | ✅ | — | — | — |
 | [Cisco Nexus 3172TQ](../platform/cisco-n3172tq/README.md) | Trident2 | td2 | ✅ | ✅ | — | — | — |
+| [Juniper EX2200-C-12T-2G](../platform/juniper-ex2200-c-12t-2g/README.md) | Prestera xCat | xcat | ✅ | ✅ | — | — (no LAGs) | — |
+
+The EX2200 runs the same `common/rstp.c`, built without the Broadcom SDK
+(`NOSAIC_RSTP_NO_BCM`, the chip calls through `struct nosaic_rstp_host`). It
+was proven on 2026-12-21 in a loop with the 7050TX-64 as root, under a guard
+that watched the VLAN for 6 minutes: its peak was 5 frames a second.
+- The EX's second port went alternate and was blocked in the chip.
+- Removing its root port from the VLAN moved forwarding to the alternate
+  within 3 s.
+- Putting the root port back blocked the alternate again.
 
 A dash is "not tested on that board", not "does not work". The virtual board
 runs the Linux bridge's own spanning tree, which is 802.1D rather than

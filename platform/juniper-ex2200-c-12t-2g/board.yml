@@ -117,9 +117,9 @@ net_wait_secs: 60
 # (bootcmd.prior), keeps its configuration, and upgrades A/B with rollback.
 # nosd-xcat over xcat-kdrv brings up all twelve copper ports and both
 # uplinks; each port is routed, with IPv4 and IPv6 unicast routes and ECMP
-# in the chip, and LLDP. Not production: the install has run on a USB stick,
-# not yet on the internal flash, and there is no switching between ports
-# (user VLANs, STP). docs/todo.md.
+# in the chip, and LLDP; or switched, in user VLANs with SVIs and RSTP. Not
+# production: the install has run on a USB stick, not yet on the internal
+# flash. docs/todo.md.
 status: experimental
 
 notes: >

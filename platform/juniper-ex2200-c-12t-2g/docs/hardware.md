@@ -159,6 +159,12 @@ an access goes through the aperture at `(addr & 0xffffff) | 0x03000000`
 | Uplink lane | `0x09803000` | a seventh lane block | findings/173 |
 | Port MAC | `0x0a800000 + port*0x400` | `+0x00` bit 0 port enable; `+0x08` bit 0 MAC reset; `+0x10` status, bit 0 link | findings/176, Marvell source |
 | CPU port MAC | `0x0a80fc00` | port 63 | |
+| VLAN table | `0x0a200000 + vid*0x20`, 8 words, written whole | `w0` [0] valid, [2] CPU member, [18] IPv4 control to the CPU; port `p`'s member bit at `24+2p` (port 27: 119) and its tagged bit right after; `w2` [14]/[16] IPv4/IPv6 routing, [31:24] spanning-tree group | findings/207, /213 |
+| Port VLAN table | `0x0c001000 + port*0x10`, 4 words, written whole | PVID in `w0` [26:15] | findings/207 |
+| Spanning-tree groups | `0x0a080000 + group*0x10`, 4 words, written whole | 2 bits per port: 0 off, 1 blocking, 2 learning, 3 forwarding | findings/207, /213 |
+| Bridge port | `0x02000000 + port*0x1000` | [21] ingress filtering (off at reset: a non-member's tagged frames are bridged) | findings/213 |
+| Bridge port, word 1 | `0x02000010 + port*0x1000` | [22:21] accepted frames: 0 all, 1 tagged only, 2 untagged only | findings/213 |
+| FDB actions | `0x06000004`, `0x06000008`, `0x06000020` | [10:5] aging in 10 s; delete by port with [4:3] = 2, triggered, [1] cleared when done; VLAN and port/device filters | findings/213 |
 | CPU SDMA | `0x2600`–`0x28ff` | RX/TX rings, queue commands, TX scheduler at `0x2700`–`0x2874` | findings/158, /180 |
 
 ### ⚠ Reads that hurt
@@ -198,8 +204,10 @@ of. Frames to the CPU are:
 
 - ARP broadcasts: bridge global config `0x02040000` bit 7 mirrors them, and a
   VLAN's word 0 bit 18 (IPv4 control to the CPU) lets them out of the VLAN.
-- Reserved multicast (LLDP, `01:80:c2:00:00:0e`): `0x02000800`, a 2-bit
-  command per reserved address, `2` = trap.
+- Reserved multicast: `0x02000800`, a 2-bit command per reserved address,
+  `2` = trap. NOSaic traps BPDUs (`…:00`), LACP (`…:02`) and LLDP (`…:0e`),
+  including untagged ones on a port that accepts only tagged frames and BPDUs
+  on a blocking port.
 - Frames to a MAC the FDB marks as the CPU's: each tap's own address, per VLAN.
 - Packets the router won't forward: no route in the chip, TTL or hop limit 1,
   IPv6 link-local. See below.
