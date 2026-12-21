@@ -36,7 +36,7 @@ func TestInitScriptIsValidPOSIXShell(t *testing.T) {
 func TestSlotFileIsPreferredOverTheNumericPartitionGuess(t *testing.T) {
 	body := slotdevBody(t)
 	file := strings.Index(body, `[ -f "$FLASH/$want.sqsh" ]`)
-	guess := strings.Index(body, "for d in /dev/vda /dev/sda /dev/mmcblk0p")
+	guess := strings.Index(body, "/dev/vda /dev/sda /dev/mmcblk0p; do")
 	if file < 0 || guess < 0 {
 		t.Fatalf("slotdev no longer has both lookups: file=%d guess=%d", file, guess)
 	}
@@ -274,5 +274,19 @@ func TestStatelessBootReadsSiteConfigFromFlash(t *testing.T) {
 	}
 	if strings.Index(branch, "tmpfs") > strings.Index(branch, "nosaic/config") {
 		t.Error("the site configuration must be copied after the tmpfs is mounted, not into the void beneath it")
+	}
+}
+
+// The numeric guess tries the data partition's disk before the fixed list.
+// On a board with two disks the first fixed name can be somebody else's: the
+// EX2200-C's internal flash is sda and holds Junos, so a NOSaic installed on
+// the USB stick (sdb) guessed sda2, a FreeBSD slice, and failed to mount it.
+func TestSlotdevTriesTheDataDiskFirst(t *testing.T) {
+	body := slotdevBody(t)
+	if !strings.Contains(body, "for d in $datadisk /dev/vda /dev/sda /dev/mmcblk0p; do") {
+		t.Error("slotdev no longer tries the data partition's disk before the fixed guesses")
+	}
+	if !strings.Contains(body, `datadisk="${DATA:-}"`) {
+		t.Error("slotdev no longer derives the data disk from $DATA")
 	}
 }
