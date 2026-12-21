@@ -71,9 +71,12 @@ func (h *ACLHandler) ListACLs(
 	used4, used6 := 0, 0
 	rules := make([]*mgmtv1.ACLEntry, 0, len(entries))
 	for _, e := range entries {
-		family := e.Rule.Family
+		// Family is only meaningful when e.Parsed is true; unparsed rules
+		// leave family at 0 rather than guessing IPv4/IPv6.
+		family := 0
 		ruleText := e.Text
 		if e.Parsed {
+			family = e.Rule.Family
 			if s := e.Rule.String(); s != "" {
 				ruleText = s
 			}

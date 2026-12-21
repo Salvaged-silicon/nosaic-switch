@@ -7,15 +7,12 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect"
 
 	"github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1"
 	"github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1/mgmtv1connect"
-	nosdclient "github.com/salvaged-silicon/nosaic-switch/internal/nosd/client"
 	"github.com/salvaged-silicon/nosaic-switch/internal/nosd/mem"
-	nosdserver "github.com/salvaged-silicon/nosaic-switch/internal/nosd/server"
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
 
@@ -189,6 +186,9 @@ func TestL3AndProtocolServicesCRUDRolesAndValidation(t *testing.T) {
 	if _, err := stpCli.SetSTP(ctx, authReq(&mgmtv1.SetSTPRequest{Config: &mgmtv1.STPConfig{Enabled: true, Priority: 123}}, adminTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("invalid STP priority code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
+	if _, err := stpCli.SetSTP(ctx, authReq(&mgmtv1.SetSTPRequest{Config: &mgmtv1.STPConfig{Enabled: true, MaxAge: 999999}}, adminTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("out-of-range STP max_age code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
 	if _, err := stpCli.SetSTP(ctx, authReq(&mgmtv1.SetSTPRequest{
 		Config: &mgmtv1.STPConfig{Enabled: true, Priority: 4096, HelloTime: 2, ForwardDelay: 15, MaxAge: 20},
 	}, adminTok)); err != nil {
@@ -208,6 +208,9 @@ func TestL3AndProtocolServicesCRUDRolesAndValidation(t *testing.T) {
 	// --- MLAG ---
 	if _, err := mlagCli.SetMLAG(ctx, authReq(&mgmtv1.SetMLAGRequest{Config: &mgmtv1.MLAGConfig{Enabled: true}}, adminTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("enabled MLAG without peer_link code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
+	if _, err := mlagCli.SetMLAG(ctx, authReq(&mgmtv1.SetMLAGRequest{Config: &mgmtv1.MLAGConfig{Enabled: true, PeerLink: "po1", HelloMs: 2000000000}}, adminTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("out-of-range MLAG hello_ms code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
 	if _, err := mlagCli.SetMLAG(ctx, authReq(&mgmtv1.SetMLAGRequest{
 		Config: &mgmtv1.MLAGConfig{Enabled: true, PeerLink: "po1", PeerAddress: "10.10.0.2", Priority: 16384, ReloadDelay: 120},
@@ -325,23 +328,7 @@ func TestL3ProtocolsUnsupportedCapsOverNosdSocket(t *testing.T) {
 	caps.ECMP = false
 	caps.MaxECMP = 1
 	sw := mem.New(mem.Config{Ports: 4, Caps: caps})
-	sock := filepath.Join(t.TempDir(), "nosd.sock")
-	go func() { _ = nosdserver.New(sw, nil).Listen(sock) }()
-
-	var c *nosdclient.Client
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var err error
-		c, err = nosdclient.Dial(sock)
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("nosd did not start: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	defer c.Close()
+	c := startTestNosd(t, sw)
 
 	srv := NewServer(AuthConfig{Insecure: true})
 	RegisterPhase1(srv, Phase1Deps{System: SystemDeps{Switch: c}})

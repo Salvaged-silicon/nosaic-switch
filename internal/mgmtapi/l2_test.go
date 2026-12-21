@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect"
 
@@ -15,7 +14,6 @@ import (
 	"github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1/mgmtv1connect"
 	nosdclient "github.com/salvaged-silicon/nosaic-switch/internal/nosd/client"
 	"github.com/salvaged-silicon/nosaic-switch/internal/nosd/mem"
-	nosdserver "github.com/salvaged-silicon/nosaic-switch/internal/nosd/server"
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
 
@@ -314,23 +312,7 @@ func TestL2UnsupportedCapsOverNosdSocket(t *testing.T) {
 	caps.L2Learning = false
 	caps.LACP = false
 	sw := mem.New(mem.Config{Ports: 4, Caps: caps})
-	sock := filepath.Join(t.TempDir(), "nosd.sock")
-	go func() { _ = nosdserver.New(sw, nil).Listen(sock) }()
-
-	var c *nosdclient.Client
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var err error
-		c, err = nosdclient.Dial(sock)
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("nosd did not start: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	defer c.Close()
+	c := startTestNosd(t, sw)
 
 	srv := NewServer(AuthConfig{Insecure: true})
 	RegisterPhase1(srv, Phase1Deps{System: SystemDeps{Switch: c}})
