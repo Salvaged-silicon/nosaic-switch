@@ -152,26 +152,85 @@ static int init(unsigned what)
 #define DEVNUM            0
 #define BRIDGE_GLOBAL0    0x02040000	/* [7] ARP broadcast: mirror to CPU */
 #define CASCADE_CFG       0x0f000004	/* bit P: stacking port P (24-27) is a cascade port */
-#define VLAN1_ENTRY       0x0a200020
-
 /*
- * A port's two bits in a VLAN entry, per the GPL HAL's VLAN table layout:
- * from bit 24 two per port, except port 27, whose pair is at bit 104
- * (PORT27_VLAN_MEMBER_BIT). 24 + 2*27 = 78 is not port 27's: it is the
- * VLAN's IPv4 unicast route enable, which the router code owns. Measured:
- * clearing either 78 or 104 in VLAN 1 leaves port 27 flooded to, so this
- * does not decide port 27's flooding by itself; it is the GPL's bit.
+ * VLAN entries: 0x0a200000 + 0x20 per VID.
+ *
+ * WRITTEN WHOLE, WORDS IN ORDER. A word written on its own commits the entry
+ * with whatever the table's write buffer last held: writing word 3 of VLAN 1
+ * alone, after another VLAN's entry had been written, zeroed VLAN 1's words
+ * 0-2 and with them every member and the valid bit.
+ *
+ * A port's pair is member then tagged: ports 0-26 from bit 24, two each;
+ * port 27 at bit 119 (word 3 bit 23) on this revision of the chip -- measured,
+ * flooding reaches port 27 with that bit and not without it. The GPL HAL's
+ * 104 is the bottom of the flood VIDX field (word 3 bits 19:8, 0xfff = flood
+ * to the VLAN's members), and 24 + 2*27 = 78 is the IPv4 unicast route
+ * enable (word 2 bit 14).
+ *
+ * Word 0 for a VLAN of ours: valid (0), bit 1 as reset VLAN 1 has it, the CPU
+ * a member (2) so it can send into the VLAN and hear what is flooded, and IPv4
+ * control to the CPU (18), without which ARP never leaves the VLAN for the CPU.
  */
+#define VLAN_ENTRY(v)     (0x0a200000u + (uint32_t)(v) * 0x20)
+#define VLAN_WORDS        8
+#define VLAN_W0_OURS      0x00040007u
+#define VLAN_W2_IPV4UC    (1u << 14)
+#define VLAN_W3_OURS      0x000fff02u	/* flood VIDX 0xfff; as reset */
+
+/* The port VLAN table: 4 words per port, PVID in word 0 bits 26:15. It too
+ * commits on its last word, so it is written whole. */
+#define PORT_VLAN(p)      (0x0c001000u + (uint32_t)(p) * 0x10)
+#define PVID_MASK         0x07ff8000u
+
+static void vlan_read(int vid, uint32_t w[VLAN_WORDS])
+{
+	int i;
+
+	for (i = 0; i < VLAN_WORDS; i++)
+		w[i] = rd(VLAN_ENTRY(vid) + 4 * i);
+}
+
+static void vlan_write(int vid, const uint32_t w[VLAN_WORDS])
+{
+	int i;
+
+	for (i = 0; i < VLAN_WORDS; i++)
+		wr(VLAN_ENTRY(vid) + 4 * i, w[i]);
+}
+
 static int vlan_port_bit(int port)
 {
-	return port == 27 ? 104 : 24 + 2 * port;
+	return port == 27 ? 119 : 24 + 2 * port;
+}
+
+static void vlan_member(uint32_t w[VLAN_WORDS], int port, int on)
+{
+	int b = vlan_port_bit(port);
+
+	w[b / 32] &= ~(3u << (b % 32));		/* member and tagged */
+	if (on)
+		w[b / 32] |= 1u << (b % 32);	/* member, untagged */
 }
 
 static void vlan1_add_untagged(int port)
 {
-	int bit = vlan_port_bit(port);
+	uint32_t w[VLAN_WORDS];
 
-	rmw(VLAN1_ENTRY + 4 * (bit / 32), 3u << (bit % 32), 1u << (bit % 32));
+	vlan_read(1, w);
+	vlan_member(w, port, 1);
+	vlan_write(1, w);
+}
+
+static void port_pvid(int port, int vid)
+{
+	uint32_t w[4];
+	int i;
+
+	for (i = 0; i < 4; i++)
+		w[i] = rd(PORT_VLAN(port) + 4 * i);
+	w[0] = (w[0] & ~PVID_MASK) | (uint32_t)vid << 15;
+	for (i = 0; i < 4; i++)
+		wr(PORT_VLAN(port) + 4 * i, w[i]);
 }
 
 /*
@@ -195,7 +254,13 @@ static void copper_up(void)
 	 * 1's IPv4-control-to-CPU bit (word 0 bit 18) lets them out of the VLAN.
 	 */
 	rmw(BRIDGE_GLOBAL0, 0, 1u << 7);
-	rmw(VLAN1_ENTRY, 0, 1u << 18);
+	{
+		uint32_t w[VLAN_WORDS];
+
+		vlan_read(1, w);
+		w[0] |= 1u << 18;
+		vlan_write(1, w);
+	}
 
 	/*
 	 * Each copper PHY: power up and restart auto-negotiation on the copper
@@ -346,6 +411,7 @@ static int probe(void)
 struct tap {
 	char name[IFNAMSIZ];
 	int port, fd;
+	int vid;			/* its VLAN: its own, or 1 */
 	int carrier;
 	volatile int admin;		/* set by the socket thread */
 	unsigned char mac[6];		/* the one the chip sends to the CPU */
@@ -443,7 +509,7 @@ static int tap_open(struct tap *t)
 	return 0;
 }
 
-/* tap_<name>=<asic port>, as the other datapaths declare theirs. */
+/* tap_<name>=<asic port>[:<vlan>], as the other datapaths declare theirs. */
 static int taps_from_props(void)
 {
 	int i;
@@ -462,6 +528,11 @@ static int taps_from_props(void)
 		}
 		memcpy(t->name, name + 4, strlen(name + 4) + 1);
 		t->port = atoi(val);
+		t->vid = strchr(val, ':') ? atoi(strchr(val, ':') + 1) : 1;
+		if (t->vid < 1 || t->vid > 4094) {
+			fprintf(stderr, TAG ": %s: VLAN %s is not usable\n", name, val);
+			continue;
+		}
 		if (t->port < 0 || t->port > 63 || tap_of_port[t->port] >= 0) {
 			fprintf(stderr, TAG ": %s: port %s is not usable\n", name, val);
 			continue;
@@ -471,6 +542,49 @@ static int taps_from_props(void)
 		tap_of_port[t->port] = ntap++;
 	}
 	return ntap;
+}
+
+/*
+ * A routed port alone in its own VLAN, as on every NOSaic board: the port,
+ * untagged, and the CPU, with that VLAN as the port's PVID. Without it the
+ * chip bridges every front-panel port in VLAN 1, so routed interfaces share
+ * one broadcast domain and a single loop anywhere floods them all. Ports
+ * declared without a VLAN stay in VLAN 1, bridged as before.
+ */
+static void vlans_build(void)
+{
+	uint32_t w[VLAN_WORDS];
+	int i, j;
+
+	vlan_read(1, w);
+	for (i = 0; i < ntap; i++)
+		vlan_member(w, taps[i].port, taps[i].vid == 1);
+	w[2] |= VLAN_W2_IPV4UC;
+	vlan_write(1, w);
+
+	for (i = 0; i < ntap; i++) {
+		uint32_t e[VLAN_WORDS] = { VLAN_W0_OURS, 0, VLAN_W2_IPV4UC, VLAN_W3_OURS };
+
+		if (taps[i].vid == 1)
+			continue;
+		for (j = 0; j < i; j++)
+			if (taps[j].vid == taps[i].vid)
+				break;
+		if (j < i)
+			continue;		/* written with the first of its ports */
+		for (j = i; j < ntap; j++)
+			if (taps[j].vid == taps[i].vid)
+				vlan_member(e, taps[j].port, 1);
+		vlan_write(taps[i].vid, e);
+	}
+	for (i = 0; i < ntap; i++)
+		if (taps[i].vid != 1)
+			port_pvid(taps[i].port, taps[i].vid);
+}
+
+int xcat_port_vid(int asic)
+{
+	return asic >= 0 && asic < 64 && tap_of_port[asic] >= 0 ? taps[tap_of_port[asic]].vid : 1;
 }
 
 /*
@@ -487,7 +601,7 @@ static void sync_fdb(void)
 		return;
 	for (i = 0; i < ntap; i++) {
 		struct ifreq ifr;
-		struct xcat_fdb e = { .vid = 1 };
+		struct xcat_fdb e = { .vid = (uint16_t)taps[i].vid };
 
 		if (xcat_route_enabled())
 			e.flags = XCAT_FDB_ROUTE;
@@ -619,6 +733,8 @@ static int serve(void)
 					break;
 				h->port = taps[i].port;
 				h->len = n;
+				h->vid = (uint16_t)taps[i].vid;
+				h->rsvd = 0;
 				if (write(xfd, buf, sizeof(*h) + n) == (ssize_t)(sizeof(*h) + n))
 					taps[i].tx++;
 				else
@@ -771,6 +887,7 @@ int main(int argc, char **argv)
 		printf("taps         none declared; no port is on the Linux stack\n"
 		       "             (add tap_<name>=<asic port> to have one)\n");
 	else {
+		vlans_build();
 		/* The router first: the FDB entries for the taps' MACs are
 		 * written as router MACs once it is on. */
 		xcat_route_init();

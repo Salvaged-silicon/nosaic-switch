@@ -28,7 +28,7 @@
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
-#define XCAT_ABI_VERSION 3
+#define XCAT_ABI_VERSION 4
 
 struct xcat_reg {
 	__u32 addr;		/* chip address, e.g. 0x0a800010 */
@@ -68,6 +68,11 @@ struct xcat_fdb {
 struct xcat_pkt {
 	__u16 port;		/* ASIC port */
 	__u16 len;		/* bytes of Ethernet frame after this header */
+	__u16 vid;		/* read: the VLAN the chip classified it into;
+				 * write: the VLAN the FROM_CPU tag carries (0 = 1).
+				 * A port that is not a member of the tag's VLAN
+				 * drops the frame at egress filtering. */
+	__u16 rsvd;
 };
 
 #define XCAT_IOC_VERSION   _IOR('X', 0, __u32)

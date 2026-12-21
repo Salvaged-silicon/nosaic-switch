@@ -28,6 +28,9 @@ int         xcat_port_set_admin(int i, int up);	/* 0, or -1 */
 int         xcat_reg_read(uint32_t addr, uint32_t *val);
 int         xcat_reg_write(uint32_t addr, uint32_t val);
 
+/* The VLAN an ASIC port's tap is in: its own service VLAN, or 1. */
+int         xcat_port_vid(int asic);
+
 /* Bit N set for each tap's ASIC port N below 32. */
 uint32_t    xcat_port_route_mask(void);
 

@@ -16,13 +16,13 @@
  * THE ROUTED SOURCE MAC IS 36 BITS OF BASE AND 12 OF SOMETHING ELSE. Captured
  * at the far end: bits 47:12 come from the base registers (changing the low
  * byte's bottom nibble there changes nothing), and bits 11:0 read 0x001 out
- * of two different ports, which fits the VLAN id (1); a second VLAN will say.
- * So it is not the tap's own MAC: 02:xx:xx:xx:x0:01 out of VLAN 1, from the
- * same switch address, and unique per switch up to that lost nibble.
+ * of two different ports in VLAN 1, which fits the egress VLAN id. With a
+ * service VLAN per port that makes it distinct per port, though still not
+ * the tap's own MAC; unique per switch up to the lost nibble.
  *
  * What the chip needs, and where it is:
  *
- *   next hop i     0x02b00000 + 16i. Word 0: [31:20] VLAN, [2:0] command
+ *   next hop i     0x02b00000 + 16i. Word 0: [31:20] egress VLAN (the port's), [2:0] command
  *                  (0 route, 2 trap to the CPU). Word 1: [31:19] ARP entry,
  *                  [18] decrement TTL, [12:8] device, [7:2] port, [0] VIDX.
  *                  A VIDX next hop (what the vendor OS writes, 0xfff) floods
@@ -40,7 +40,8 @@
  *   LTT            0x0e8c0000 + row*0x20 + col*4, bits 21:8 the next hop. Five
  *                  words a row, which commits when its last word is written.
  *   0x02800108     bit N: IPv4 unicast routing on ingress port N.
- *   VLAN word 2    bit 14: IPv4 unicast routing in the VLAN.
+ *   VLAN word 2    bit 14: IPv4 unicast routing in the VLAN (main.c sets it
+ *                  on every VLAN it builds).
  *   FDB            each router MAC with the DA-route bit (xcat_kdrv,
  *                  XCAT_FDB_ROUTE).
  *
@@ -84,8 +85,6 @@
 #define TCAM_ROWS   3328
 #define TCAM_COLS   4
 #define ROUTE_PORTS 0x02800108u
-#define VLAN1_W2    0x0a200028u
-#define VLAN_IPV4UC (1u << 14)
 #define RMAC_LO     0x0f000108u	/* router MAC base: bytes 1-4 (4's low nibble unused) */
 #define RMAC_HI     0x0f00010cu	/* byte 0 */
 
@@ -100,7 +99,6 @@
 #define NNH         512
 #define NENT        (33 * BAND)
 
-#define NH_W0_VLAN1 (1u << 20)
 #define NH_W1_TTL   (1u << 18)
 #define NH_W2_ROUTE 0x00000090u	/* as measured: MTU profile and count set */
 #define NH_W2_TRAP  0x00000038u
@@ -218,7 +216,7 @@ static void nh_write(int idx)
 	wr(a + 4, (uint32_t)idx << 19 | NH_W1_TTL | (uint32_t)(nhs[idx].port & 0x3f) << 2);
 	wr(a + 8, NH_W2_ROUTE);
 	wr(a + 12, 0);
-	wr(a, NH_W0_VLAN1);
+	wr(a, (uint32_t)xcat_port_vid(nhs[idx].port) << 20);
 }
 
 /* ----- next hops, shared and counted --------------------------------------- */
@@ -554,7 +552,6 @@ void xcat_route_init(void)
 	if (s >= 0)
 		close(s);
 
-	wr(VLAN1_W2, rd(VLAN1_W2) | VLAN_IPV4UC);
 	set_ports(1);
 	enabled = 1;
 	printf("router       IPv4 in the chip: %d rows, ports %#010x\n", NENT,

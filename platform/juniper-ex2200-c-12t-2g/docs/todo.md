@@ -57,14 +57,19 @@ admin state (admin down powers the PHY's line side down); every other
 operation answers unsupported, which the controller tolerates.
 
 Not done:
-- **VLANs other than 1, learning and aging policy, counters, STP/LACP/LLDP to
-  the CPU.** The chip bridges every front-panel port in VLAN 1 by itself.
+- **User VLANs and SVIs, learning and aging policy, counters, RSTP, LACP/LLDP
+  to the CPU.** Each routed port is alone in its own service VLAN (ports.conf,
+  1001 onwards): port and CPU, untagged, the port's PVID, routing on. The
+  chip side of spanning tree is measured (state table `0x0a080000`, two bits
+  per port, 1/2 discard and 3 forwards; BPDU trap `0x02040000` bit 21, which
+  traps only from ports in a non-zero state), but `common/rstp.c` is built on
+  the Broadcom SDK.
 - **Routing in the chip: IPv4 done** (`datapath/xcat/route.c`). The kernel's
   main table is mirrored once a second, and a TTL-2 test routes 50 of 50 both ways
   between an uplink and a copper port with nothing reaching the CPU. A route
   the chip can't take (connected, multipath, unresolved, off the front panel)
   traps to the CPU. A routed frame's source MAC is the base's top 36 bits plus
-  `0x001` (the VLAN id, presumably), not the tap's MAC. Not done: IPv6, ECMP,
+  the egress VLAN id (measured in VLANs 1 and 1013), not the tap's MAC. Not done: IPv6, ECMP,
   VLANs other than 1.
 - **ge-0/1/0 receive works** (its neighbour answers).
 - **Port MTU.** Status reports it from the MAC's frame limit (1522 bytes at
@@ -72,13 +77,11 @@ Not done:
 - **The interrupt.** The CPU port is polled every 500 µs.
 - **ge-0/0/2-11 labels**
   (the `N XOR 1` map is proven for ge-0/0/0 and 1 only).
-- **Loop protection.** STP is unsupported and every port bridges in VLAN 1,
-  so one loop (a cable, or a PHY in loopback) floods the whole domain. Its
-  neighbours then see their own frames come back. Needs BPDUs to the CPU and
-  the common RSTP, or ports kept out of VLAN 1 until configured.
-- **What gates port 27's flooding** is open. Its VLAN pair is now written at
-  the GPL's bit 104 instead of 78 (the route enable), but measured,
-  clearing either bit or both still floods to port 27.
+- **Loop protection** for routed ports is the service VLAN: measured, a flood
+  in on one port reaches no other. Switched VLANs will need RSTP (above).
+- **VLAN entries are written whole.** A word written alone commits the entry
+  from the table's write buffer, which can be another VLAN's words. Port 27's
+  member bit is word 3 bit 23 on this revision (the GPL's 104 is the flood VIDX).
 - `nosaic verify routes` reports the router's own-address traps as "in the chip
   only".
 
