@@ -116,6 +116,11 @@ func Local() (Disk, error) {
 			if data == "/mnt/boot" {
 				d.OverlayDir = "/mnt/data"
 			}
+		} else if dev := dosDataDisk(mountsPath, sysBlockRoot); dev != "" {
+			// A DOS table: no names to find, so the slots are the ones on
+			// the disk the data partition is on. See dosDataDisk.
+			d.Path = dev
+			d.Files = false
 		}
 	}
 	return d, nil
