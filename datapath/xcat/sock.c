@@ -86,13 +86,14 @@ static void capabilities(FILE *out)
 		"\"MACAging\":false,\"QinQ\":false,"
 		"\"L2Learning\":false,\"MaxFDB\":0,"
 		"\"L3\":%s,\"MaxV4\":%d,\"MaxV6\":0,\"IPv6\":false,"
-		"\"ECMP\":false,\"MaxECMP\":0,"
+		"\"ECMP\":%s,\"MaxECMP\":%d,"
 		"\"ACL\":false,\"ACLSlices\":0,\"ACLEntries\":0,"
 		"\"ACL6\":false,\"ACL6Entries\":0,"
 		"\"Counters\":false,\"SFP\":false,\"Breakout\":false,"
 		"\"VXLAN\":false,\"CPUCounters\":false}}\n",
 		xcat_nports(), xcat_route_enabled() ? "true" : "false",
-		xcat_route_capacity());
+		xcat_route_capacity(),
+		xcat_route_max_paths() ? "true" : "false", xcat_route_max_paths());
 }
 
 static void ports(FILE *out)

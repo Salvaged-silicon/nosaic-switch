@@ -37,8 +37,12 @@
  *                  [11:0] the virtual router (0). A lower row is matched
  *                  first. At reset the entries read X = Y = 0, matching
  *                  everything, so all are invalidated before anything else.
- *   LTT            0x0e8c0000 + row*0x20 + col*4, bits 21:8 the next hop. Five
- *                  words a row, which commits when its last word is written.
+ *   LTT            0x0e8c0000 + row*0x20 + col*4, bits 21:8 the next hop and
+ *                  bits 3:1 the number of paths less one: a route with n
+ *                  paths uses next hops base..base+n-1, one per flow (2, 3
+ *                  and 4 paths measured, spreading 8/8, 6/5/5 and 4/4/4/4).
+ *                  Five words a row, which commits when its last word is
+ *                  written.
  *   0x02800108     bit N: IPv4 unicast routing on ingress port N.
  *   VLAN word 2    bit 14: IPv4 unicast routing in the VLAN (main.c sets it
  *                  on every VLAN it builds).
@@ -64,6 +68,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <arpa/inet.h>
@@ -87,6 +92,17 @@
 #define ROUTE_PORTS 0x02800108u
 #define RMAC_LO     0x0f000108u	/* router MAC base: bytes 1-4 (4's low nibble unused) */
 #define RMAC_HI     0x0f00010cu	/* byte 0 */
+/*
+ * The packet hash that picks a route's path (and, the same hash, a trunk
+ * member). At reset it reads 0x000fff00 and covers the MAC addresses only,
+ * which behind a router are the same in every packet, so every flow from
+ * one neighbour takes one path. Measured over 4 paths: 0x000fff35 spreads
+ * 16 destinations 4/4/4/4, 64 pings from 8 sources to 8 destinations
+ * 16/16/16/16, and 16 UDP source ports between one address pair 4/4/4/4;
+ * bit 5 alone (0x000fff20) spreads the addresses but not the ports.
+ */
+#define PKT_HASH     0x0c000070u
+#define PKT_HASH_IP_L4 0x000fff35u
 
 #define TCAM_X1_V4   0x00010000u	/* valid IPv4 unicast, VR 0 */
 #define TCAM_Y1_V4   0x000e8fffu
@@ -97,6 +113,7 @@
 
 #define NH_TRAP     1		/* next hop 0 is left alone */
 #define NNH         512
+#define MAXPATH     8		/* LTT bits 3:1 */
 #define NENT        (33 * BAND)
 
 #define NH_W1_TTL   (1u << 18)
@@ -104,16 +121,26 @@
 #define NH_W2_TRAP  0x00000038u
 #define NH_CMD_TRAP 2u
 
+struct path {
+	int port;		/* ASIC port */
+	unsigned char mac[6];
+};
+
+/*
+ * Next hops are allocated in groups: n consecutive entries, one per path,
+ * shared by every route with the same paths in the same order and counted at
+ * the group's first entry. A route with one path is a group of one.
+ */
 struct nh {
 	int port;		/* ASIC port; -1 for a free slot */
 	unsigned char mac[6];
-	int refs;
+	int n, refs;		/* at a group's first entry */
 };
 
 struct ent {
 	uint32_t pfx;		/* host order */
 	int len;
-	int nh;			/* NH_TRAP or an allocated next hop */
+	int nh, n;		/* NH_TRAP, or a group: its first entry and size */
 	int used, seen;
 };
 
@@ -121,8 +148,8 @@ struct ent {
 struct want {
 	uint32_t pfx;
 	int len;
-	int port;		/* -1: trap */
-	unsigned char mac[6];
+	int n;			/* paths; 0: trap */
+	struct path p[MAXPATH];
 };
 
 static struct nh nhs[NNH];
@@ -166,14 +193,15 @@ static void tcam_set(int row, uint32_t pfx, int len)
 	wr(a + 4, TCAM_X1_V4);
 }
 
-static void ltt_set(int row, int nh)
+static void ltt_set(int row, int nh, int n)
 {
 	uint32_t a = LTT_BASE + (uint32_t)row * 0x20, w[5];
 	int i;
 
 	for (i = 0; i < 5; i++)
 		w[i] = rd(a + 4 * i);
-	w[0] = (w[0] & ~0x003fffffu) | (uint32_t)nh << 8;	/* column 0 */
+	w[0] = (w[0] & ~0x003fffffu) | (uint32_t)nh << 8 |	/* column 0 */
+	       (uint32_t)(n > 1 ? n - 1 : 0) << 1;
 	for (i = 0; i < 5; i++)
 		wr(a + 4 * i, w[i]);
 }
@@ -221,31 +249,50 @@ static void nh_write(int idx)
 
 /* ----- next hops, shared and counted --------------------------------------- */
 
-static int nh_get(int port, const unsigned char *mac)
+/* The group of n paths, found or made; its first entry, or -1 if no run of n
+ * free entries is left. */
+static int nh_get(const struct path *p, int n)
 {
-	int i, free_ = -1;
+	int i, k, run = 0;
 
-	for (i = NH_TRAP + 1; i < NNH; i++) {
-		if (nhs[i].port == port && !memcmp(nhs[i].mac, mac, 6)) {
+	for (i = NH_TRAP + 1; i + n <= NNH; i++) {
+		if (nhs[i].port < 0 || nhs[i].n != n)
+			continue;
+		for (k = 0; k < n; k++)
+			if (nhs[i + k].port != p[k].port || memcmp(nhs[i + k].mac, p[k].mac, 6))
+				break;
+		if (k == n) {
 			nhs[i].refs++;
 			return i;
 		}
-		if (nhs[i].port < 0 && free_ < 0)
-			free_ = i;
 	}
-	if (free_ < 0)
+	for (i = NH_TRAP + 1; i < NNH; i++) {
+		run = nhs[i].port < 0 ? run + 1 : 0;
+		if (run == n)
+			break;
+	}
+	if (run < n)
 		return -1;
-	nhs[free_].port = port;
-	memcpy(nhs[free_].mac, mac, 6);
-	nhs[free_].refs = 1;
-	nh_write(free_);
-	return free_;
+	i -= n - 1;
+	for (k = 0; k < n; k++) {
+		nhs[i + k].port = p[k].port;
+		memcpy(nhs[i + k].mac, p[k].mac, 6);
+		nhs[i + k].n = 0;
+		nh_write(i + k);
+	}
+	nhs[i].n = n;
+	nhs[i].refs = 1;
+	return i;
 }
 
 static void nh_put(int i)
 {
-	if (i > NH_TRAP && --nhs[i].refs == 0)
-		nhs[i].port = -1;	/* nothing points at it any more */
+	int k;
+
+	if (i <= NH_TRAP || --nhs[i].refs > 0)
+		return;
+	for (k = nhs[i].n - 1; k >= 0; k--)	/* nothing points at it any more */
+		nhs[i + k].port = -1;
 }
 
 /* ----- the kernel's view --------------------------------------------------- */
@@ -281,7 +328,8 @@ static struct want *want_find(uint32_t pfx, int len)
 	return NULL;
 }
 
-static void want_add(uint32_t pfx, int len, int port, const unsigned char *mac)
+/* n = 0: to the CPU. */
+static void want_add(uint32_t pfx, int len, const struct path *p, int n)
 {
 	struct want *w;
 
@@ -290,9 +338,17 @@ static void want_add(uint32_t pfx, int len, int port, const unsigned char *mac)
 	w = &want[nwant++];
 	w->pfx = pfx;
 	w->len = len;
-	w->port = port;
-	if (mac)
-		memcpy(w->mac, mac, 6);
+	w->n = n;
+	if (n)
+		memcpy(w->p, p, sizeof(*p) * (size_t)n);
+}
+
+static void want_one(uint32_t pfx, int len, int port, const unsigned char *mac)
+{
+	struct path p = { .port = port };
+
+	memcpy(p.mac, mac, 6);
+	want_add(pfx, len, &p, 1);
 }
 
 static const struct neigh *neigh_find(uint32_t ip, int ifindex)
@@ -356,7 +412,7 @@ static void on_addr(struct nlmsghdr *h)
 			uint32_t ip;
 
 			memcpy(&ip, RTA_DATA(a), 4);
-			want_add(ntohl(ip), 32, -1, NULL);	/* our own: the CPU's */
+			want_add(ntohl(ip), 32, NULL, 0);	/* our own: the CPU's */
 		}
 }
 
@@ -385,14 +441,44 @@ static void on_neigh(struct nlmsghdr *h)
 		neighs[nneigh++] = n;
 }
 
+/*
+ * The paths of one gateway on one interface, or 0 if the chip can't take it:
+ * not a front-panel port, or the gateway not resolved yet. weight copies
+ * (rtnh_hops + 1) are added, so an uneven split stays uneven.
+ */
+static int path_add(struct path *p, int n, uint32_t gw, int oif, int weight)
+{
+	const struct neigh *nb;
+	int port, k;
+
+	if ((port = port_of_ifindex(oif)) < 0 || (nb = neigh_find(gw, oif)) == NULL)
+		return 0;
+	for (k = 0; k < weight; k++) {
+		if (n + k >= MAXPATH)
+			return 0;
+		p[n + k].port = port;
+		memcpy(p[n + k].mac, nb->mac, 6);
+	}
+	return weight;
+}
+
+/* Paths sorted, so the kernel's order never makes two groups of one set. */
+static int path_cmp(const void *a, const void *b)
+{
+	const struct path *x = a, *y = b;
+
+	if (x->port != y->port)
+		return x->port - y->port;
+	return memcmp(x->mac, y->mac, 6);
+}
+
 static void on_route(struct nlmsghdr *h)
 {
 	struct rtmsg *m = NLMSG_DATA(h);
-	struct rtattr *a = RTM_RTA(m);
-	int len = (int)RTM_PAYLOAD(h), oif = 0, have_gw = 0, multipath = 0;
+	struct rtattr *a = RTM_RTA(m), *mp = NULL;
+	int len = (int)RTM_PAYLOAD(h), oif = 0, have_gw = 0, n = 0, bad = 0;
 	uint32_t dst = 0, gw = 0;
-	const struct neigh *n;
-	int port;
+	struct path p[MAXPATH];
 
 	if (m->rtm_family != AF_INET || m->rtm_table != RT_TABLE_MAIN)
 		return;
@@ -405,23 +491,49 @@ static void on_route(struct nlmsghdr *h)
 		} else if (a->rta_type == RTA_OIF && RTA_PAYLOAD(a) == 4)
 			memcpy(&oif, RTA_DATA(a), 4);
 		else if (a->rta_type == RTA_MULTIPATH)
-			multipath = 1;
+			mp = a;
 	}
 	dst = ntohl(dst);
-	gw = ntohl(gw);
 
 	/*
-	 * Trapped: a route that is not unicast, has several paths (the chip
-	 * would be given one, silently), leaves by an interface that is not a
-	 * front-panel port, or is connected (its hosts come from the
-	 * neighbours), or whose gateway is not resolved yet.
+	 * Trapped: a route that is not unicast, is connected (its hosts come
+	 * from the neighbours), or has a path the chip can't take -- one that
+	 * leaves by an interface that is not a front-panel port, a gateway not
+	 * resolved yet, more than MAXPATH paths counting weights. Every path or
+	 * none: a route given part of its paths would quietly send their share
+	 * elsewhere.
 	 */
-	if (m->rtm_type != RTN_UNICAST || multipath || !have_gw ||
-	    (port = port_of_ifindex(oif)) < 0 || (n = neigh_find(gw, oif)) == NULL) {
-		want_add(dst, m->rtm_dst_len, -1, NULL);
+	if (m->rtm_type == RTN_UNICAST && mp != NULL) {
+		struct rtnexthop *nh = RTA_DATA(mp);
+		int left = (int)RTA_PAYLOAD(mp);
+
+		while (!bad && RTNH_OK(nh, left)) {
+			struct rtattr *na = RTNH_DATA(nh);
+			int nlen = nh->rtnh_len - (int)sizeof(*nh), got_gw = 0, k = 0;
+			uint32_t g = 0;
+
+			for (; RTA_OK(na, nlen); na = RTA_NEXT(na, nlen))
+				if (na->rta_type == RTA_GATEWAY && RTA_PAYLOAD(na) == 4) {
+					memcpy(&g, RTA_DATA(na), 4);
+					got_gw = 1;
+				}
+			if (!got_gw || !(k = path_add(p, n, ntohl(g), nh->rtnh_ifindex,
+						       nh->rtnh_hops + 1)))
+				bad = 1;
+			n += k;
+			left -= NLMSG_ALIGN(nh->rtnh_len);
+			nh = RTNH_NEXT(nh);
+		}
+	} else if (m->rtm_type == RTN_UNICAST && have_gw)
+		bad = !(n = path_add(p, 0, ntohl(gw), oif, 1));
+	else
+		bad = 1;
+	if (bad || n == 0) {
+		want_add(dst, m->rtm_dst_len, NULL, 0);
 		return;
 	}
-	want_add(dst, m->rtm_dst_len, port, n->mac);
+	qsort(p, (size_t)n, sizeof(*p), path_cmp);
+	want_add(dst, m->rtm_dst_len, p, n);
 }
 
 /* ----- reconcile ----------------------------------------------------------- */
@@ -468,7 +580,7 @@ void xcat_route_poll(void)
 		int port = port_of_ifindex(neighs[i].ifindex);
 
 		if (port >= 0)
-			want_add(neighs[i].ip, 32, port, neighs[i].mac);
+			want_one(neighs[i].ip, 32, port, neighs[i].mac);
 	}
 
 	pthread_mutex_lock(&lock);
@@ -477,16 +589,19 @@ void xcat_route_poll(void)
 	for (i = 0; i < nwant; i++) {
 		struct want *w = &want[i];
 		uint32_t mask = w->len ? ~0u << (32 - w->len) : 0;
-		int nh = NH_TRAP;
+		int nh = NH_TRAP, n = w->n;
 
 		w->pfx &= mask;
-		if (w->port >= 0 && (nh = nh_get(w->port, w->mac)) < 0)
+		if (n && (nh = nh_get(w->p, n)) < 0)
 			nh = NH_TRAP;		/* out of next hops: the kernel's */
+		if (nh == NH_TRAP)
+			n = 1;
 		if ((r = ent_find(w->pfx, w->len)) >= 0) {
 			if (ents[r].nh != nh) {
-				ltt_set(r, nh);
+				ltt_set(r, nh, n);
 				nh_put(ents[r].nh);
 				ents[r].nh = nh;
+				ents[r].n = n;
 			} else
 				nh_put(nh);	/* the entry already holds one */
 			ents[r].seen = 1;
@@ -497,9 +612,9 @@ void xcat_route_poll(void)
 			short_++;
 			continue;
 		}
-		ltt_set(r, nh);
+		ltt_set(r, nh, n);
 		tcam_set(r, w->pfx, w->len);
-		ents[r] = (struct ent){ w->pfx, w->len, nh, 1, 1 };
+		ents[r] = (struct ent){ w->pfx, w->len, nh, n, 1, 1 };
 		nent++;
 	}
 	for (r = 0; r < NENT; r++) {
@@ -536,7 +651,7 @@ void xcat_route_init(void)
 		for (c = 0; c < TCAM_COLS; c++)
 			tcam_invalidate(r, c);
 	nh_write(NH_TRAP);
-	ltt_set(DEFAULT_ROW, NH_TRAP);
+	ltt_set(DEFAULT_ROW, NH_TRAP, 1);
 	tcam_set(DEFAULT_ROW, 0, 0);
 
 	/* The router MAC base, from the first port's address: the taps share
@@ -552,6 +667,7 @@ void xcat_route_init(void)
 	if (s >= 0)
 		close(s);
 
+	wr(PKT_HASH, PKT_HASH_IP_L4);
 	set_ports(1);
 	enabled = 1;
 	printf("router       IPv4 in the chip: %d rows, ports %#010x\n", NENT,
@@ -560,6 +676,7 @@ void xcat_route_init(void)
 
 int xcat_route_enabled(void) { return enabled; }
 int xcat_route_capacity(void) { return enabled ? NENT : 0; }
+int xcat_route_max_paths(void) { return enabled ? MAXPATH : 0; }
 
 void xcat_route_dump(FILE *out)
 {
@@ -569,20 +686,27 @@ void xcat_route_dump(FILE *out)
 	fprintf(out, "{\"ok\":true,\"result\":[");
 	for (r = 0; r < NENT; r++) {
 		const struct ent *e = &ents[r];
-		int i;
+		int i, k;
 
 		if (!e->used)
 			continue;
-		fprintf(out, "%s{\"prefix\":\"%u.%u.%u.%u/%d\",\"intf\":%d,\"ecmp\":0,\"row\":%d",
+		fprintf(out, "%s{\"prefix\":\"%u.%u.%u.%u/%d\",\"intf\":%d,\"ecmp\":%d,\"row\":%d",
 			n++ ? "," : "", e->pfx >> 24, (e->pfx >> 16) & 0xff,
-			(e->pfx >> 8) & 0xff, e->pfx & 0xff, e->len, e->nh, r);
-		if (e->nh == NH_TRAP)
+			(e->pfx >> 8) & 0xff, e->pfx & 0xff, e->len, e->nh,
+			e->n > 1, r);
+		if (e->nh == NH_TRAP) {
 			fprintf(out, ",\"to\":\"cpu\"}");
-		else {
-			fprintf(out, ",\"port\":%d,\"mac\":\"", nhs[e->nh].port);
-			for (i = 0; i < 6; i++)
-				fprintf(out, "%02x%s", nhs[e->nh].mac[i], i < 5 ? ":" : "\"}");
+			continue;
 		}
+		fprintf(out, ",\"paths\":[");
+		for (k = 0; k < e->n; k++) {
+			const struct nh *h = &nhs[e->nh + k];
+
+			fprintf(out, "%s{\"port\":%d,\"mac\":\"", k ? "," : "", h->port);
+			for (i = 0; i < 6; i++)
+				fprintf(out, "%02x%s", h->mac[i], i < 5 ? ":" : "\"}");
+		}
+		fprintf(out, "]}");
 	}
 	fprintf(out, "]%s}\n", overflow ? ",\"partial\":true" : "");
 	pthread_mutex_unlock(&lock);

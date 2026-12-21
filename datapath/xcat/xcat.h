@@ -41,6 +41,7 @@ int         xcat_route_enabled(void);
 /* The chip's routes as the l3.routes answer; safe from the socket thread. */
 void        xcat_route_dump(FILE *out);
 int         xcat_route_capacity(void);
+int         xcat_route_max_paths(void);	/* ECMP width, 0 if none */
 
 void        xcat_sock_start(const char *path);
 

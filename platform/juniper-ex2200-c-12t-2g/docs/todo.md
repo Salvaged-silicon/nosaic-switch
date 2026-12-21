@@ -73,8 +73,15 @@ Not done:
   between an uplink and a copper port with nothing reaching the CPU. A route
   the chip can't take (connected, multipath, unresolved, off the front panel)
   traps to the CPU. A routed frame's source MAC is the base's top 36 bits plus
-  the egress VLAN id (measured in VLANs 1 and 1013), not the tap's MAC. Not done: IPv6, ECMP,
-  VLANs other than 1.
+  the egress VLAN id (measured in VLANs 1 and 1013), not the tap's MAC.
+  **ECMP: done**, up to 8 paths. A kernel route with three next hops is put in
+  the chip as a group of next hops: 64 pings split 23/20/21 over three ports
+  and 16 UDP flows 5/5/6, with nothing reaching the CPU. Removing one path's
+  neighbour sends the whole route to the kernel (all 64 forwarded there), and
+  restoring it puts the route back in the chip. The packet hash covers the
+  IP addresses and L4 ports (`0x0c000070`); at reset it covers only the MACs.
+  The kernel needs `CONFIG_IP_ROUTE_MULTIPATH`, which the armel defconfig
+  leaves off. Not done: IPv6, user VLANs.
 - **ge-0/1/0 receive works** (its neighbour answers).
 - **Port MTU.** Status reports it from the MAC's frame limit (1522 bytes at
   reset, so 1500); setting it is unsupported.
