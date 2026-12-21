@@ -95,6 +95,25 @@ func (h *STPHandler) SetSTP(
 	if maxAge != 0 && (maxAge < 6 || maxAge > 40) {
 		return nil, ToConnectError(fmt.Errorf("stp max_age %d must be 0 or 6..40 seconds: %w", maxAge, ErrInvalidArgument))
 	}
+	// IEEE 802.1D-2004 17.14 cross-timer constraint:
+	// 2 * (forward_delay - 1) >= max_age >= 2 * (hello_time + 1).
+	effHello := hello
+	if effHello == 0 {
+		effHello = 2
+	}
+	effFwd := fwdDelay
+	if effFwd == 0 {
+		effFwd = 15
+	}
+	effMaxAge := maxAge
+	if effMaxAge == 0 {
+		effMaxAge = 20
+	}
+	if effMaxAge < 2*(effHello+1) || 2*(effFwd-1) < effMaxAge {
+		return nil, ToConnectError(fmt.Errorf(
+			"stp timers violate IEEE 802.1D (2*(forward_delay-1) >= max_age >= 2*(hello_time+1)): hello=%d forward_delay=%d max_age=%d: %w",
+			effHello, effFwd, effMaxAge, ErrInvalidArgument))
+	}
 	if err := h.sw.SetSTP(switchapi.STPConfig{
 		Enabled:      cfg.GetEnabled(),
 		Priority:     prio,

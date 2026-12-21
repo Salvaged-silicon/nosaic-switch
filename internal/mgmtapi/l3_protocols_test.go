@@ -189,6 +189,9 @@ func TestL3AndProtocolServicesCRUDRolesAndValidation(t *testing.T) {
 	if _, err := stpCli.SetSTP(ctx, authReq(&mgmtv1.SetSTPRequest{Config: &mgmtv1.STPConfig{Enabled: true, MaxAge: 999999}}, adminTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("out-of-range STP max_age code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
+	if _, err := stpCli.SetSTP(ctx, authReq(&mgmtv1.SetSTPRequest{Config: &mgmtv1.STPConfig{Enabled: true, HelloTime: 10, MaxAge: 6}}, adminTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("cross-timer invalid STP (hello=10, max_age=6) code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
 	if _, err := stpCli.SetSTP(ctx, authReq(&mgmtv1.SetSTPRequest{
 		Config: &mgmtv1.STPConfig{Enabled: true, Priority: 4096, HelloTime: 2, ForwardDelay: 15, MaxAge: 20},
 	}, adminTok)); err != nil {
@@ -403,5 +406,49 @@ func TestL3ProtocolsUnsupportedCapsOverNosdSocket(t *testing.T) {
 	vxCli := mgmtv1connect.NewVXLANServiceClient(tsMem.Client(), tsMem.URL)
 	if _, err := vxCli.GetVXLAN(ctx, connect.NewRequest(&mgmtv1.GetVXLANRequest{})); connect.CodeOf(err) != connect.CodeUnimplemented {
 		t.Fatalf("VXLAN on mem switch: code = %v, want Unimplemented", connect.CodeOf(err))
+	}
+}
+
+type fakeUnparsedACLSwitch struct {
+	switchapi.Switch
+	entries []switchapi.ACLEntry
+}
+
+func (f *fakeUnparsedACLSwitch) ACLs() ([]switchapi.ACLEntry, error) {
+	return f.entries, nil
+}
+
+func TestListACLsUnparsedRuleFamilyAndFreeCount(t *testing.T) {
+	caps := mem.DefaultCaps()
+	caps.ACLEntries = 100
+	base := mem.New(mem.Config{Ports: 2, Caps: caps})
+	sw := &fakeUnparsedACLSwitch{
+		Switch: base,
+		entries: []switchapi.ACLEntry{
+			{Seq: 10, Text: "corrupt rule", Parsed: false, Installed: false, Error: "parse error"},
+			{Seq: 20, Text: "legacy installed", Parsed: false, Installed: true},
+		},
+	}
+
+	srv := NewServer(AuthConfig{Insecure: true})
+	RegisterPhase1(srv, Phase1Deps{System: SystemDeps{Switch: sw}})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	cli := mgmtv1connect.NewACLServiceClient(ts.Client(), ts.URL)
+	resp, err := cli.ListACLs(context.Background(), connect.NewRequest(&mgmtv1.ListACLsRequest{}))
+	if err != nil {
+		t.Fatalf("ListACLs: %v", err)
+	}
+	if len(resp.Msg.GetRules()) != 2 {
+		t.Fatalf("got %d rules, want 2", len(resp.Msg.GetRules()))
+	}
+	for _, r := range resp.Msg.GetRules() {
+		if r.GetParsed() || r.GetFamily() != 0 {
+			t.Fatalf("unparsed rule should report parsed=false family=0: %+v", r)
+		}
+	}
+	if resp.Msg.GetFree() != 99 {
+		t.Fatalf("free = %d, want 99 (installed unparsed rule must count toward headroom)", resp.Msg.GetFree())
 	}
 }

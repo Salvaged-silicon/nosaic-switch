@@ -120,7 +120,7 @@ func (h *FRRHandler) GetBGPSummary(
 	case "evpn", "l2vpn-evpn":
 		cmd = "show bgp l2vpn evpn summary json"
 	default:
-		return nil, ToConnectError(fmt.Errorf("unknown address_family %q (expected ipv4, ipv6, or evpn): %w", af, ErrInvalidArgument))
+		return nil, ToConnectError(fmt.Errorf("unknown address_family %q (expected ipv4, ipv6, or evpn): %w", req.Msg.GetAddressFamily(), ErrInvalidArgument))
 	}
 	out, err := h.deps.Exec(cmd)
 	if err != nil {

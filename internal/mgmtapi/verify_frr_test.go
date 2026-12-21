@@ -117,6 +117,42 @@ func TestSystemVerifyPortsRoutesAndDrift(t *testing.T) {
 		t.Fatalf("unexpected VerifyDrift: %+v", dResp.Msg)
 	}
 
+	// Malformed network.conf surfaces an error rather than silently treating
+	// desired state as empty.
+	srvBadNet := NewServer(AuthConfig{Insecure: true})
+	RegisterPhase1(srvBadNet, Phase1Deps{
+		System: SystemDeps{
+			Switch:             sw,
+			RunningNetworkConf: func() (string, error) { return "bogus_directive 123\n", nil },
+		},
+		FRR: FRRDeps{Available: func() bool { return false }},
+	})
+	tsBadNet := httptest.NewServer(srvBadNet.Handler())
+	defer tsBadNet.Close()
+	badNetCli := mgmtv1connect.NewSystemServiceClient(tsBadNet.Client(), tsBadNet.URL)
+	if _, err := badNetCli.VerifyDrift(ctx, connect.NewRequest(&mgmtv1.VerifyDriftRequest{})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("VerifyDrift with malformed network.conf: code = %v, want FailedPrecondition", connect.CodeOf(err))
+	}
+
+	// FRR exec error surfaces instead of falsely reporting every VNI missing.
+	srvBadFRR := NewServer(AuthConfig{Insecure: true})
+	RegisterPhase1(srvBadFRR, Phase1Deps{
+		System: SystemDeps{
+			Switch:             sw,
+			RunningNetworkConf: func() (string, error) { return "vlan 10\n", nil },
+		},
+		FRR: FRRDeps{
+			Available: func() bool { return true },
+			Exec:      func(...string) (string, error) { return "", fmt.Errorf("vtysh socket error") },
+		},
+	})
+	tsBadFRR := httptest.NewServer(srvBadFRR.Handler())
+	defer tsBadFRR.Close()
+	badFRRCli := mgmtv1connect.NewSystemServiceClient(tsBadFRR.Client(), tsBadFRR.URL)
+	if _, err := badFRRCli.VerifyDrift(ctx, connect.NewRequest(&mgmtv1.VerifyDriftRequest{})); err == nil {
+		t.Fatal("VerifyDrift with failing FRR.Exec should return an error, not false drift")
+	}
+
 	// Plain mem switch without ASICPorts/ASICRoutes returns CodeUnimplemented.
 	srvMem := NewServer(AuthConfig{Insecure: true})
 	RegisterPhase1(srvMem, Phase1Deps{System: SystemDeps{Switch: base}})
@@ -214,8 +250,8 @@ func TestFRRServicePresentAndAbsent(t *testing.T) {
 		t.Fatalf("GetFRRConfig = (%+v, %v)", cfgResp.Msg, err)
 	}
 
-	if _, err := cli.GetBGPSummary(ctx, authReq(&mgmtv1.GetBGPSummaryRequest{AddressFamily: "bogus"}, viewerTok)); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("bad address_family code = %v, want InvalidArgument", connect.CodeOf(err))
+	if _, err := cli.GetBGPSummary(ctx, authReq(&mgmtv1.GetBGPSummaryRequest{AddressFamily: " IPV4X "}, viewerTok)); connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), `" IPV4X "`) {
+		t.Fatalf("bad address_family err = %v, want InvalidArgument echoing raw value", err)
 	}
 	bgpResp, err := cli.GetBGPSummary(ctx, authReq(&mgmtv1.GetBGPSummaryRequest{AddressFamily: "ipv4"}, viewerTok))
 	if err != nil || bgpResp.Msg.GetLocalAs() != 65001 || len(bgpResp.Msg.GetPeers()) != 1 || bgpResp.Msg.GetPeers()[0].GetState() != "Established" {

@@ -31,8 +31,19 @@ func RegisterPhase1(srv *Server, deps Phase1Deps) {
 			return b.NetworkConf, nil
 		}
 	}
-	if deps.System.FRR.Available == nil && deps.System.FRR.Exec == nil {
-		deps.System.FRR = deps.FRR
+	// Merge Phase1Deps.FRR field-by-field so partial overrides on
+	// SystemDeps.FRR still inherit any remaining shared/mocked callbacks.
+	if deps.System.FRR.Available == nil {
+		deps.System.FRR.Available = deps.FRR.Available
+	}
+	if deps.System.FRR.Exec == nil {
+		deps.System.FRR.Exec = deps.FRR.Exec
+	}
+	if deps.System.FRR.RunningConfig == nil {
+		deps.System.FRR.RunningConfig = deps.FRR.RunningConfig
+	}
+	if deps.System.FRR.Configure == nil {
+		deps.System.FRR.Configure = deps.FRR.Configure
 	}
 
 	sysPath, sysHandler := mgmtv1connect.NewSystemServiceHandler(NewSystemHandler(deps.System), opts...)

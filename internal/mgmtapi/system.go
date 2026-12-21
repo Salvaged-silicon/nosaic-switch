@@ -253,7 +253,10 @@ func (h *SystemHandler) VerifyDrift(
 			return nil, ToConnectError(err)
 		}
 	}
-	desired, _ := controller.ParseNetworkConf(netText)
+	desired, warns := controller.ParseNetworkConf(netText)
+	if len(warns) > 0 {
+		return nil, ToConnectError(fmt.Errorf("parsing network.conf: %s: %w", strings.Join(warns, "; "), ErrFailedPrecondition))
+	}
 
 	vlans, err := h.deps.Switch.VLANs()
 	if err != nil {
@@ -267,11 +270,15 @@ func (h *SystemHandler) VerifyDrift(
 	}
 	var frrVNIs []frr.EVPNVNI
 	if h.deps.FRR.Available() {
-		if out, ferr := h.deps.FRR.Exec("show evpn vni json"); ferr == nil {
-			if parsed, perr := frr.ParseEVPNVNIs([]byte(out)); perr == nil {
-				frrVNIs = parsed
-			}
+		out, ferr := h.deps.FRR.Exec("show evpn vni json")
+		if ferr != nil {
+			return nil, ToConnectError(fmt.Errorf("querying FRR EVPN VNIs: %w", ferr))
 		}
+		parsed, perr := frr.ParseEVPNVNIs([]byte(out))
+		if perr != nil {
+			return nil, ToConnectError(fmt.Errorf("parsing FRR EVPN VNIs: %w", perr))
+		}
+		frrVNIs = parsed
 	}
 
 	drifts := controller.VerifyDrift(desired, vlans, vxlanCfg, frrVNIs)
