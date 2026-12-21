@@ -449,9 +449,22 @@ slotdev() {
     # magic, but falls back to the first that merely exists -- so a wrong
     # number lands on the data partition, fails to mount as squashfs, and looks
     # like a corrupt image rather than a bad lookup.
-    local n="" first=""
+    #
+    # ⚠ THE DISK THE DATA PARTITION IS ON GOES FIRST.
+    #
+    # Squashfs carries no label, so on a DOS disk this guess is how slots are
+    # found at all -- and /dev/sda is not always ours. The EX2200-C has two
+    # USB disks: its internal flash, which holds Junos and enumerates as sda,
+    # and the front-panel stick NOSaic was installed to, which is sdb. Guessing
+    # sda2 there lands on a FreeBSD slice, which fails to mount as squashfs
+    # and reads as a corrupt image. The data partition is found by its
+    # filesystem label wherever it is, and the slots were written beside it.
+    local n="" first="" datadisk="${DATA:-}"
+    while :; do
+        case "$datadisk" in *[0-9]) datadisk=${datadisk%?} ;; *) break ;; esac
+    done
     case "$1" in a) n=${SLOT_A_PART:-2} ;; b) n=${SLOT_B_PART:-3} ;; esac
-    for d in /dev/vda /dev/sda /dev/mmcblk0p; do
+    for d in $datadisk /dev/vda /dev/sda /dev/mmcblk0p; do
         [ -b "$d$n" ] || continue
         [ -n "$first" ] || first="$d$n"
         if [ "$(dd if="$d$n" bs=4 count=1 2>/dev/null)" = "hsqs" ]; then
