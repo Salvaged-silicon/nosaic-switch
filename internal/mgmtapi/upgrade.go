@@ -5,6 +5,7 @@ package mgmtapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,16 +51,13 @@ func classifyUpgradeErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	msg := strings.ToLower(err.Error())
 	switch {
-	case strings.Contains(msg, "not a squashfs"),
-		strings.Contains(msg, "unknown slot"):
+	case errors.Is(err, upgrade.ErrNotSquashfs),
+		errors.Is(err, upgrade.ErrUnknownSlot),
+		errors.Is(err, upgrade.ErrImageTooLarge):
 		return fmt.Errorf("%v: %w", err, ErrInvalidArgument)
-	case strings.Contains(msg, "no trial"),
-		strings.Contains(msg, "currently active"),
-		strings.Contains(msg, "active slot"),
-		strings.Contains(msg, "refusing to overwrite"),
-		strings.Contains(msg, "running slot"):
+	case errors.Is(err, upgrade.ErrNoTrial),
+		errors.Is(err, upgrade.ErrActiveSlot):
 		return fmt.Errorf("%v: %w", err, ErrFailedPrecondition)
 	}
 	return err
@@ -183,8 +181,15 @@ func (h *UpgradeHandler) UploadHandler() http.Handler {
 			return
 		}
 
-		// Check active-slot refusal before buffering tens of megabytes to disk.
-		if st, serr := upgrade.Status(d); serr == nil && st.Active == slot {
+		// Check active-slot refusal before buffering up to MaxUploadBytes
+		// (default 512 MiB) into a temporary file, failing closed if the slot
+		// state itself cannot be read.
+		st, serr := upgrade.Status(d)
+		if serr != nil {
+			writeHTTPError(w, ToConnectError(classifyUpgradeErr(serr)))
+			return
+		}
+		if st.Active == slot {
 			writeHTTPError(w, ToConnectError(fmt.Errorf("slot %s is currently active; refusing to overwrite the running slot: %w", slot, ErrFailedPrecondition)))
 			return
 		}
@@ -213,6 +218,10 @@ func (h *UpgradeHandler) UploadHandler() http.Handler {
 			return
 		}
 		if n > h.deps.MaxUploadBytes {
+			// Signal Connection: close before returning 413 so HTTP/1.1
+			// keep-alive clients/proxies read the JSON error cleanly instead
+			// of hitting a reset on the unread request remainder.
+			w.Header().Set("Connection", "close")
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			_, _ = fmt.Fprintf(w, `{"error":"image exceeds maximum upload size (%d bytes)"}`+"\n", h.deps.MaxUploadBytes)

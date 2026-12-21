@@ -182,3 +182,21 @@ func TestUpgradeServiceAndStreamingImageUpload(t *testing.T) {
 		t.Fatalf("CommitUpgrade(a) = (%+v, %v)", committed.Msg, err)
 	}
 }
+
+func TestClassifyUpgradeErrSentinels(t *testing.T) {
+	cases := []struct {
+		err  error
+		want connect.Code
+	}{
+		{upgrade.ErrUnknownSlot, connect.CodeInvalidArgument},
+		{upgrade.ErrNotSquashfs, connect.CodeInvalidArgument},
+		{upgrade.ErrImageTooLarge, connect.CodeInvalidArgument},
+		{upgrade.ErrActiveSlot, connect.CodeFailedPrecondition},
+		{upgrade.ErrNoTrial, connect.CodeFailedPrecondition},
+	}
+	for _, tc := range cases {
+		if got := connect.CodeOf(ToConnectError(classifyUpgradeErr(tc.err))); got != tc.want {
+			t.Errorf("classifyUpgradeErr(%v) code = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
