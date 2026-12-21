@@ -147,6 +147,13 @@ func (u uboot) wrapLegacy(img Image, outDir string, log io.Writer) (string, erro
 		{"the kernel (u_boot_load)", load, load + uint64(len(zimage)+len(tree))},
 		{"the initramfs (u_boot_ramdisk_addr)", rd, end},
 	}
+	// An installed switch reads the whole second half of partition 1 to the
+	// ramdisk address, not just the initramfs, so all of that has to be clear.
+	installing := !img.RAMBoot && img.Disk != "" && img.FITMiB > 0
+	if installing && img.FITMiB > 0 {
+		spans[2] = span{"the initramfs read window (u_boot_ramdisk_addr + fit_mib/2)",
+			rd, rd + uint64(img.FITMiB)*1024*1024/2}
+	}
 	for i := range spans {
 		for j := i + 1; j < len(spans); j++ {
 			a, b := spans[i], spans[j]
@@ -179,6 +186,11 @@ bootm %s
 		return "", err
 	}
 	fmt.Fprintf(log, "    %s\n    %s\n    %s\n", out, rdOut, notesPath)
+	if installing {
+		if err := u.installLegacy(img, out, rdOut, outDir, log); err != nil {
+			return "", err
+		}
+	}
 	return out, nil
 }
 

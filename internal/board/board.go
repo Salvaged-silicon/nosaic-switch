@@ -92,6 +92,18 @@ type Board struct {
 	// guess would be wrong on every board but the one it was written for.
 	UBootNOSBootCmd string `yaml:"u_boot_nos_bootcmd"`
 
+	// UBootNOSBootVar is the environment variable the firmware actually
+	// honours as its boot command, for a firmware that does not let bootcmd
+	// be changed. Empty means bootcmd.
+	//
+	// Juniper's U-Boot on the EX2200-C is the case: it rebuilds bootcmd at
+	// every boot as "<bootcmd.prior>; bootelf $loadaddr", so a saved bootcmd
+	// is gone at the next power-on and the vendor OS boots instead, with no
+	// error. Setting bootcmd.prior is honoured, and leaves the vendor's own
+	// boot behind it as the fallback. Only read for a legacy-uImage install,
+	// whose installer prints the commands rather than writing them.
+	UBootNOSBootVar string `yaml:"u_boot_nos_bootvar"`
+
 	UBootFDTAddr     string `yaml:"u_boot_fdt_addr"`
 	UBootRamdiskAddr string `yaml:"u_boot_ramdisk_addr"`
 
@@ -432,8 +444,23 @@ func (b *Board) Validate(root string) []string {
 			bad("u_boot_image is legacy, so u_boot_ramdisk_addr is required: " +
 				"the device tree names it as where the initramfs is")
 		}
+		// An installed legacy image keeps its kernel and initramfs in the raw
+		// first partition, half of it each, so firmware that reads blocks and
+		// not files can load them. Without that partition there is nowhere
+		// for them to go and the disk image installs a switch that boots
+		// nothing.
+		if b.FITMiB > 0 && b.PartTable() != "dos" {
+			bad("fit_mib needs partition_table: dos; a raw boot partition is only laid out on a DOS table")
+		}
+		if b.UBootNOSBootCmd != "" {
+			bad("u_boot_nos_bootcmd is generated for a legacy uImage, from where the disk " +
+				"layout puts the kernel and initramfs; leave it unset")
+		}
 	default:
 		bad("u_boot_image is %q; it is fit or legacy", b.UBootImage)
+	}
+	if b.UBootNOSBootVar != "" && b.UBootImage != "legacy" {
+		bad("u_boot_nos_bootvar is read only for a legacy-uImage install (u_boot_image: legacy)")
 	}
 
 	// The axes are directories. A board naming one that does not exist is a

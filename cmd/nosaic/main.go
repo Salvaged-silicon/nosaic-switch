@@ -535,6 +535,7 @@ func buildImage(root, boardID, profileOverride string, ramBoot, allowStale bool)
 		Kernel: res.Kernel, Initramfs: res.Initramfs,
 		Squashfs: res.Squashfs, Disk: res.Disk,
 		FIT: netboot, FITOffset: res.FITOffset, NOSBootCmd: b.UBootNOSBootCmd,
+		FITMiB: b.FITMiB, NOSBootVar: b.UBootNOSBootVar,
 		Board: b.ID, Arch: a.ID, Version: version.Version,
 		DTB:       dtb,
 		UBootArch: b.UBootArch, UBootLoad: b.UBootLoad, UBootEntry: b.UBootEntry,
