@@ -67,6 +67,7 @@ message TransceiverModule {
   int32 cage = 1;
   bool present = 2;
   string kind = 3;
+  // SFF-8024 byte 0; only meaningful when present is true.
   uint32 identifier = 4;
   string vendor = 5;
   string part_number = 6;

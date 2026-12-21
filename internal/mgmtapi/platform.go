@@ -171,11 +171,13 @@ func (h *PlatformHandler) ListTransceivers(
 		for cage := start; cage <= end; cage++ {
 			mod, merr := platformhal.ReadModule(optics, cage, includeID)
 			if merr != nil {
+				// Leave Identifier unset when Present is false: SFF-8024 0x00
+				// is a defined code ("unknown") and should not be populated on
+				// a failed read.
 				resp.Modules = append(resp.Modules, &mgmtv1.TransceiverModule{
-					Cage:       int32(cage),
-					Present:    false,
-					Identifier: uint32(mod.Identifier),
-					Error:      merr.Error(),
+					Cage:    int32(cage),
+					Present: false,
+					Error:   merr.Error(),
 				})
 				continue
 			}

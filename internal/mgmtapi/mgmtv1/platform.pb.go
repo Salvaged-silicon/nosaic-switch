@@ -482,20 +482,21 @@ func (x *OpticalLane) GetTxPowerOk() bool {
 }
 
 type TransceiverModule struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Cage              int32                  `protobuf:"varint,1,opt,name=cage,proto3" json:"cage,omitempty"`
-	Present           bool                   `protobuf:"varint,2,opt,name=present,proto3" json:"present,omitempty"`
-	Kind              string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
-	Identifier        uint32                 `protobuf:"varint,4,opt,name=identifier,proto3" json:"identifier,omitempty"`
-	Vendor            string                 `protobuf:"bytes,5,opt,name=vendor,proto3" json:"vendor,omitempty"`
-	PartNumber        string                 `protobuf:"bytes,6,opt,name=part_number,json=partNumber,proto3" json:"part_number,omitempty"`
-	SerialNumber      string                 `protobuf:"bytes,7,opt,name=serial_number,json=serialNumber,proto3" json:"serial_number,omitempty"`
-	TempMillidegreesC int32                  `protobuf:"varint,8,opt,name=temp_millidegrees_c,json=tempMillidegreesC,proto3" json:"temp_millidegrees_c,omitempty"`
-	TempOk            bool                   `protobuf:"varint,9,opt,name=temp_ok,json=tempOk,proto3" json:"temp_ok,omitempty"`
-	VccMv             int32                  `protobuf:"varint,10,opt,name=vcc_mv,json=vccMv,proto3" json:"vcc_mv,omitempty"`
-	VccOk             bool                   `protobuf:"varint,11,opt,name=vcc_ok,json=vccOk,proto3" json:"vcc_ok,omitempty"`
-	Lanes             []*OpticalLane         `protobuf:"bytes,12,rep,name=lanes,proto3" json:"lanes,omitempty"`
-	Error             string                 `protobuf:"bytes,13,opt,name=error,proto3" json:"error,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Cage    int32                  `protobuf:"varint,1,opt,name=cage,proto3" json:"cage,omitempty"`
+	Present bool                   `protobuf:"varint,2,opt,name=present,proto3" json:"present,omitempty"`
+	Kind    string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
+	// SFF-8024 byte 0; only meaningful when present is true.
+	Identifier        uint32         `protobuf:"varint,4,opt,name=identifier,proto3" json:"identifier,omitempty"`
+	Vendor            string         `protobuf:"bytes,5,opt,name=vendor,proto3" json:"vendor,omitempty"`
+	PartNumber        string         `protobuf:"bytes,6,opt,name=part_number,json=partNumber,proto3" json:"part_number,omitempty"`
+	SerialNumber      string         `protobuf:"bytes,7,opt,name=serial_number,json=serialNumber,proto3" json:"serial_number,omitempty"`
+	TempMillidegreesC int32          `protobuf:"varint,8,opt,name=temp_millidegrees_c,json=tempMillidegreesC,proto3" json:"temp_millidegrees_c,omitempty"`
+	TempOk            bool           `protobuf:"varint,9,opt,name=temp_ok,json=tempOk,proto3" json:"temp_ok,omitempty"`
+	VccMv             int32          `protobuf:"varint,10,opt,name=vcc_mv,json=vccMv,proto3" json:"vcc_mv,omitempty"`
+	VccOk             bool           `protobuf:"varint,11,opt,name=vcc_ok,json=vccOk,proto3" json:"vcc_ok,omitempty"`
+	Lanes             []*OpticalLane `protobuf:"bytes,12,rep,name=lanes,proto3" json:"lanes,omitempty"`
+	Error             string         `protobuf:"bytes,13,opt,name=error,proto3" json:"error,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }

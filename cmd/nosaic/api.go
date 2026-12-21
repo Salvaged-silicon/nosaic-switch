@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/salvaged-silicon/nosaic-switch/internal/board"
 	"github.com/salvaged-silicon/nosaic-switch/internal/config"
 	"github.com/salvaged-silicon/nosaic-switch/internal/controller"
 	"github.com/salvaged-silicon/nosaic-switch/internal/health"
@@ -247,17 +249,7 @@ func apiRunCmd(args []string) error {
 				},
 			},
 			Platform: mgmtapi.PlatformDeps{
-				OpenHAL: func() (platformhal.HAL, func() error, error) {
-					hal, _, err := openBoardHAL("")
-					if err != nil {
-						return nil, nil, fmt.Errorf("%v: %w", err, platformhal.ErrUnsupported)
-					}
-					var closeFn func() error
-					if c, ok := hal.(interface{ Close() error }); ok {
-						closeFn = c.Close
-					}
-					return hal, closeFn, nil
-				},
+				OpenHAL: openAPIPlatformHAL,
 			},
 		})
 		return srv.Handler()
@@ -266,6 +258,29 @@ func apiRunCmd(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	return mgmtapi.SuperviseFrom(ctx, config.ImageDir, siteDir, tokensPath, build, interval, os.Stdout)
+}
+
+// openAPIPlatformHAL opens the running board's platform HAL for PlatformService.
+// Only an absent /etc/nosaic/board.yml (off-switch runs) or a board declaring
+// no platform_hal.driver (wrapped by platformhal.Open) maps to ErrUnsupported;
+// corrupt board metadata and real PCI/I2C/SMBus errors propagate untouched.
+func openAPIPlatformHAL() (platformhal.HAL, func() error, error) {
+	b, err := board.Load(installedBoardFile)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, fmt.Errorf("no installed board file %s: %w", installedBoardFile, platformhal.ErrUnsupported)
+		}
+		return nil, nil, fmt.Errorf("loading %s: %w", installedBoardFile, err)
+	}
+	hal, _, err := openFor(b)
+	if err != nil {
+		return nil, nil, err
+	}
+	var closeFn func() error
+	if c, ok := hal.(interface{ Close() error }); ok {
+		closeFn = c.Close
+	}
+	return hal, closeFn, nil
 }
 
 func showAPICmd(w *tabwriter.Writer) error {
