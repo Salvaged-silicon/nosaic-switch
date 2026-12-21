@@ -33,6 +33,7 @@
 #include <sys/un.h>
 
 #include <bcm/error.h>
+#include <bcm/l2.h>
 #include <bcm/port.h>
 #include <bcm/stat.h>
 #include <bcm/stg.h>
@@ -475,6 +476,71 @@ static int cpu_counters_reply(FILE *out, const char *name)
  * LAGs, switchapi 1.3. The member list is the one array any request carries,
  * "ports":["swp1","swp2"]; absent is empty.
  */
+
+/*
+ * l2.fdb: the MAC table, in the contract's terms (switchapi.FDBEntry: MAC,
+ * VLAN, Port, Static), as the FM6000 reports it. A port is named by its tap,
+ * a LAG member by its LAG; an entry on a port with no tap (the CPU's own
+ * addresses) is not an FDB entry and is left out. Built whole before it is
+ * written, so a traverse that fails part-way doesn't leave half a reply.
+ */
+struct fdb_walk {
+	FILE *m;
+	int   n;
+};
+
+static int fdb_one(int unit, bcm_l2_addr_t *a, void *arg)
+{
+	struct fdb_walk *w = arg;
+	const char *port = NULL, *name;
+	int i, p;
+
+	(void)unit;
+	if (a->mac[0] & 1)				/* a group address */
+		return BCM_E_NONE;
+	if (a->flags & BCM_L2_TRUNK_MEMBER) {
+		int k = nosaic_lag_of_tid(a->tgid);
+
+		if (k > 0)
+			port = nosaic_lag_name(k);
+	} else {
+		for (i = 0; i < nosaic_tap_count() && port == NULL; i++)
+			if (nosaic_tap_info(i, &name, &p, NULL, NULL, NULL) == 0 &&
+			    p == a->port)
+				port = name;
+	}
+	if (port == NULL)
+		return BCM_E_NONE;
+	fprintf(w->m, "%s{\"MAC\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"VLAN\":%d,"
+		"\"Port\":\"%s\",\"Static\":%s}",
+		w->n++ ? "," : "", a->mac[0], a->mac[1], a->mac[2], a->mac[3],
+		a->mac[4], a->mac[5], (int)a->vid, port,
+		a->flags & BCM_L2_STATIC ? "true" : "false");
+	return BCM_E_NONE;
+}
+
+static void query_fdb(FILE *out)
+{
+	struct fdb_walk w = { NULL, 0 };
+	char *buf = NULL;
+	size_t len = 0;
+	int rv;
+
+	if ((w.m = open_memstream(&buf, &len)) == NULL) {
+		reply(out, -1, "out of memory");
+		return;
+	}
+	fputs("{\"ok\":true,\"result\":[", w.m);
+	rv = bcm_l2_traverse(query_unit, fdb_one, &w);
+	fputs("]}\n", w.m);
+	fclose(w.m);
+	if (rv == BCM_E_NONE)
+		fwrite(buf, 1, len, out);
+	else
+		reply(out, -1, bcm_errmsg(rv));
+	free(buf);
+}
+
 static int handle_lag(FILE *out, const char *req)
 {
 	char op[32], name[64], err[160], buf[16][32];
@@ -517,6 +583,9 @@ static int handle_lag(FILE *out, const char *req)
 		rv = nosaic_lag_del(name, err, sizeof(err));
 	} else if (strcmp(op, "stp") == 0) {
 		nosaic_rstp_query(out);
+		return 1;
+	} else if (strcmp(op, "l2.fdb") == 0) {
+		query_fdb(out);
 		return 1;
 	} else if (strcmp(op, "mac.aging.set") == 0) {
 		rv = nosaic_tap_aging_set(query_unit, req_int(req, "seconds", 300), err, sizeof(err));
@@ -908,8 +977,8 @@ static void handle(FILE *out, const char *req)
 		 * "VLANs":true while every vlan.* request fell through to
 		 * "unsupported" -- the capability model's one rule broken the
 		 * other way round from ECMP. They are real now (vlan.c), and so
-		 * are SVIs. L2Learning stays false: the chip learns, but l2.fdb
-		 * is not served, and the capability is about the call.
+		 * are SVIs. L2Learning: the chip learns, and l2.fdb lists it
+		 * (query_fdb).
 		 */
 		int active_ports = 0;
 
@@ -919,7 +988,7 @@ static void handle(FILE *out, const char *req)
 		fprintf(out,
 			"{\"ok\":true,\"result\":{\"Contract\":\"1.15\","
 			"\"Driver\":\"%s\",\"MaxPorts\":%d,\"VLANs\":true,"
-			"\"MaxVLANs\":4094,\"SVIs\":true,\"L2Learning\":false,\"L3\":true,"
+			"\"MaxVLANs\":4094,\"SVIs\":true,\"L2Learning\":true,\"L3\":true,"
 			"\"MaxV4\":%d,\"ECMP\":%s,\"MaxECMP\":%d,"
 			"\"ACL\":%s,\"ACLEntries\":%d,"
 			"\"ACL6\":%s,\"ACL6Entries\":%d,"
