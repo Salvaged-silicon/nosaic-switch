@@ -25,6 +25,7 @@
  *                   VLANs. Group 0 is the service VLANs', all 0, as reset.
  *   Bridge port 0   0x02000000 + port * 0x1000, [21] ingress filtering: a
  *                   frame tagged for a VLAN the port is not in is dropped.
+ *                   Off as reset, which bridges it; on for every port here.
  *   Bridge port 1   0x02000010 + port * 0x1000, [22:21] accepted frames: 0
  *                   all, 1 tagged only, 2 untagged only.
  *   BPDUs           trapped to the CPU by the reserved-multicast command for
@@ -164,12 +165,19 @@ static void stg_set(int port, int state)
 }
 
 /* A port's ingress as its memberships say, and in or out of its service
- * VLAN. */
+ * VLAN. xcat_vlan_start() applies it to every port first. */
 static void port_apply(int port)
 {
 	int sw = nvlans_of[port] > 0;
 
-	rmw(BRG_PORT0(port), BRG_INGRESS_FILT, sw ? BRG_INGRESS_FILT : 0);
+	/*
+	 * Ingress filtering always, routed too. A port without it bridges
+	 * frames tagged for any VLAN that exists. A routed port taken out of a
+	 * VLAN, still cabled to a trunk carrying that VLAN, then fed the VLAN
+	 * from outside the spanning tree: the first loop test on the switch
+	 * stormed through exactly that (findings/213).
+	 */
+	rmw(BRG_PORT0(port), BRG_INGRESS_FILT, BRG_INGRESS_FILT);
 	rmw(BRG_PORT1(port), BRG_ACCEPT_MASK, sw && !native_of[port] ? BRG_ACCEPT_TAGGED : 0);
 	if (sw && native_of[port])
 		xcat_port_pvid(port, native_of[port]);
@@ -258,6 +266,13 @@ void xcat_vlan_start(void)
 	stg_write();
 	pthread_mutex_unlock(&stg_lock);
 	nosaic_rstp_start_host(&rstp_host, STG_USER);
+	for (p = 0; p < nosaic_tap_count(); p++) {
+		int port = -1;
+
+		if (nosaic_tap_info(p, NULL, &port, NULL, NULL, NULL) == 0 && port >= 0 &&
+		    port < NPORT)
+			rmw(BRG_PORT0(port), BRG_INGRESS_FILT, BRG_INGRESS_FILT);
+	}
 }
 
 /* ----- the contract ------------------------------------------------------- */
