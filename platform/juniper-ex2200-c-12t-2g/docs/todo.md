@@ -59,9 +59,13 @@ operation answers unsupported, which the controller tolerates.
 Not done:
 - **VLANs other than 1, learning and aging policy, counters, STP/LACP/LLDP to
   the CPU.** The chip bridges every front-panel port in VLAN 1 by itself.
-- **Routing in the chip.** The xCat has a router engine; nothing programs
-  it, so every routed packet goes through the CPU and back. The capability
-  model reports routing unsupported.
+- **Routing in the chip: IPv4 done** (`datapath/xcat/route.c`). The kernel's
+  main table is mirrored once a second, and a TTL-2 test routes 50 of 50 both ways
+  between an uplink and a copper port with nothing reaching the CPU. A route
+  the chip can't take (connected, multipath, unresolved, off the front panel)
+  traps to the CPU. Not done: IPv6, ECMP, VLANs other than 1, and the source MAC's
+  low byte (the base is programmed, but which register supplies the last byte is
+  unmeasured).
 - **Port MTU.** Status reports it from the MAC's frame limit (1522 bytes at
   reset, so 1500); setting it is unsupported.
 - **The interrupt.** The CPU port is polled every 500 µs.
@@ -71,13 +75,11 @@ Not done:
   so one loop (a cable, or a PHY in loopback) floods the whole domain. Its
   neighbours then see their own frames come back. Needs BPDUs to the CPU and
   the common RSTP, or ports kept out of VLAN 1 until configured.
-- **VLAN 1 member bit for port 27 is wrong.** `vlan1_add_untagged` sets entry
-  bit `24+2*port`. For port 27 that is bit 78, the VLAN's IPv4
-  unicast route enable. The GPL layout puts port 27's member bit at bit 104.
-- **Taps can come up admin-down** after a cold boot, until `ip link set up`.
-  The cause isn't known yet.
-- **Router source MAC.** The router-MAC base is left at reset, so frames the
-  chip routes would carry `00:00:00:00:00:01`. Program it with route support.
+- **What gates port 27's flooding** is open. Its VLAN pair is now written at
+  the GPL's bit 104 instead of 78 (the route enable), but measured,
+  clearing either bit or both still floods to port 27.
+- `nosaic verify routes` reports the router's own-address traps as "in the chip
+  only".
 
 Found here, outside this board:
 - `datapath/common/l3sync.c` keys IPv6 hosts on the address alone. A

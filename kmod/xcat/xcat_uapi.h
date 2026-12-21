@@ -28,7 +28,7 @@
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
-#define XCAT_ABI_VERSION 2
+#define XCAT_ABI_VERSION 3
 
 struct xcat_reg {
 	__u32 addr;		/* chip address, e.g. 0x0a800010 */
@@ -50,10 +50,19 @@ struct xcat_smi {
 /* A static FDB entry sending frames for mac in VLAN vid to the CPU (port 63),
  * as the GPL HAL's setCPUAddressInMACTAble writes one. Without it a frame
  * addressed to an interface's own MAC is bridged as unknown unicast and never
- * reaches the CPU: ARP works, everything after it does not. */
+ * reaches the CPU: ARP works, everything after it does not.
+ *
+ * XCAT_FDB_ROUTE makes it a router MAC: the DA-route bit set (the GPL HAL's
+ * mvBrgTeachNewAddress, message word 2 bit 30), so the router engine looks
+ * up IPv4 frames sent to it, and the DA command forward rather than trap,
+ * since a trap takes the frame to the CPU ahead of the router. Frames the
+ * router does not take still reach the CPU, by the entry's port. */
+#define XCAT_FDB_ROUTE 1u
+
 struct xcat_fdb {
 	__u8  mac[6];
 	__u16 vid;
+	__u32 flags;		/* XCAT_FDB_* */
 };
 
 struct xcat_pkt {

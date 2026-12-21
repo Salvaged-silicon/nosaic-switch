@@ -31,6 +31,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <net/if.h>
+#include <net/if_arp.h>
 #include <linux/if_tun.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -151,11 +152,24 @@ static int init(unsigned what)
 #define DEVNUM            0
 #define BRIDGE_GLOBAL0    0x02040000	/* [7] ARP broadcast: mirror to CPU */
 #define CASCADE_CFG       0x0f000004	/* bit P: stacking port P (24-27) is a cascade port */
-#define VLAN1_ENTRY       0x0a200020	/* two bits per port from word 0 bit 24 */
+#define VLAN1_ENTRY       0x0a200020
+
+/*
+ * A port's two bits in a VLAN entry, per the GPL HAL's VLAN table layout:
+ * from bit 24 two per port, except port 27, whose pair is at bit 104
+ * (PORT27_VLAN_MEMBER_BIT). 24 + 2*27 = 78 is not port 27's: it is the
+ * VLAN's IPv4 unicast route enable, which the router code owns. Measured:
+ * clearing either 78 or 104 in VLAN 1 leaves port 27 flooded to, so this
+ * does not decide port 27's flooding by itself; it is the GPL's bit.
+ */
+static int vlan_port_bit(int port)
+{
+	return port == 27 ? 104 : 24 + 2 * port;
+}
 
 static void vlan1_add_untagged(int port)
 {
-	int bit = 24 + 2 * port;
+	int bit = vlan_port_bit(port);
 
 	rmw(VLAN1_ENTRY + 4 * (bit / 32), 3u << (bit % 32), 1u << (bit % 32));
 }
@@ -342,6 +356,64 @@ static struct tap taps[MAXTAP];
 static int ntap, tap_of_port[64];
 static unsigned long st_unmapped;
 
+/*
+ * A stable address and the interface up, as tapbridge.c does for the
+ * Broadcom boards: 02, the low four bytes of the switch's own address
+ * (tap_mac_base, else /run/nosaic/base_mac), then 0x50 + the tap's index.
+ * Left to the tun driver the address is random each boot, which would move
+ * the router's MAC under its neighbours; and a tap left down drops every frame
+ * written to it, which looks exactly like a dead datapath.
+ */
+static void tap_address(struct tap *t, int index)
+{
+	const char *base = nosaic_props_get("tap_mac_base");
+	static char derived[32];
+	static int warned;
+	unsigned b[6];
+	struct ifreq ifr;
+	int s = socket(AF_INET, SOCK_DGRAM, 0);
+
+	if (s < 0)
+		return;
+	if (base == NULL) {
+		FILE *f = fopen("/run/nosaic/base_mac", "r");
+
+		if (f != NULL) {
+			if (fgets(derived, sizeof(derived), f) != NULL)
+				base = derived;
+			fclose(f);
+		}
+	}
+	memset(&ifr, 0, sizeof(ifr));
+	snprintf(ifr.ifr_name, IFNAMSIZ, "%s", t->name);
+	ifr.ifr_hwaddr.sa_family = ARPHRD_ETHER;
+	ifr.ifr_hwaddr.sa_data[0] = 0x02;
+	if (base != NULL && sscanf(base, "%x:%x:%x:%x:%x:%x",
+				   &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
+		ifr.ifr_hwaddr.sa_data[1] = (char)b[2];
+		ifr.ifr_hwaddr.sa_data[2] = (char)b[3];
+		ifr.ifr_hwaddr.sa_data[3] = (char)b[4];
+		ifr.ifr_hwaddr.sa_data[4] = (char)b[5];
+	} else if (!warned) {
+		warned = 1;
+		fprintf(stderr, TAG ": no tap_mac_base and nothing in /run/nosaic/base_mac, "
+			"so tap addresses are 02:00:00:00:00:xx, the same on every NOSaic "
+			"switch\n");
+	}
+	ifr.ifr_hwaddr.sa_data[5] = (char)(0x50 + index);
+	if (ioctl(s, SIOCSIFHWADDR, &ifr) < 0)
+		fprintf(stderr, TAG ": %s: address: %s\n", t->name, strerror(errno));
+
+	memset(&ifr, 0, sizeof(ifr));
+	snprintf(ifr.ifr_name, IFNAMSIZ, "%s", t->name);
+	if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
+		ifr.ifr_flags |= IFF_UP;
+		if (ioctl(s, SIOCSIFFLAGS, &ifr) < 0)
+			fprintf(stderr, TAG ": %s: up: %s\n", t->name, strerror(errno));
+	}
+	close(s);
+}
+
 static int tap_open(struct tap *t)
 {
 	struct ifreq ifr;
@@ -367,6 +439,7 @@ static int tap_open(struct tap *t)
 	t->fd = fd;
 	t->carrier = -1;
 	t->admin = 1;			/* bring_up() left every port up */
+	tap_address(t, ntap);
 	return 0;
 }
 
@@ -415,6 +488,9 @@ static void sync_fdb(void)
 	for (i = 0; i < ntap; i++) {
 		struct ifreq ifr;
 		struct xcat_fdb e = { .vid = 1 };
+
+		if (xcat_route_enabled())
+			e.flags = XCAT_FDB_ROUTE;
 
 		memset(&ifr, 0, sizeof(ifr));
 		memcpy(ifr.ifr_name, taps[i].name, IFNAMSIZ);	/* both IFNAMSIZ, NUL-ended */
@@ -502,6 +578,7 @@ static int serve(void)
 		if (now != last) {
 			sync_fdb();
 			sync_carrier();
+			xcat_route_poll();
 			last = now;
 		}
 		if (dump) {
@@ -608,6 +685,24 @@ int xcat_port_set_admin(int i, int up)
 	return 0;
 }
 
+int xcat_reg_write(uint32_t addr, uint32_t val)
+{
+	struct xcat_reg r = { .addr = addr, .val = val };
+
+	return ioctl(xfd, XCAT_IOC_REG_WRITE, &r) < 0 ? -errno : 0;
+}
+
+uint32_t xcat_port_route_mask(void)
+{
+	uint32_t m = 0;
+	int i;
+
+	for (i = 0; i < ntap; i++)
+		if (taps[i].port < 32)
+			m |= 1u << taps[i].port;
+	return m;
+}
+
 int xcat_reg_read(uint32_t addr, uint32_t *val)
 {
 	struct xcat_reg r = { .addr = addr };
@@ -675,5 +770,11 @@ int main(int argc, char **argv)
 	if (ntap == 0)
 		printf("taps         none declared; no port is on the Linux stack\n"
 		       "             (add tap_<name>=<asic port> to have one)\n");
+	else {
+		/* The router first: the FDB entries for the taps' MACs are
+		 * written as router MACs once it is on. */
+		xcat_route_init();
+		sync_fdb();
+	}
 	return serve() == 0 ? 0 : 1;
 }

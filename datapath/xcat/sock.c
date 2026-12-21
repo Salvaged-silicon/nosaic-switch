@@ -84,13 +84,14 @@ static void capabilities(FILE *out)
 		"\"VirtualGateway\":false,\"VirtualGateway6\":false,"
 		"\"MACAging\":false,\"QinQ\":false,"
 		"\"L2Learning\":false,\"MaxFDB\":0,"
-		"\"L3\":false,\"MaxV4\":0,\"MaxV6\":0,\"IPv6\":false,"
+		"\"L3\":%s,\"MaxV4\":%d,\"MaxV6\":0,\"IPv6\":false,"
 		"\"ECMP\":false,\"MaxECMP\":0,"
 		"\"ACL\":false,\"ACLSlices\":0,\"ACLEntries\":0,"
 		"\"ACL6\":false,\"ACL6Entries\":0,"
 		"\"Counters\":false,\"SFP\":false,\"Breakout\":false,"
 		"\"VXLAN\":false,\"CPUCounters\":false}}\n",
-		xcat_nports());
+		xcat_nports(), xcat_route_enabled() ? "true" : "false",
+		xcat_route_capacity());
 }
 
 static void ports(FILE *out)
@@ -191,6 +192,8 @@ static void answer(FILE *out, const char *req)
 		port_admin(out, req);
 	else if (!strcmp(op, "asic.reg"))
 		asic_reg(out, req);
+	else if (!strcmp(op, "l3.routes"))
+		xcat_route_dump(out);
 	else
 		unsupported(out, op);
 }

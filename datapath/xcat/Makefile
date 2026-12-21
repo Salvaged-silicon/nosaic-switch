@@ -15,7 +15,7 @@ CFLAGS  += -Wall -Wextra -Wno-unused-parameter
 CFLAGS  += -I../common
 LDFLAGS ?=
 
-OBJS = main.o sock.o ../common/props.o
+OBJS = main.o sock.o route.o ../common/props.o
 LDLIBS += -lpthread
 
 all: nosd-xcat
@@ -28,6 +28,7 @@ nosd-xcat: $(OBJS)
 
 main.o: main.c xcat.h xcat_uapi.h ../common/props.h
 sock.o: sock.c xcat.h
+route.o: route.c xcat.h
 ../common/props.o: ../common/props.c ../common/props.h
 
 strip: nosd-xcat

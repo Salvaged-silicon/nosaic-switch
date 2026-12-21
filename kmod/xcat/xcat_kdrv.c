@@ -141,7 +141,7 @@ struct xcat {
 	u8 frame[BUFSZ + 4];		/* rx_lock */
 	u8 txframe[BUFSZ + DSA_LEN];	/* tx_lock */
 
-	unsigned long st_rx, st_tx, st_not_to_cpu, st_short, st_txfull,
+	unsigned long st_rx, st_tx, st_not_to_cpu, st_fwd, st_short, st_txfull,
 		      st_rxq_restart;
 };
 
@@ -309,6 +309,7 @@ static int xcat_init_sdma(struct xcat *x)
 #define FDB_MSG_CTRL_REG 0x06000050
 #define CPU_PORT         63
 #define DA_CMD_TRAP      2
+#define FDB_DA_ROUTE     BIT(30)	/* message word 2 */
 
 /*
  * A static FDB entry for one of the CPU's own MACs: destination port 63, DA
@@ -324,7 +325,11 @@ static int xcat_fdb_cpu(struct xcat *x, const struct xcat_fdb *e)
 	w[0] = (u32)(e->mac[5] | e->mac[4] << 8) << 16;
 	w[1] = (u32)e->mac[3] | e->mac[2] << 8 | e->mac[1] << 16 | (u32)e->mac[0] << 24;
 	w[2] = CPU_PORT << 18 | (e->vid & 0xfff);
-	w[3] = (x->devnum & 0x1f) << 7 | DA_CMD_TRAP << 21 | BIT(18) /* static */;
+	w[3] = (x->devnum & 0x1f) << 7 | BIT(18) /* static */;
+	if (e->flags & XCAT_FDB_ROUTE)
+		w[2] |= FDB_DA_ROUTE;		/* DA command 0: forward */
+	else
+		w[3] |= DA_CMD_TRAP << 21;
 	mutex_lock(&x->smi_lock);	/* one message at a time */
 	for (i = 0; i < 5; i++)
 		xcat_wr(x, FDB_MSG_REG(i), w[i]);
@@ -446,8 +451,8 @@ static void xcat_cpu_stop(struct xcat *x)
 	udelay(100);
 	x->cpu_up = false;
 	xcat_cpu_free(x);
-	dev_info(x->dev, "CPU port down: rx %lu tx %lu, not-to-cpu %lu short %lu tx-full %lu rxq-restarts %lu\n",
-		 x->st_rx, x->st_tx, x->st_not_to_cpu, x->st_short, x->st_txfull,
+	dev_info(x->dev, "CPU port down: rx %lu (forwarded %lu) tx %lu, not-to-cpu %lu short %lu tx-full %lu rxq-restarts %lu\n",
+		 x->st_rx, x->st_fwd, x->st_tx, x->st_not_to_cpu, x->st_short, x->st_txfull,
 		 x->st_rxq_restart);
 }
 
@@ -534,7 +539,18 @@ static int xcat_rx_take(struct xcat *x)
 			continue;
 		}
 		w0 = (u32)f[12] << 24 | f[13] << 16 | f[14] << 8 | f[15];
-		if (w0 >> 30) {
+		/*
+		 * TO_CPU (0), and FORWARD (3): a frame the bridge forwarded to
+		 * port 63 by an FDB entry with DA command forward, as a router
+		 * MAC's is. Both carry the source port in [23:19], tagged in
+		 * [29] and the VLAN in [11:0]. The first few FORWARD tags are
+		 * logged, to show what the chip sends.
+		 */
+		if ((w0 >> 30) == 3) {
+			if (x->st_fwd++ < 4)
+				dev_info(x->dev, "FORWARD tag %08x %02x%02x%02x%02x\n", w0,
+					 f[16], f[17], f[18], f[19]);
+		} else if (w0 >> 30) {
 			x->st_not_to_cpu++;
 			continue;
 		}
@@ -763,7 +779,8 @@ static long xcat_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 
 		if (copy_from_user(&e, up, sizeof(e)))
 			return -EFAULT;
-		if (e.vid < 1 || e.vid > 4095 || (e.mac[0] & 1))
+		if (e.vid < 1 || e.vid > 4095 || (e.mac[0] & 1) ||
+		    (e.flags & ~XCAT_FDB_ROUTE))
 			return -EINVAL;
 		return xcat_fdb_cpu(x, &e);
 	}
