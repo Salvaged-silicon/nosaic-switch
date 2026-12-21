@@ -42,6 +42,8 @@ int         xcat_route_enabled(void);
 void        xcat_route_dump(FILE *out);
 int         xcat_route_capacity(void);
 int         xcat_route_max_paths(void);	/* ECMP width, 0 if none */
+int         xcat_route6_capacity(void);
+void        xcat_route6_dump(FILE *out);
 
 void        xcat_sock_start(const char *path);
 

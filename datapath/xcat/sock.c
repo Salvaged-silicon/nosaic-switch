@@ -85,14 +85,15 @@ static void capabilities(FILE *out)
 		"\"VirtualGateway\":false,\"VirtualGateway6\":false,"
 		"\"MACAging\":false,\"QinQ\":false,"
 		"\"L2Learning\":false,\"MaxFDB\":0,"
-		"\"L3\":%s,\"MaxV4\":%d,\"MaxV6\":0,\"IPv6\":false,"
+		"\"L3\":%s,\"MaxV4\":%d,\"MaxV6\":%d,\"IPv6\":%s,"
 		"\"ECMP\":%s,\"MaxECMP\":%d,"
 		"\"ACL\":false,\"ACLSlices\":0,\"ACLEntries\":0,"
 		"\"ACL6\":false,\"ACL6Entries\":0,"
 		"\"Counters\":false,\"SFP\":false,\"Breakout\":false,"
 		"\"VXLAN\":false,\"CPUCounters\":false}}\n",
 		xcat_nports(), xcat_route_enabled() ? "true" : "false",
-		xcat_route_capacity(),
+		xcat_route_capacity(), xcat_route6_capacity(),
+		xcat_route6_capacity() ? "true" : "false",
 		xcat_route_max_paths() ? "true" : "false", xcat_route_max_paths());
 }
 
@@ -208,6 +209,8 @@ static void answer(FILE *out, const char *req)
 		asic_reg(out, req);
 	else if (!strcmp(op, "l3.routes"))
 		xcat_route_dump(out);
+	else if (!strcmp(op, "l3.routes6"))	/* this board's diagnostic */
+		xcat_route6_dump(out);
 	else if (!strcmp(op, "lldp"))
 		nosaic_lldp_query(out);
 	else if (!strcmp(op, "lldp.config"))

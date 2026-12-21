@@ -81,7 +81,16 @@ Not done:
   restoring it puts the route back in the chip. The packet hash covers the
   IP addresses and L4 ports (`0x0c000070`); at reset it covers only the MACs.
   The kernel needs `CONFIG_IP_ROUTE_MULTIPATH`, which the armel defconfig
-  leaves off. Not done: IPv6, user VLANs.
+  leaves off.
+  **IPv6: done**, the same way: the kernel's main IPv6 table, multipath
+  included, in whole TCAM rows (686 of them, after IPv4's bands of 80),
+  sorted by prefix length. 16 of 16 routed in the chip with nothing to the
+  CPU, 8/8 over two paths. `fe80::/10` always goes to the CPU, and a
+  link-local gateway is resolved on its own interface.
+  **TTL and hop limit 1 go to the CPU** (`0x02800100`/`0x02800200` bits
+  23:21 = 2): at reset the chip drops them silently, so time exceeded is
+  never sent. Not done: MTU exceeded (its command and which MTU applies are
+  unmeasured; every port is 1500 for now), user VLANs.
 - **ge-0/1/0 receive works** (its neighbour answers).
 - **Port MTU.** Status reports it from the MAC's frame limit (1522 bytes at
   reset, so 1500); setting it is unsupported.

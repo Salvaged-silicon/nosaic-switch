@@ -54,7 +54,7 @@
  * CPU. The last TCAM row always holds 0.0.0.0/0 to the trap next hop, below
  * any default route the kernel has.
  *
- * Placement is by prefix length: rows (32 - len) * BAND onwards, column 0,
+ * IPv4 placement is by prefix length: rows (32 - len) * BAND onwards, column 0,
  * which puts longer prefixes on lower rows. Two prefixes of one length cannot
  * both match one address, so their order within a band does not matter.
  *
@@ -101,6 +101,18 @@
  * 16/16/16/16, and 16 UDP source ports between one address pair 4/4/4/4;
  * bit 5 alone (0x000fff20) spreads the addresses but not the ports.
  */
+/*
+ * Router exception commands, 3 bits each: 2 traps to the CPU, 3 (the reset
+ * value of TTL and hop limit exceeded) drops. Measured: at reset a routed
+ * IPv4 packet arriving with TTL 1, or IPv6 with hop limit 1, is dropped
+ * without a trace, so the kernel never sends time exceeded and traceroute
+ * through the switch goes dark; with [23:21] = 2 the kernel gets all 8 of 8
+ * and answers.
+ */
+#define EXC_V4       0x02800100u
+#define EXC_V6       0x02800200u
+#define EXC_TTL      (7u << 21)
+#define EXC_TTL_TRAP (2u << 21)
 #define PKT_HASH     0x0c000070u
 #define PKT_HASH_IP_L4 0x000fff35u
 
@@ -108,7 +120,7 @@
 #define TCAM_Y1_V4   0x000e8fffu
 #define TCAM_Y1_NONE 0x000f8fffu	/* with X1 = 0: matches no packet */
 
-#define BAND        100		/* rows per prefix length: 33 * 100 < 3327 */
+#define BAND        80		/* rows per IPv4 prefix length: 33 * 80 = 2640 */
 #define DEFAULT_ROW (TCAM_ROWS - 1)
 
 #define NH_TRAP     1		/* next hop 0 is left alone */
@@ -362,7 +374,7 @@ static const struct neigh *neigh_find(uint32_t ip, int ifindex)
 }
 
 /* One netlink dump; cb sees each message of type want_type. */
-static int dump(int type, int want_type, void (*cb)(struct nlmsghdr *))
+static int dump(int family, int type, int want_type, void (*cb)(struct nlmsghdr *))
 {
 	struct {
 		struct nlmsghdr n;
@@ -377,7 +389,7 @@ static int dump(int type, int want_type, void (*cb)(struct nlmsghdr *))
 	req.n.nlmsg_len = sizeof(req);
 	req.n.nlmsg_type = (unsigned short)type;
 	req.n.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
-	req.g.rtgen_family = AF_INET;
+	req.g.rtgen_family = (unsigned char)family;
 	if (send(s, &req, sizeof(req), 0) < 0) {
 		close(s);
 		return -1;
@@ -558,6 +570,453 @@ static int ent_alloc(int len)
 	return -1;
 }
 
+/* ----- IPv6 ------------------------------------------------------------------
+ *
+ * Measured by hand on this chip (findings/210), with the layout read from CPSS
+ * as the reference (device/dynamic/210-ipv6):
+ *
+ *   An IPv6 entry is a whole TCAM row. Column c holds address bits
+ *   48c+47..48c (column 2 bits 127..96 and, in its high word, the virtual
+ *   router [11:0] and a multicast-source flag [15], both matched as 0;
+ *   column 3 no address, matched as 0). Every column's key type, word 1
+ *   [19:16], is 5. X and Y as for IPv4. Columns are written 3, 2, 1, 0.
+ *   The LTT row and next hops are IPv4's, unchanged.
+ *   0x02800208 bit N: IPv6 unicast routing on ingress port N. VLAN word 2
+ *   bit 16: IPv6 unicast routing in the VLAN (main.c). Both are needed:
+ *   with either alone, a routed packet goes to the CPU.
+ *   A MISS WITH NO ::/0 IS DROPPED, as for IPv4, so ::/0 to the CPU sits
+ *   below every IPv6 entry.
+ *
+ * PLACEMENT. IPv6 has 129 prefix lengths, too many for a band each. Entries
+ * stay in rows sorted by length, longest first, with gaps; a length can go
+ * anywhere between the last longer entry and the first shorter one. With no
+ * gap there, one block of entries moves a row towards the nearest gap. A move
+ * writes the entry's new row before its old one is reused, so a lookup never
+ * falls through to a shorter prefix.
+ *
+ * LINK-LOCAL. fe80::/10 always goes to the CPU, link-local neighbours are not
+ * installed as hosts, and a link-local gateway is resolved on its own
+ * interface: an fe80 address is only unique per link.
+ */
+#define V6_LO        (33 * BAND)		/* the rows after IPv4's bands */
+#define V6_DEFAULT   (TCAM_ROWS - 2)		/* ::/0 to the CPU */
+#define NENT6        (V6_DEFAULT - V6_LO)
+#define ROUTE6_PORTS 0x02800208u
+#define TCAM_X1_V6   0x00050000u
+#define TCAM_Y1_V6   0x000a0000u		/* ~5 in [19:16] */
+#define MAXWANT6     1024
+#define MAXNEIGH6    1024
+
+struct ent6 {
+	uint8_t pfx[16];
+	int len, nh, n, used, seen;
+};
+
+struct want6 {
+	uint8_t pfx[16];
+	int len, n;
+	struct path p[MAXPATH];
+};
+
+struct neigh6 { uint8_t ip[16]; int ifindex; unsigned char mac[6]; };
+
+static struct ent6 ents6[NENT6];	/* index = row - V6_LO */
+static struct want6 want6[MAXWANT6];
+static struct neigh6 neighs6[MAXNEIGH6];
+static int nwant6, nneigh6, nent6, overflow6;
+
+static int bit6(const uint8_t *a, int k)	/* k = 0: the last bit */
+{
+	return a[15 - k / 8] >> (k % 8) & 1;
+}
+
+static void pfx6_mask(uint8_t *a, int len)
+{
+	int k;
+
+	for (k = 0; k < 128 - len; k++)
+		a[15 - k / 8] &= (uint8_t)~(1u << (k % 8));
+}
+
+static int is_ll6(const uint8_t *a)
+{
+	return a[0] == 0xfe && (a[1] & 0xc0) == 0x80;
+}
+
+static void set_ports6(int on)
+{
+	wr(ROUTE6_PORTS, on ? xcat_port_route_mask() : 0);
+}
+
+static void tcam6_invalidate(int row)
+{
+	int c;
+
+	for (c = 0; c < TCAM_COLS; c++)
+		tcam_invalidate(row, c);
+}
+
+static void tcam6_set(int row, const uint8_t *pfx, int len)
+{
+	int c;
+
+	for (c = TCAM_COLS - 1; c >= 0; c--) {
+		uint32_t a = TCAM_BASE + (uint32_t)(row * TCAM_COLS + c) * 16;
+		uint64_t key = 0, mask = 0;
+		uint32_t m1;
+		int i, w = c < 2 ? 48 : c == 2 ? 32 : 0;
+
+		for (i = 0; i < w; i++) {
+			int k = 48 * c + i;
+
+			key |= (uint64_t)bit6(pfx, k) << i;
+			mask |= (uint64_t)(k >= 128 - len) << i;
+		}
+		if (c == 3)
+			mask = 0xffffffffffffull;	/* no address: all 0 */
+		m1 = (uint32_t)(mask >> 32) & 0xffff;
+		if (c == 2)
+			m1 = 0x8fff;			/* VR and MC flag: 0 */
+		wr(a + 8, (uint32_t)~key & (uint32_t)mask);
+		wr(a + 12, ((uint32_t)~(key >> 32) & m1) | TCAM_Y1_V6);
+		wr(a, (uint32_t)key & (uint32_t)mask);
+		wr(a + 4, ((uint32_t)(key >> 32) & m1) | TCAM_X1_V6);
+	}
+}
+
+/* Slot i into its row: the row stops matching, then LTT, then the key. */
+static void ent6_write(int i)
+{
+	int row = V6_LO + i;
+
+	tcam6_invalidate(row);
+	ltt_set(row, ents6[i].nh, ents6[i].n);
+	tcam6_set(row, ents6[i].pfx, ents6[i].len);
+}
+
+static int ent6_find(const uint8_t *pfx, int len)
+{
+	int i;
+
+	for (i = 0; i < NENT6; i++)
+		if (ents6[i].used && ents6[i].len == len && !memcmp(ents6[i].pfx, pfx, 16))
+			return i;
+	return -1;
+}
+
+/* A slot for a prefix of length len, made if need be (see PLACEMENT); -1 if
+ * the region is full. The slot may still hold a copy of a moved entry: the
+ * caller overwrites it. */
+static int ent6_place(int len)
+{
+	int lo = 0, hi = NENT6, i, h;
+
+	for (i = 0; i < NENT6; i++)
+		if (ents6[i].used && ents6[i].len > len)
+			lo = i + 1;
+	for (i = NENT6 - 1; i >= 0; i--)
+		if (ents6[i].used && ents6[i].len < len)
+			hi = i;
+	for (i = lo; i < hi; i++)
+		if (!ents6[i].used)
+			return i;
+	for (h = hi; h < NENT6 && ents6[h].used; h++)
+		;
+	if (h < NENT6) {		/* move [hi, h) down a row, last first */
+		for (i = h; i > hi; i--) {
+			ents6[i] = ents6[i - 1];
+			ent6_write(i);
+		}
+		return hi;
+	}
+	for (h = lo - 1; h >= 0 && ents6[h].used; h--)
+		;
+	if (h >= 0) {			/* move (h, lo) up a row, first first */
+		for (i = h; i < lo - 1; i++) {
+			ents6[i] = ents6[i + 1];
+			ent6_write(i);
+		}
+		return lo - 1;
+	}
+	return -1;
+}
+
+static struct want6 *want6_find(const uint8_t *pfx, int len)
+{
+	int i;
+
+	for (i = 0; i < nwant6; i++)
+		if (want6[i].len == len && !memcmp(want6[i].pfx, pfx, 16))
+			return &want6[i];
+	return NULL;
+}
+
+static void want6_add(const uint8_t *pfx, int len, const struct path *p, int n)
+{
+	struct want6 *w;
+	uint8_t a[16];
+
+	memcpy(a, pfx, 16);
+	pfx6_mask(a, len);
+	if (want6_find(a, len) != NULL || nwant6 == MAXWANT6)
+		return;		/* the first one said wins */
+	w = &want6[nwant6++];
+	memcpy(w->pfx, a, 16);
+	w->len = len;
+	w->n = n;
+	if (n)
+		memcpy(w->p, p, sizeof(*p) * (size_t)n);
+}
+
+static const struct neigh6 *neigh6_find(const uint8_t *ip, int ifindex)
+{
+	int i;
+
+	for (i = 0; i < nneigh6; i++)
+		if (neighs6[i].ifindex == ifindex && !memcmp(neighs6[i].ip, ip, 16))
+			return &neighs6[i];
+	return NULL;
+}
+
+static void on_neigh6(struct nlmsghdr *h)
+{
+	struct ndmsg *m = NLMSG_DATA(h);
+	struct rtattr *a = (struct rtattr *)((char *)m + NLMSG_ALIGN(sizeof(*m)));
+	int len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(*m)));
+	struct neigh6 n = { .ifindex = m->ndm_ifindex };
+	int have_ip = 0, have_mac = 0;
+
+	if (m->ndm_family != AF_INET6 ||
+	    !(m->ndm_state & (NUD_REACHABLE | NUD_STALE | NUD_DELAY | NUD_PROBE | NUD_PERMANENT)))
+		return;
+	for (; RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+		if (a->rta_type == NDA_DST && RTA_PAYLOAD(a) == 16) {
+			memcpy(n.ip, RTA_DATA(a), 16);
+			have_ip = 1;
+		} else if (a->rta_type == NDA_LLADDR && RTA_PAYLOAD(a) == 6) {
+			memcpy(n.mac, RTA_DATA(a), 6);
+			have_mac = 1;
+		}
+	}
+	if (have_ip && have_mac && !(n.mac[0] & 1) && n.ip[0] != 0xff && nneigh6 < MAXNEIGH6)
+		neighs6[nneigh6++] = n;
+}
+
+static void on_addr6(struct nlmsghdr *h)
+{
+	struct ifaddrmsg *m = NLMSG_DATA(h);
+	struct rtattr *a = IFA_RTA(m);
+	int len = (int)IFA_PAYLOAD(h);
+
+	if (m->ifa_family != AF_INET6)
+		return;
+	for (; RTA_OK(a, len); a = RTA_NEXT(a, len))
+		if (a->rta_type == IFA_ADDRESS && RTA_PAYLOAD(a) == 16 &&
+		    !is_ll6(RTA_DATA(a)))
+			want6_add(RTA_DATA(a), 128, NULL, 0);	/* our own: the CPU's */
+}
+
+static int path6_add(struct path *p, int n, const uint8_t *gw, int oif, int weight)
+{
+	const struct neigh6 *nb;
+	int port, k;
+
+	if ((port = port_of_ifindex(oif)) < 0 || (nb = neigh6_find(gw, oif)) == NULL)
+		return 0;
+	for (k = 0; k < weight; k++) {
+		if (n + k >= MAXPATH)
+			return 0;
+		p[n + k].port = port;
+		memcpy(p[n + k].mac, nb->mac, 6);
+	}
+	return weight;
+}
+
+/* As on_route: every path or the CPU. */
+static void on_route6(struct nlmsghdr *h)
+{
+	struct rtmsg *m = NLMSG_DATA(h);
+	struct rtattr *a = RTM_RTA(m), *mp = NULL;
+	int len = (int)RTM_PAYLOAD(h), oif = 0, have_gw = 0, n = 0, bad = 0;
+	uint8_t dst[16] = { 0 }, gw[16];
+	struct path p[MAXPATH];
+
+	if (m->rtm_family != AF_INET6 || m->rtm_table != RT_TABLE_MAIN)
+		return;
+	for (; RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+		if (a->rta_type == RTA_DST && RTA_PAYLOAD(a) == 16)
+			memcpy(dst, RTA_DATA(a), 16);
+		else if (a->rta_type == RTA_GATEWAY && RTA_PAYLOAD(a) == 16) {
+			memcpy(gw, RTA_DATA(a), 16);
+			have_gw = 1;
+		} else if (a->rta_type == RTA_OIF && RTA_PAYLOAD(a) == 4)
+			memcpy(&oif, RTA_DATA(a), 4);
+		else if (a->rta_type == RTA_MULTIPATH)
+			mp = a;
+	}
+	if (m->rtm_type == RTN_UNICAST && mp != NULL) {
+		struct rtnexthop *nh = RTA_DATA(mp);
+		int left = (int)RTA_PAYLOAD(mp);
+
+		while (!bad && RTNH_OK(nh, left)) {
+			struct rtattr *na = RTNH_DATA(nh);
+			int nlen = nh->rtnh_len - (int)sizeof(*nh), got_gw = 0, k = 0;
+			uint8_t g[16];
+
+			for (; RTA_OK(na, nlen); na = RTA_NEXT(na, nlen))
+				if (na->rta_type == RTA_GATEWAY && RTA_PAYLOAD(na) == 16) {
+					memcpy(g, RTA_DATA(na), 16);
+					got_gw = 1;
+				}
+			if (!got_gw || !(k = path6_add(p, n, g, nh->rtnh_ifindex,
+							nh->rtnh_hops + 1)))
+				bad = 1;
+			n += k;
+			left -= NLMSG_ALIGN(nh->rtnh_len);
+			nh = RTNH_NEXT(nh);
+		}
+	} else if (m->rtm_type == RTN_UNICAST && have_gw)
+		bad = !(n = path6_add(p, 0, gw, oif, 1));
+	else
+		bad = 1;
+	if (bad || n == 0) {
+		want6_add(dst, m->rtm_dst_len, NULL, 0);
+		return;
+	}
+	qsort(p, (size_t)n, sizeof(*p), path_cmp);
+	want6_add(dst, m->rtm_dst_len, p, n);
+}
+
+static void route6_poll(void)
+{
+	static const uint8_t ll[16] = { 0xfe, 0x80 };
+	int i, r, short_ = 0;
+
+	nwant6 = 0;
+	nneigh6 = 0;
+	if (dump(AF_INET6, RTM_GETNEIGH, RTM_NEWNEIGH, on_neigh6) != 0)
+		return;
+	/* Precedence: our own, link-local, routes, then hosts. */
+	if (dump(AF_INET6, RTM_GETADDR, RTM_NEWADDR, on_addr6) != 0)
+		return;
+	want6_add(ll, 10, NULL, 0);
+	if (dump(AF_INET6, RTM_GETROUTE, RTM_NEWROUTE, on_route6) != 0)
+		return;
+	for (i = 0; i < nneigh6; i++) {
+		int port = port_of_ifindex(neighs6[i].ifindex);
+		struct path p = { .port = port };
+
+		if (port < 0 || is_ll6(neighs6[i].ip))
+			continue;
+		memcpy(p.mac, neighs6[i].mac, 6);
+		want6_add(neighs6[i].ip, 128, &p, 1);
+	}
+
+	pthread_mutex_lock(&lock);
+	/* Changed and gone first, so the room they leave is there for new. */
+	for (r = 0; r < NENT6; r++)
+		ents6[r].seen = 0;
+	for (i = 0; i < nwant6; i++) {
+		struct want6 *w = &want6[i];
+		int nh = NH_TRAP, n = w->n;
+
+		if ((r = ent6_find(w->pfx, w->len)) < 0)
+			continue;
+		if (n && (nh = nh_get(w->p, n)) < 0)
+			nh = NH_TRAP;
+		if (nh == NH_TRAP)
+			n = 1;
+		if (ents6[r].nh != nh) {
+			ltt_set(V6_LO + r, nh, n);
+			nh_put(ents6[r].nh);
+			ents6[r].nh = nh;
+			ents6[r].n = n;
+		} else
+			nh_put(nh);
+		ents6[r].seen = 1;
+		w->n = -1;			/* done */
+	}
+	for (r = 0; r < NENT6; r++) {
+		if (!ents6[r].used || ents6[r].seen)
+			continue;
+		tcam6_invalidate(V6_LO + r);
+		nh_put(ents6[r].nh);
+		ents6[r].used = 0;
+		nent6--;
+	}
+	for (i = 0; i < nwant6; i++) {
+		struct want6 *w = &want6[i];
+		int nh = NH_TRAP, n = w->n;
+
+		if (n < 0)
+			continue;
+		if (n && (nh = nh_get(w->p, n)) < 0)
+			nh = NH_TRAP;
+		if (nh == NH_TRAP)
+			n = 1;
+		if ((r = ent6_place(w->len)) < 0) {
+			nh_put(nh);
+			short_++;
+			continue;
+		}
+		memcpy(ents6[r].pfx, w->pfx, 16);
+		ents6[r].len = w->len;
+		ents6[r].nh = nh;
+		ents6[r].n = n;
+		ents6[r].used = 1;
+		ents6[r].seen = 1;
+		ent6_write(r);
+		nent6++;
+	}
+	if (!!short_ != overflow6) {
+		overflow6 = !!short_;
+		set_ports6(!overflow6);
+		fprintf(stderr, TAG ": route: %s\n", overflow6
+			? "an IPv6 route does not fit: IPv6 routing in the chip is off, the kernel routes it all"
+			: "every IPv6 route fits again: IPv6 routing in the chip is back on");
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+static void route6_init(void)
+{
+	static const uint8_t any[16];
+
+	ltt_set(V6_DEFAULT, NH_TRAP, 1);
+	tcam6_set(V6_DEFAULT, any, 0);
+}
+
+int xcat_route6_capacity(void) { return enabled ? NENT6 : 0; }
+
+void xcat_route6_dump(FILE *out)
+{
+	int r, k, n = 0;
+	char buf[INET6_ADDRSTRLEN];
+
+	pthread_mutex_lock(&lock);
+	fprintf(out, "{\"ok\":true,\"result\":[");
+	for (r = 0; r < NENT6; r++) {
+		const struct ent6 *e = &ents6[r];
+
+		if (!e->used)
+			continue;
+		inet_ntop(AF_INET6, e->pfx, buf, sizeof(buf));
+		fprintf(out, "%s{\"prefix\":\"%s/%d\",\"ecmp\":%d,\"row\":%d", n++ ? "," : "",
+			buf, e->len, e->n > 1, V6_LO + r);
+		if (e->nh == NH_TRAP) {
+			fprintf(out, ",\"to\":\"cpu\"}");
+			continue;
+		}
+		fprintf(out, ",\"paths\":[");
+		for (k = 0; k < e->n; k++)
+			fprintf(out, "%s%d", k ? "," : "", nhs[e->nh + k].port);
+		fprintf(out, "]}");
+	}
+	fprintf(out, "]%s}\n", overflow6 ? ",\"partial\":true" : "");
+	pthread_mutex_unlock(&lock);
+}
+
+
 static void set_ports(int on)
 {
 	wr(ROUTE_PORTS, on ? xcat_port_route_mask() : 0);
@@ -572,9 +1031,9 @@ void xcat_route_poll(void)
 	nwant = 0;
 	nneigh = 0;
 	/* Order is precedence: our own addresses, then routes, then hosts. */
-	if (dump(RTM_GETNEIGH, RTM_NEWNEIGH, on_neigh) != 0 ||
-	    dump(RTM_GETADDR, RTM_NEWADDR, on_addr) != 0 ||
-	    dump(RTM_GETROUTE, RTM_NEWROUTE, on_route) != 0)
+	if (dump(AF_INET, RTM_GETNEIGH, RTM_NEWNEIGH, on_neigh) != 0 ||
+	    dump(AF_INET, RTM_GETADDR, RTM_NEWADDR, on_addr) != 0 ||
+	    dump(AF_INET, RTM_GETROUTE, RTM_NEWROUTE, on_route) != 0)
 		return;		/* a partial view would delete what it missed */
 	for (i = 0; i < nneigh; i++) {
 		int port = port_of_ifindex(neighs[i].ifindex);
@@ -633,6 +1092,7 @@ void xcat_route_poll(void)
 			: "every route fits again: routing in the chip is back on");
 	}
 	pthread_mutex_unlock(&lock);
+	route6_poll();
 }
 
 void xcat_route_init(void)
@@ -653,6 +1113,7 @@ void xcat_route_init(void)
 	nh_write(NH_TRAP);
 	ltt_set(DEFAULT_ROW, NH_TRAP, 1);
 	tcam_set(DEFAULT_ROW, 0, 0);
+	route6_init();
 
 	/* The router MAC base, from the first port's address: the taps share
 	 * their first five bytes. */
@@ -668,10 +1129,13 @@ void xcat_route_init(void)
 		close(s);
 
 	wr(PKT_HASH, PKT_HASH_IP_L4);
+	wr(EXC_V4, (rd(EXC_V4) & ~EXC_TTL) | EXC_TTL_TRAP);
+	wr(EXC_V6, (rd(EXC_V6) & ~EXC_TTL) | EXC_TTL_TRAP);
 	set_ports(1);
+	set_ports6(1);
 	enabled = 1;
-	printf("router       IPv4 in the chip: %d rows, ports %#010x\n", NENT,
-	       xcat_port_route_mask());
+	printf("router       IPv4 and IPv6 in the chip: %d + %d rows, ports %#010x\n",
+	       NENT, NENT6, xcat_port_route_mask());
 }
 
 int xcat_route_enabled(void) { return enabled; }

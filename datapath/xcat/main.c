@@ -186,6 +186,7 @@ static int init(unsigned what)
 #define VLAN_WORDS        8
 #define VLAN_W0_OURS      0x00040007u
 #define VLAN_W2_IPV4UC    (1u << 14)
+#define VLAN_W2_IPV6UC    (1u << 16)	/* measured, findings/210 */
 #define VLAN_W3_OURS      0x000fff02u	/* flood VIDX 0xfff; as reset */
 
 /* The port VLAN table: 4 words per port, PVID in word 0 bits 26:15. It too
@@ -574,11 +575,11 @@ static void vlans_build(void)
 	vlan_read(1, w);
 	for (i = 0; i < ntap; i++)
 		vlan_member(w, taps[i].port, taps[i].vid == 1);
-	w[2] |= VLAN_W2_IPV4UC;
+	w[2] |= VLAN_W2_IPV4UC | VLAN_W2_IPV6UC;
 	vlan_write(1, w);
 
 	for (i = 0; i < ntap; i++) {
-		uint32_t e[VLAN_WORDS] = { VLAN_W0_OURS, 0, VLAN_W2_IPV4UC, VLAN_W3_OURS };
+		uint32_t e[VLAN_WORDS] = { VLAN_W0_OURS, 0, VLAN_W2_IPV4UC | VLAN_W2_IPV6UC, VLAN_W3_OURS };
 
 		if (taps[i].vid == 1)
 			continue;
