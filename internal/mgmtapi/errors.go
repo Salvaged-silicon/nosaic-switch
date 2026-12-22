@@ -16,6 +16,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/salvaged-silicon/nosaic-switch/internal/platformhal"
 	"github.com/salvaged-silicon/nosaic-switch/internal/switchapi"
 )
 
@@ -41,7 +42,8 @@ func ToConnectError(err error) error {
 		return err
 	}
 	switch {
-	case errors.Is(err, switchapi.ErrUnsupported):
+	case errors.Is(err, switchapi.ErrUnsupported),
+		errors.Is(err, platformhal.ErrUnsupported):
 		return connect.NewError(connect.CodeUnimplemented, err)
 	case errors.Is(err, ErrInvalidArgument):
 		return connect.NewError(connect.CodeInvalidArgument, err)

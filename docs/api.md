@@ -74,6 +74,22 @@ api tls client-ca /mnt/data/secrets/api/ca.crt
 - **`FRRService`**: `GetFRRConfig`, `ConfigureFRR`, `GetBGPSummary`, `ListEVPNVNIs`, `ListBFDPeers`.
 - **`ConfigService`**: `ListSettings`, `GetSetting`, `SetSetting`, `UnsetSetting`, `GetRunningConfig`, `GetStartupConfig`, `GetConfigDiff`, `ApplyConfig` (`dry_run` + `confirm_secs`), `ConfirmConfig`, `RollbackConfig`, `SaveConfig`.
 - **`UpgradeService`**: `GetUpgradeStatus`, `CommitUpgrade`, `ConfirmUpgrade`, plus raw HTTP `PUT /v1/upgrade/image` (`?slot=a|b`, defaults to the inactive slot).
+- **`TelemetryService`**: server-streaming `StreamCounters` (periodic ASIC + optional CPU-punt counters) and `WatchEvents` (port link, STP, and MLAG state-change events) over Connect, gRPC, and gRPC-Web.
+- **`PlatformService`**: `GetPlatformStatus` (board identity, thermal sensors, fans, PSUs, locator beacon), `ListTransceivers` (SFF-8472/SFF-8636 DOM), and admin-only `SetBeacon` — serialized across processes with the `thermal` cooling loop via `/run/nosaic-platform.lock`.
+
+## Hardware smoke check
+
+Run the non-destructive smoke script from a management workstation against a
+live switch:
+
+```sh
+TOKEN=<token> VIEWER_TOKEN=<viewer-token> \
+  bash boot/virt/api-hw-smoke.sh https://<switch-mgmt-ip>:8443
+```
+
+Pass `FRONTPANEL_URL=https://<front-panel-ip>:8443` to also verify `api vrf mgmt`
+isolation, and restart `nosd` on the switch between runs to confirm `api`
+reconnects without restarting.
 
 ## Examples
 

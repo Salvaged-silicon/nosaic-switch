@@ -4,12 +4,15 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"text/tabwriter"
 
 	"github.com/salvaged-silicon/nosaic-switch/internal/config"
+	"github.com/salvaged-silicon/nosaic-switch/internal/platformhal"
 )
 
 func TestAPICmdConfigAndTokens(t *testing.T) {
@@ -63,5 +66,46 @@ func TestAPICmdConfigAndTokens(t *testing.T) {
 	}
 	if v, ok := cfg.Get("api_listen"); ok && v != "" {
 		t.Fatalf("api_listen still set after off: %q", v)
+	}
+}
+
+func TestOpenAPIPlatformHALErrorClassification(t *testing.T) {
+	orig := installedBoardFile
+	t.Cleanup(func() { installedBoardFile = orig })
+
+	// 1. Missing installed board.yml -> ErrUnsupported.
+	installedBoardFile = filepath.Join(t.TempDir(), "missing-board.yml")
+	if _, _, err := openAPIPlatformHAL(); !errors.Is(err, platformhal.ErrUnsupported) {
+		t.Fatalf("missing board.yml err = %v, want ErrUnsupported", err)
+	}
+
+	// 2. Corrupt board.yml -> real error, NOT masked as ErrUnsupported.
+	badFile := filepath.Join(t.TempDir(), "bad-board.yml")
+	if err := os.WriteFile(badFile, []byte(":::not yaml::: [\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installedBoardFile = badFile
+	if _, _, err := openAPIPlatformHAL(); err == nil || errors.Is(err, platformhal.ErrUnsupported) {
+		t.Fatalf("corrupt board.yml err = %v, want non-ErrUnsupported error", err)
+	}
+
+	// 3. Valid board with no platform_hal.driver -> ErrUnsupported.
+	noHAL := filepath.Join(t.TempDir(), "virt-board.yml")
+	if err := os.WriteFile(noHAL, []byte("id: virt-x86_64\nvendor: nosaic\nmodel: virt\narch: x86_64\nasic: virt\nboot: virt\nprofile: minimal\nstatus: bringup\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installedBoardFile = noHAL
+	if _, _, err := openAPIPlatformHAL(); !errors.Is(err, platformhal.ErrUnsupported) {
+		t.Fatalf("board without platform_hal.driver err = %v, want ErrUnsupported", err)
+	}
+
+	// 4. Valid board with unknown/failing driver -> NOT masked as ErrUnsupported.
+	badDrv := filepath.Join(t.TempDir(), "bad-drv.yml")
+	if err := os.WriteFile(badDrv, []byte("id: test\nvendor: test\nmodel: test\narch: x86_64\nasic: virt\nboot: virt\nprofile: minimal\nstatus: bringup\nplatform_hal:\n  driver: nonexistent-driver\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installedBoardFile = badDrv
+	if _, _, err := openAPIPlatformHAL(); err == nil || errors.Is(err, platformhal.ErrUnsupported) {
+		t.Fatalf("failing platform driver err = %v, want non-ErrUnsupported error", err)
 	}
 }

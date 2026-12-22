@@ -10,15 +10,16 @@ import (
 // Phase1Deps bundles the dependencies for mounting the management API
 // services.
 type Phase1Deps struct {
-	System  SystemDeps
-	Config  ConfigDeps
-	FRR     FRRDeps
-	Upgrade UpgradeDeps
+	System   SystemDeps
+	Config   ConfigDeps
+	FRR      FRRDeps
+	Upgrade  UpgradeDeps
+	Platform PlatformDeps
 }
 
-// RegisterPhase1 mounts SystemService, PortService, ConfigService, L2, L3,
-// FRR, and Upgrade services onto srv using srv's shared authentication and
-// authorization options.
+// RegisterPhase1 mounts all Connect-RPC services (System, Port, Config, L2,
+// L3/Protocols, FRR, Upgrade, Telemetry, Platform) onto srv using srv's shared
+// authentication and authorization options.
 func RegisterPhase1(srv *Server, deps Phase1Deps) {
 	opts := srv.HandlerOptions()
 
@@ -60,6 +61,21 @@ func RegisterPhase1(srv *Server, deps Phase1Deps) {
 	RegisterL3Protocols(srv, deps.System.Switch)
 	RegisterFRR(srv, deps.FRR)
 	RegisterUpgrade(srv, deps.Upgrade)
+	RegisterTelemetry(srv, deps.System.Switch)
+	RegisterPlatform(srv, deps.Platform)
+}
+
+// RegisterTelemetry mounts TelemetryService (server-streaming counters &
+// operational state-change events) onto srv.
+func RegisterTelemetry(srv *Server, sw switchapi.Switch) {
+	path, handler := mgmtv1connect.NewTelemetryServiceHandler(NewTelemetryHandler(sw), srv.HandlerOptions()...)
+	srv.HandleConnect(path, handler)
+}
+
+// RegisterPlatform mounts PlatformService onto srv.
+func RegisterPlatform(srv *Server, deps PlatformDeps) {
+	path, handler := mgmtv1connect.NewPlatformServiceHandler(NewPlatformHandler(deps), srv.HandlerOptions()...)
+	srv.HandleConnect(path, handler)
 }
 
 // RegisterUpgrade mounts UpgradeService (Connect-RPC) and the admin-only raw
