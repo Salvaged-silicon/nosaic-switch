@@ -111,9 +111,6 @@ func (u uboot) Wrap(img Image, outDir string, log io.Writer) (string, error) {
 	default:
 		return "", fmt.Errorf("u_boot_image %q: fit or legacy", img.UBootImage)
 	}
-	if img.UBootArch == "" {
-		return "", fmt.Errorf("uboot needs the board's u_boot_arch (ppc, arm, arm64, x86)")
-	}
 	load, entry := img.UBootLoad, img.UBootEntry
 	if load == "" || entry == "" {
 		return "", fmt.Errorf("uboot needs the board's load and entry addresses: " +

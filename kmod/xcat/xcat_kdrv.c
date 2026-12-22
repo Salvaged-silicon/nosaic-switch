@@ -32,7 +32,10 @@
  * READS THAT HANG THE CHIP. Reading 0x09803200-0x098033ff, or anything in the
  * lane group at 0x0980b000, wedges the bus until the board is power-cycled.
  * Some status registers also clear on read. The register ioctls refuse the
- * first two. Nothing here reads blindly.
+ * first two. Nothing here reads blindly. Writes to 0x09803200-0x098033ff are
+ * fine -- Marvell's own init writes that range and never reads it. Writes to
+ * the lane group are refused too, conservatively: only the read hazard there
+ * is measured, and nothing here has exercised a write to confirm it is safe.
  *
  * BINDING. The board's device tree describes the window as
  * "marvell,prestera-xcat" with its interrupt and DMA region. A kernel booted
@@ -163,7 +166,7 @@ struct xcat {
 	struct mutex rx_lock, tx_lock;
 	wait_queue_head_t rxwq;
 	struct hrtimer poll_timer;
-	u8 frame[BUFSZ + 4];		/* rx_lock */
+	u8 frame[BUFSZ + sizeof(struct xcat_pkt)];	/* rx_lock */
 	u8 txframe[BUFSZ + DSA_LEN];	/* tx_lock */
 
 	unsigned long st_rx, st_tx, st_not_to_cpu, st_fwd, st_short, st_txfull,
