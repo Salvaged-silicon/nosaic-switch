@@ -6,8 +6,10 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -652,6 +654,32 @@ func dialDatapath(within time.Duration) (*nosdclient.Client, error) {
 	}
 }
 
+// confirmHealthWait is how long a trial boot keeps re-checking a datapath
+// that answers but isn't healthy yet. Just after boot, ports configured up
+// may not have linked and the controller may be in its first reconcile;
+// checking once declined a healthy slot.
+const confirmHealthWait = 3 * time.Minute
+
+// awaitHealthy runs check until it passes or within has gone by, and returns
+// its last error. Only the passing run's output is written to w, so the
+// console gets one verdict, not a line per retry.
+func awaitHealthy(check func(io.Writer) error, within, every time.Duration, w io.Writer) error {
+	deadline := time.Now().Add(within)
+	for {
+		var out bytes.Buffer
+		err := check(&out)
+		if err == nil {
+			_, err = w.Write(out.Bytes())
+			return err
+		}
+		if !time.Now().Add(every).Before(deadline) {
+			w.Write(out.Bytes())
+			return fmt.Errorf("after %s: %w", within, err)
+		}
+		time.Sleep(every)
+	}
+}
+
 func upgradeCmd(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("usage: nosaic upgrade <status|install|commit|confirm>\n" +
@@ -814,12 +842,12 @@ func upgradeCmd(args []string) error {
 			return nil
 		}
 		defer c.Close()
-		if _, err := health.Check(c, os.Stdout); err != nil {
-			fmt.Printf("NOSAIC-TRIAL DECLINED slot %s: %v\n", st.Trial, err)
-			fmt.Println("NOSAIC-TRIAL it rolls back once the attempts are used up")
-			return nil
-		}
-		if err := health.CheckController(controlSocketPath(), os.Stdout); err != nil {
+		if err := awaitHealthy(func(w io.Writer) error {
+			if _, err := health.Check(c, w); err != nil {
+				return err
+			}
+			return health.CheckController(controlSocketPath(), w)
+		}, confirmHealthWait, 5*time.Second, os.Stdout); err != nil {
 			fmt.Printf("NOSAIC-TRIAL DECLINED slot %s: %v\n", st.Trial, err)
 			fmt.Println("NOSAIC-TRIAL it rolls back once the attempts are used up")
 			return nil

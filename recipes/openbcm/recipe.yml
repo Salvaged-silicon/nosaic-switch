@@ -48,6 +48,9 @@ source:
   sha256: 069f2da9ee4af5fd29dbdcc84a1f2c47dc026455d0f33d66c6fe4a2018847fb9
   mirrors:
     - https://github.com/Salvaged-silicon/OpenBCM/archive/6d2330ce1b4fc49d681cffcf09af408661be4c62.tar.gz
+  # The archive holds seven SDK releases, 21.9 GB unpacked; this builds one,
+  # 2.3 GB. Unpacking all of them filled a build host's disk.
+  extract: [sdk-6.5.24]
 
 patches:
   - patches/0001-build-with-a-modern-toolchain.patch

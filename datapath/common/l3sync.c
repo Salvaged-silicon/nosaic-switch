@@ -1565,6 +1565,17 @@ static void host6_add(int ifindex, const uint8_t *ip, const uint8_t *mac, void *
 	int ifx, i, rv;
 
 	(void)mac;
+	/*
+	 * Not a link-local neighbour. fe80::/10 is unique only per interface,
+	 * and a host entry is keyed on the address alone, so one link-local
+	 * seen on two ports (two routed ports in one broadcast domain) moved
+	 * between them on every poll, rewriting the entry each time. Nothing is
+	 * routed to a link-local destination, and a route through a link-local
+	 * gateway gets its egress from nexthop6(), not from this table, so the
+	 * kernel keeps these: it scopes them by interface.
+	 */
+	if (ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80)
+		return;
 	if (if_indextoname((unsigned)ifindex, name) == NULL)
 		return;
 	ifp = if_by_name(name);
@@ -1874,6 +1885,39 @@ int nosaic_l3_add_lag_intf(int unit, const char *ifname, int tid, int vlan,
  * the new one. A router interface whose MAC is not its tap's answers ARP and
  * then drops everything sent to the address it answered with.
  */
+/*
+ * The interface's own MAC, pinned in its VLAN as a static entry to the CPU.
+ *
+ * MY_STATION routes what is sent to our MAC, but a frame that isn't routed --
+ * an ARP reply, above all -- is bridged, by the L2 table. Left to learning, a
+ * frame of ours coming back in (a loop, a reflection, a neighbour's bridge)
+ * teaches the chip that our MAC lives on the port it came in on, and from then
+ * on everything sent to us on that port is dropped as a same-port bounce.
+ * Measured on a 7050TX-64: one broadcast carrying et44's MAC, bridged back
+ * into et44 by the switch beyond it, made et44 deaf -- ARP 0 of 3, TCP refused
+ * -- with `show mac` listing our MAC as learned on et44, until a restart.
+ * Replies to us keep hitting the entry, so it never ages out either.
+ * A static entry isn't moved by learning.
+ */
+static void own_mac_pin(int unit, const bcm_mac_t mac, bcm_vlan_t vlan, int on,
+			const char *ifname)
+{
+	bcm_l2_addr_t a;
+	int rv;
+
+	if (!on) {
+		bcm_l2_addr_delete(unit, (uint8 *)mac, vlan);
+		return;
+	}
+	bcm_l2_addr_t_init(&a, (uint8 *)mac, vlan);
+	a.flags = BCM_L2_STATIC;
+	a.port = BCM_GPORT_LOCAL_CPU;
+	rv = bcm_l2_addr_add(unit, &a);
+	if (rv != BCM_E_NONE)
+		fprintf(stderr, "l3: %s own MAC not pinned to the CPU: %d; a frame "
+			"of ours coming back in can make the port deaf\n", ifname, rv);
+}
+
 static int l3_revive(struct l3if *ifp, const bcm_mac_t mac, int mtu)
 {
 	bcm_l3_intf_t intf;
@@ -1891,8 +1935,11 @@ static int l3_revive(struct l3if *ifp, const bcm_mac_t mac, int mtu)
 	rv = bcm_l2_station_add(l3_unit, &ifp->station, &st);
 	if (rv != BCM_E_NONE)
 		fprintf(stderr, "l3: %s MY_STATION back: %d\n", ifp->ifname, rv);
-	if (memcmp(ifp->mac, mac, 6) == 0)
+	if (memcmp(ifp->mac, mac, 6) == 0) {
+		own_mac_pin(l3_unit, ifp->mac, ifp->vlan, 1, ifp->ifname);
 		return 0;
+	}
+	own_mac_pin(l3_unit, mac, ifp->vlan, 1, ifp->ifname);
 	bcm_l3_intf_t_init(&intf);
 	intf.l3a_flags = BCM_L3_REPLACE | BCM_L3_WITH_ID;
 	intf.l3a_intf_id = ifp->intf;
@@ -1984,6 +2031,7 @@ void nosaic_l3_del_intf(const char *ifname)
 		bcm_l2_station_delete(l3_unit, ifp->station);
 		ifp->station = -1;
 	}
+	own_mac_pin(l3_unit, ifp->mac, ifp->vlan, 0, ifp->ifname);
 	ifp->dead = 1;
 	pthread_mutex_unlock(&l3_lock);
 	printf("l3: %s router interface out of use\n", ifname);
@@ -2089,6 +2137,7 @@ static int l3_add_intf(int unit, const char *ifname, int port, int vlan,
 		fprintf(stderr, "l3: %s bcm_l2_station_add: %d\n", ifname, rv);
 		return -1;
 	}
+	own_mac_pin(unit, mac, ifp->vlan, 1, ifname);
 
 	if (nif == 0) {
 		/* Multicast must still terminate. MY_STATION diverts frames for our

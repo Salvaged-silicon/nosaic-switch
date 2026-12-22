@@ -442,7 +442,16 @@ func extract(o Options, tarball, work string) (string, error) {
 	fmt.Fprintf(o.Log, "==> extracting %s\n", filepath.Base(tarball))
 	// --no-same-owner: release tarballs carry the packager's uid, which means
 	// nothing on either side of a container boundary.
-	cmd := exec.Command("tar", "--no-same-owner", "-xf", tarball, "-C", src)
+	args := []string{"--no-same-owner", "-xf", tarball, "-C", src}
+	if ex := o.Recipe.Source.Extract; len(ex) > 0 {
+		// "*" stops at a slash, so "*/sdk" is the top directory's sdk and
+		// nothing deeper; a directory that matches brings its contents.
+		args = append(args, "--wildcards", "--no-wildcards-match-slash")
+		for _, d := range ex {
+			args = append(args, "*/"+strings.Trim(d, "/"))
+		}
+	}
+	cmd := exec.Command("tar", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("extracting %s: %v\n%s", tarball, err, out)
 	}

@@ -278,6 +278,14 @@ XFI at 10G. A 10GBASE-T port left at its XFI default while the copper side
 negotiates 1G gives a PHY with a real link on *both* sides that bridges nothing,
 in both directions, with zero errors on either end.
 
+**The SDK never reports a copper link going down.** Every copper port reads
+link up, cabled or not, so a port matched to its negotiated speed once stayed
+matched through every later flap. A neighbour that rebooted came back to a
+port linked at 1G on both ends that passed nothing either way, until the
+datapath restarted and logged "SGMII re-applied". `phy.c` now re-reads one
+matched port's speed per second and re-applies the MAC interface when the speed
+went to 0 or changed.
+
 **MDIO is shared, and the datapath depends on it.** Polling
 `bcm_port_speed_get` across all 48 PHYs every two seconds starved the bus and
 killed copper RECEIVE on every port, while the direct-serdes 40G ports carried on

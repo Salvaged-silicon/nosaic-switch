@@ -392,6 +392,13 @@ func Install(d Disk, slot, image string) error {
 		return fmt.Errorf("slot %s would be written to %s, which is mounted; nothing was written",
 			slot, target.DevPath)
 	}
+	// Nor any partition that is mounted. On a DOS table the slot is found by
+	// its index, not a name, and an index that has drifted from the layout
+	// lands on something real -- the data partition is the one mounted.
+	if target.DevPath != "" && isMounted(mountsPath, target.DevPath) {
+		return fmt.Errorf("slot %s would be written to %s, which is mounted; nothing was written",
+			slot, target.DevPath)
+	}
 	limit := target.Size * 512
 	if fi.Size() > limit {
 		return fmt.Errorf("the image is %.1f MiB and slot %s is %.1f MiB: %w",

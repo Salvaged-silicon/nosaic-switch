@@ -39,6 +39,10 @@ packages:
   # is what the oldest boards, the ones most likely to be doing the routing,
   # will run.
   - frr
+  # Diagnostics. BusyBox's ip has no neigh add/replace, netns or vrf, and
+  # nothing here could show what a frame on a tap contains.
+  - iproute2
+  - tcpdump
 
 # Two slots plus a shared data partition. The smallest boards may not have room
 # for two, and there the upgrade path degrades to non-atomic and says so.

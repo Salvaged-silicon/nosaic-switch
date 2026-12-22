@@ -212,3 +212,29 @@ services:
 		t.Fatalf("a relative exec should be rejected, got %v", r.Validate())
 	}
 }
+
+func TestExtractPathsChecked(t *testing.T) {
+	for _, tc := range []struct {
+		paths []string
+		ok    bool
+	}{
+		{[]string{"sdk-6.5.24"}, true},
+		{[]string{"a/b/"}, true},
+		{[]string{"../x"}, false},
+		{[]string{"sdk-*"}, false},
+		{[]string{"/"}, false},
+	} {
+		yes := true
+		r := &Recipe{Name: "x", Version: "1", License: "MIT", Redistributable: &yes,
+			Source: &Source{URL: "https://example.org/x.tar.gz", SHA256: strings.Repeat("0", 64), Extract: tc.paths}}
+		bad := false
+		for _, e := range r.Validate() {
+			if strings.Contains(e, "source.extract") {
+				bad = true
+			}
+		}
+		if bad == tc.ok {
+			t.Errorf("extract %v: accepted=%v, want %v", tc.paths, !bad, tc.ok)
+		}
+	}
+}

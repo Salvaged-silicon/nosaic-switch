@@ -50,6 +50,11 @@ type Source struct {
 	// substitute different content — so falling back costs nothing in trust.
 	Mirrors []string `yaml:"mirrors"`
 
+	// Extract, if set, unpacks only these directories of the archive, named
+	// relative to its one top-level directory. The OpenBCM archive carries
+	// seven SDK releases, 21.9 GB unpacked, and a build uses one of them.
+	Extract []string `yaml:"extract"`
+
 	// Local is a directory in this repository, relative to its root, built in
 	// place of a fetched archive.
 	//
@@ -378,9 +383,17 @@ func (r *Recipe) Validate() []string {
 	}
 
 	if r.Source != nil {
+		for _, d := range r.Source.Extract {
+			d = strings.Trim(d, "/")
+			if d == "" || strings.Contains(d, "..") || strings.ContainsAny(d, "*?[") {
+				bad("source.extract %q must name a directory inside the archive", d)
+			}
+		}
 		switch {
 		case r.Source.Local != "" && r.Source.URL != "":
 			bad("source has both local and url; a recipe builds one or the other")
+		case r.Source.Local != "" && len(r.Source.Extract) > 0:
+			bad("source.extract is for an archive; source.local is a directory")
 		case r.Source.Local != "":
 			if strings.HasPrefix(r.Source.Local, "/") || strings.Contains(r.Source.Local, "..") {
 				bad("source.local %q must be a path inside the repository", r.Source.Local)
