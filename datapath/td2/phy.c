@@ -849,7 +849,7 @@ int nosaic_phy_start(int unit)
 
 void nosaic_phy_poll(void)
 {
-	int reads = 0, checks, n;
+	int reads = 0, checks, n, start;
 
 	if (phy_unit < 0 || !phy_any)
 		return;
@@ -872,8 +872,12 @@ void nosaic_phy_poll(void)
 	 * came back as something else. Either way the interface has to be
 	 * applied again, which the budgeted loop below does once the port has a
 	 * real speed. */
+	/* From where the last pass stopped. The start is taken once: moving it
+	 * inside the loop while n also counts up stepped two ports at a time
+	 * and left some ports never read. */
+	start = phy_rr_chk;
 	for (n = 0, checks = 0; n < PHY_MAX_PORT && checks < PHY_RECHECKS_PER_PASS; n++) {
-		int port = 1 + ((phy_rr_chk + n) % PHY_MAX_PORT);
+		int port = 1 + ((start - 1 + n) % PHY_MAX_PORT);
 		int speed = 0;
 
 		if (!phy_copper[port] || !phy_matched[port])
@@ -906,8 +910,12 @@ void nosaic_phy_poll(void)
 
 	/* Then spend the MDIO budget, round robin so no port can starve behind a
 	 * lower-numbered one that keeps flapping. */
+	/* From where the last pass stopped. The start is taken once: moving it
+	 * inside the loop while n also counts up stepped two ports at a time
+	 * and left some ports never read. */
+	start = phy_rr;
 	for (n = 0; n < PHY_MAX_PORT && reads < PHY_READS_PER_PASS; n++) {
-		int port = 1 + ((phy_rr + n) % PHY_MAX_PORT);
+		int port = 1 + ((start - 1 + n) % PHY_MAX_PORT);
 		int link = 0, speed = 0;
 		bcm_port_if_t have;
 		bcm_port_if_t want;
