@@ -1,0 +1,28 @@
+# libpcap — packet capture.
+#
+# Here for tcpdump. Linux packet sockets only: no D-Bus, RDMA, Bluetooth, USB
+# or netfilter capture, and no libnl, none of which a switch has.
+name: libpcap
+version: "1.10.5"
+summary: Packet capture library
+
+license: BSD-3-Clause
+redistributable: true
+
+depends: [glibc]
+
+source:
+  url: https://www.tcpdump.org/release/libpcap-1.10.5.tar.xz
+  sha256: 84fa89ac6d303028c1c5b754abff77224f45eca0a94eb1a34ff0aa9ceece3925
+
+build:
+  system: autotools
+  configure:
+    - --with-pcap=linux
+    - --without-libnl
+    - --disable-dbus
+    - --disable-rdma
+    - --disable-bluetooth
+    - --disable-usb
+    - --disable-netmap
+    - --disable-static

@@ -14,6 +14,10 @@ summary: Networking utilities (ip, bridge, tc)
 license: GPL-2.0-only
 redistributable: true
 
+# libcap: ip links it when it's there to link, and it always is (frr needs it).
+# Declared, so a profile without frr still gets it.
+depends: [glibc, libcap]
+
 source:
   url: https://mirrors.edge.kernel.org/pub/linux/utils/net/iproute2/iproute2-6.12.0.tar.xz
   sha256: bbd141ef7b5d0127cc2152843ba61f274dc32814fa3e0f13e7d07a080bef53d9

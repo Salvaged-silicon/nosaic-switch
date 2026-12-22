@@ -1,0 +1,24 @@
+# tcpdump — what a frame on a tap actually contains.
+#
+# A switch datapath is mostly frames that do or don't reach the CPU, and the
+# taps are where they arrive. Without crypto (no ESP decryption) and without
+# libsmi.
+name: tcpdump
+version: "4.99.5"
+summary: Network packet analyser
+
+license: BSD-3-Clause
+redistributable: true
+
+depends: [glibc, libpcap]
+
+source:
+  url: https://www.tcpdump.org/release/tcpdump-4.99.5.tar.xz
+  sha256: d76395ab82d659d526291b013eee200201380930793531515abfc6e77b4f2ee5
+
+build:
+  system: autotools
+  configure:
+    - --without-crypto
+    - --without-smi
+    - --without-cap-ng
