@@ -1,0 +1,141 @@
+# Juniper EX2200-C-12T-2G -- Marvell Kirkwood 88F6281 with a Prestera xCat
+# switch core on the same SoC's internal bus. 12 x 1000BASE-T, 2 x 1G uplinks
+# (dual media), fanless.
+#
+# The second board in the fleet with no PCI between the CPU and the forwarding
+# silicon (the AS4610 is the first), the first with no FPU, and the first
+# Marvell switch. There is no vendor SDK to build against: the datapath is
+# written from Marvell's own GPL xCat driver and from what the running chip
+# reads back. See docs/hardware.md.
+
+id: juniper-ex2200-c-12t-2g
+vendor: juniper
+model: ex2200-c-12t-2g
+
+# ARMv5TE, no VFP. Not armhf: see arch/armel/arch.yml.
+arch: armel
+
+# The switch core is a Prestera DX xCat. Not "prestera": that is a product line
+# spanning a decade of incompatible register maps, and the mainline kernel's
+# own prestera driver is for later parts (AC3X, AC5) that run Marvell firmware.
+# The provider is keyed to the silicon, as td2 and helix4 are. Identified
+# three ways: dev_id[15:10] = 0x37 by Marvell's mvPrestera.h, the CPSS
+# device table inside Junos's chassism (family 13, CPSS_PP_FAMILY_DXCH_XCAT_E,
+# 28 ports), and U-Boot being Marvell's xCat board-support package.
+asic: xcat
+boot: uboot
+
+# ── U-Boot ───────────────────────────────────────────────────────────────────
+#
+# The firmware is Juniper's U-Boot 1.1.6 (2013 build), which predates FIT
+# images: there is no FIT support, no `fdt`, no `bootz`. What it boots is a
+# legacy uImage with the device tree appended to the zImage
+# (CONFIG_ARM_APPENDED_DTB), so the backend builds that: the kernel as a
+# legacy uImage and the initramfs beside it, loaded to u_boot_ramdisk_addr.
+u_boot_arch: arm
+u_boot_image: legacy
+
+# 0x01000000, NOT the ARM convention of DRAM base + 0x8000.
+#
+# This firmware runs from RAM at about 0x00300000 when booted from its
+# upgrade bank, which it normally is. A kernel loaded at 0x8000 is copied up
+# through U-Boot's own code and the board stops mid-copy with a register dump.
+# 16 MiB clears it with room for a 6 MiB kernel and its appended DTB, and is
+# the address the first successful boot used.
+u_boot_load: "0x01000000"
+u_boot_entry: "0x01000000"
+
+# Where TFTP parks the image before bootm copies it down to the load address.
+# Above both the firmware and the kernel's destination, and proven on this
+# hardware.
+u_boot_stage: "0x02000000"
+
+# ⚠ BOOTARGS LIVE IN THE DEVICE TREE, NOT HERE. This U-Boot never passes a
+# command line to the kernel. ATAG_CMDLINE does not arrive even with
+# CONFIG_ARM_ATAG_DTB_COMPAT, so `setenv bootargs` has no effect at all. The
+# kernel's command line is the DTB's /chosen/bootargs, and changing it means
+# rebuilding the DTB.
+#
+# u_boot_nos_bootcmd is not set either: for a legacy uImage the backend
+# generates the boot command from where the disk layout puts the kernel and
+# initramfs (install/uboot-install.txt), because it reads them by block number.
+
+# Where the boot commands load the initramfs. The backend writes it, with the
+# initramfs's size, into the appended tree's /chosen as linux,initrd-start and
+# -end, because this U-Boot passes no ATAG_INITRD2 either. 64 MiB: above the
+# staged uImage, far below the 8 MiB DMA reservation at the top of RAM.
+# Proven on this hardware with the 6.12 rescue kernel (the second archive's
+# files were there after boot).
+u_boot_ramdisk_addr: "0x04000000"
+
+# ── The disk ─────────────────────────────────────────────────────────────────
+#
+# What this firmware can read off a disk, checked at its prompt: `usbboot
+# <addr> <dev>:<part>` loads the uImage at the start of a DOS partition, and
+# `usb read <addr> <blk> <cnt>` reads raw blocks (in hex). There is NO
+# fatload, ext2load or fatls, and no GPT support. So: a DOS table, and a raw
+# first partition holding the kernel uImage in its first half and the
+# initramfs in its second, which the boot command reads whole.
+#
+# Sized for the internal flash, the smaller of the two disks this switch can
+# boot: 2,048,000 sectors (1000 MiB). 32 + 2 x 192 + 512 + 8 = 936 MiB.
+#   fit_mib  32: a 6.2 MiB kernel and a 1.1 MiB initramfs, each in 16 MiB
+#   slot_mib 192: a 34 MiB root squashfs, with five times that to grow
+#   data_mib 512: configuration, secrets, logs, slot state
+# The same image installs to a USB stick, where the space past it is unused.
+partition_table: dos
+fit_mib: 32
+slot_mib: 192
+data_mib: 512
+
+# Where the boot command has to go. Juniper's U-Boot rebuilds bootcmd at every
+# boot as "<bootcmd.prior>; bootelf $loadaddr": a saved bootcmd is back to
+# `bootelf $loadaddr` at the next power-on and Junos boots, with no error.
+# bootcmd.prior is honoured, and leaves Junos's own boot behind ours as the
+# fallback when the NOSaic disk is missing or will not load.
+u_boot_nos_bootvar: bootcmd.prior
+
+# The console runs at 9600, not 115200. The Kirkwood BootROM talks 115200,
+# but only for kwboot recovery; U-Boot and Linux both run at 9600.
+console: ttyS0
+console_baud: 9600
+
+device_tree: dts/kirkwood-ex2200-c-12t-2g.dts
+
+# 512 MB of RAM, and root on USB-attached flash. Minimal (s6, BusyBox, the
+# Go CLI, FRR) is what has been built for armel and measured on it.
+profile: minimal
+kernel: ""
+
+# The front-panel interfaces come from nosd-xcat, which has them up within
+# about 20 seconds of starting (the PHYs negotiate in 5), so nothing should
+# wait the default ten minutes for them.
+net_wait_secs: 60
+
+# experimental. Measured on the switch: NOSaic installs to a disk with
+# install.sh, boots unattended from a power cut through Juniper's own U-Boot
+# (bootcmd.prior), keeps its configuration, and upgrades A/B with rollback.
+# nosd-xcat over xcat-kdrv brings up all twelve copper ports and both
+# uplinks; each port is routed, with IPv4 and IPv6 unicast routes and ECMP
+# in the chip, and LLDP. Not production: the install has run on a USB stick,
+# not yet on the internal flash, and there is no switching between ports
+# (user VLANs, STP). docs/todo.md.
+status: experimental
+
+notes: >
+  The switch core is on the SoC's internal bus (mbus target 0x0c, attribute
+  0x00, 64 MB at 0xf4000000, IRQ 113), reached through a paged window rather
+  than PCI. The register map is xCat, documented as source in Marvell's GPL
+  Prestera HAL; docs/hardware.md has the map, the port numbering and the
+  reads that hang the chip.
+
+  Front-panel numbering is not ASIC numbering: ge-0/0/N is ASIC port N XOR 1,
+  and the two uplinks are ASIC 26 and 27. A driver that assumes N -> N
+  addresses the neighbouring port of every pair, and that looks like a
+  cabling fault.
+
+  Reading 0x09803200-0x098033ff wedges the box until power is cut, and some
+  status words clear on read. Bring-up tools must not sweep blindly.
+
+  U-Boot 1.1.6 takes only a legacy uImage with an appended DTB, ignores
+  bootargs, and runs at 0x300000. The console is 9600 baud.

@@ -119,6 +119,11 @@ CONFIG_DUMMY=y
 # than the VRF.
 CONFIG_IPV6=y
 CONFIG_IP_ADVANCED_ROUTER=y
+# Routes with several next hops (ECMP), which FRR installs whenever two paths
+# tie. mvebu_v5_defconfig (armel) leaves it off, and then the kernel refuses
+# every multipath route with EINVAL, so a board with ECMP in the chip never
+# sees one to put there.
+CONFIG_IP_ROUTE_MULTIPATH=y
 CONFIG_IP_MULTIPLE_TABLES=y
 CONFIG_IPV6_MULTIPLE_TABLES=y
 CONFIG_NET_L3_MASTER_DEV=y

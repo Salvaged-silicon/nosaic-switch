@@ -1,0 +1,807 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Juniper EX2200-C-12T-2G
+ *
+ * Marvell Kirkwood 88F6281 (Feroceon 88FR131, ARMv5TE, 800 MHz), 512 MB DRAM,
+ * 8 MB SPI NOR, USB-attached internal flash, Marvell Prestera DX xCat switch
+ * core on the SoC's internal bus.
+ *
+ * Every address and IRQ below was taken from a live Junos boot on the target,
+ * not from a datasheet, and the board has booted mainline Linux 6.12 with this
+ * tree appended to the zImage (U-Boot 1.1.6 cannot pass one). The switch node
+ * is bound by xcat_kdrv (kmod/xcat).
+ *
+ * The switch was first identified as Cheetah-3 by static analysis. It is xCat:
+ * dev_id[15:10] = 0x37 by Marvell's own mvPrestera.h, and family 13 in the
+ * CPSS device table inside Junos. See platform/juniper-ex2200-c-12t-2g/docs/
+ * hardware.md.
+ */
+
+/dts-v1/;
+
+/*
+ * ⚠ THIS FILE IS FLATTENED. The image builder compiles a tree with plain dtc,
+ * which has no preprocessor, so mainline 6.12's kirkwood.dtsi and
+ * kirkwood-6281.dtsi (GPL-2.0, arch/arm/boot/dts/marvell/) are inlined
+ * verbatim between "begin"/"end" markers, with the one macro they use,
+ * MBUS_ID(), expanded in place; dtc evaluates the arithmetic. Labels and
+ * &references are kept. This board's own nodes follow the inlined text.
+ *
+ * Compiled with plain dtc it gives a DTB identical, byte for byte, to the
+ * unflattened tree put through the kernel's preprocessor.
+ */
+
+/* ---- begin kirkwood.dtsi (mainline 6.12, arch/arm/boot/dts/marvell/) ---- */
+// SPDX-License-Identifier: GPL-2.0
+/* #include <dt-bindings/input/input.h>: its macros are replaced by their values below */
+/* #include <dt-bindings/gpio/gpio.h>: its macros are replaced by their values below */
+
+/* #define MBUS_ID(target,attributes) (((target) << 24) | ((attributes) << 16)) -- each use below is expanded */
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	compatible = "marvell,kirkwood";
+	interrupt-parent = <&intc>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "marvell,feroceon";
+			reg = <0>;
+			clocks = <&core_clk 1>, <&core_clk 3>, <&gate_clk 11>;
+			clock-names = "cpu_clk", "ddrclk", "powersave";
+		};
+	};
+
+	aliases {
+		gpio0 = &gpio0;
+		gpio1 = &gpio1;
+		i2c0 = &i2c0;
+	};
+
+	mbus@f1000000 {
+		compatible = "marvell,kirkwood-mbus", "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <1>;
+		/* If a board file needs to change this ranges it must replace it completely */
+		ranges = <(((0xf0) << 24) | ((0x01) << 16)) 0 0xf1000000 0x100000	/* internal-regs */
+			  (((0x01) << 24) | ((0x2f) << 16)) 0 0xf4000000 0x10000	/* nand flash */
+			  (((0x03) << 24) | ((0x01) << 16)) 0 0xf5000000 0x10000	/* crypto sram */
+			  >;
+		controller = <&mbusc>;
+		pcie-mem-aperture = <0xe0000000 0x10000000>; /* 256 MiB memory space */
+		pcie-io-aperture  = <0xf2000000 0x100000>;   /*   1 MiB    I/O space */
+
+		nand: nand@12f {
+			#address-cells = <1>;
+			#size-cells = <1>;
+			cle = <0>;
+			ale = <1>;
+			bank-width = <1>;
+			compatible = "marvell,orion-nand";
+			reg = <(((0x01) << 24) | ((0x2f) << 16)) 0 0x400>;
+			chip-delay = <25>;
+			/* set partition map and/or chip-delay in board dts */
+			clocks = <&gate_clk 7>;
+			pinctrl-0 = <&pmx_nand>;
+			pinctrl-names = "default";
+			status = "disabled";
+		};
+
+		crypto_sram: sa-sram@301 {
+			compatible = "mmio-sram";
+			reg = <(((0x03) << 24) | ((0x01) << 16)) 0x0 0x800>;
+			clocks = <&gate_clk 17>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+		};
+	};
+
+	ocp@f1000000 {
+		compatible = "simple-bus";
+		ranges = <0x00000000 0xf1000000 0x0100000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		pinctrl: pin-controller@10000 {
+			/* set compatible property in SoC file */
+			reg = <0x10000 0x20>;
+
+			pmx_ge1: pmx-ge1 {
+				marvell,pins = "mpp20", "mpp21", "mpp22", "mpp23",
+					       "mpp24", "mpp25", "mpp26", "mpp27",
+					       "mpp30", "mpp31", "mpp32", "mpp33";
+				marvell,function = "ge1";
+			};
+
+			pmx_nand: pmx-nand {
+				marvell,pins = "mpp0", "mpp1", "mpp2", "mpp3",
+					       "mpp4", "mpp5", "mpp18", "mpp19";
+				marvell,function = "nand";
+			};
+
+			/*
+			 * Default SPI0 pinctrl setting with CSn on mpp0,
+			 * overwrite marvell,pins on board level if required.
+			 */
+			pmx_spi: pmx-spi {
+				marvell,pins = "mpp0", "mpp1", "mpp2", "mpp3";
+				marvell,function = "spi";
+			};
+
+			pmx_twsi0: pmx-twsi0 {
+				marvell,pins = "mpp8", "mpp9";
+				marvell,function = "twsi0";
+			};
+
+			/*
+			 * Default UART pinctrl setting without RTS/CTS,
+			 * overwrite marvell,pins on board level if required.
+			 */
+			pmx_uart0: pmx-uart0 {
+				marvell,pins = "mpp10", "mpp11";
+				marvell,function = "uart0";
+			};
+
+			pmx_uart1: pmx-uart1 {
+				marvell,pins = "mpp13", "mpp14";
+				marvell,function = "uart1";
+			};
+		};
+
+		core_clk: core-clocks@10030 {
+			compatible = "marvell,kirkwood-core-clock";
+			reg = <0x10030 0x4>;
+			#clock-cells = <1>;
+		};
+
+		spi0: spi@10600 {
+			compatible = "marvell,orion-spi";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			cell-index = <0>;
+			interrupts = <23>;
+			reg = <0x10600 0x28>;
+			clocks = <&gate_clk 7>;
+			pinctrl-0 = <&pmx_spi>;
+			pinctrl-names = "default";
+			status = "disabled";
+		};
+
+		gpio0: gpio@10100 {
+			compatible = "marvell,orion-gpio";
+			#gpio-cells = <2>;
+			gpio-controller;
+			reg = <0x10100 0x40>;
+			ngpios = <32>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			interrupts = <35>, <36>, <37>, <38>;
+			clocks = <&gate_clk 7>;
+		};
+
+		gpio1: gpio@10140 {
+			compatible = "marvell,orion-gpio";
+			#gpio-cells = <2>;
+			gpio-controller;
+			reg = <0x10140 0x40>;
+			ngpios = <18>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			interrupts = <39>, <40>, <41>;
+			clocks = <&gate_clk 7>;
+		};
+
+		i2c0: i2c@11000 {
+			compatible = "marvell,mv64xxx-i2c";
+			reg = <0x11000 0x20>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <29>;
+			clock-frequency = <100000>;
+			clocks = <&gate_clk 7>;
+			pinctrl-0 = <&pmx_twsi0>;
+			pinctrl-names = "default";
+			status = "disabled";
+		};
+
+		uart0: serial@12000 {
+			compatible = "ns16550a";
+			reg = <0x12000 0x100>;
+			reg-shift = <2>;
+			interrupts = <33>;
+			clocks = <&gate_clk 7>;
+			pinctrl-0 = <&pmx_uart0>;
+			pinctrl-names = "default";
+			status = "disabled";
+		};
+
+		uart1: serial@12100 {
+			compatible = "ns16550a";
+			reg = <0x12100 0x100>;
+			reg-shift = <2>;
+			interrupts = <34>;
+			clocks = <&gate_clk 7>;
+			pinctrl-0 = <&pmx_uart1>;
+			pinctrl-names = "default";
+			status = "disabled";
+		};
+
+		mbusc: mbus-controller@20000 {
+			compatible = "marvell,mbus-controller";
+			reg = <0x20000 0x80>, <0x1500 0x20>;
+		};
+
+		sysc: system-controller@20000 {
+			compatible = "marvell,orion-system-controller";
+			reg = <0x20000 0x120>;
+		};
+
+		bridge_intc: bridge-interrupt-ctrl@20110 {
+			compatible = "marvell,orion-bridge-intc";
+			interrupt-controller;
+			#interrupt-cells = <1>;
+			reg = <0x20110 0x8>;
+			interrupts = <1>;
+			marvell,#interrupts = <6>;
+		};
+
+		gate_clk: clock-gating-control@2011c {
+			compatible = "marvell,kirkwood-gating-clock";
+			reg = <0x2011c 0x4>;
+			clocks = <&core_clk 0>;
+			#clock-cells = <1>;
+		};
+
+		l2: l2-cache@20128 {
+			compatible = "marvell,kirkwood-cache";
+			reg = <0x20128 0x4>;
+		};
+
+		intc: interrupt-controller@20200 {
+			compatible = "marvell,orion-intc";
+			interrupt-controller;
+			#interrupt-cells = <1>;
+			reg = <0x20200 0x10>, <0x20210 0x10>;
+		};
+
+		timer: timer@20300 {
+			compatible = "marvell,orion-timer";
+			reg = <0x20300 0x20>;
+			interrupt-parent = <&bridge_intc>;
+			interrupts = <1>, <2>;
+			clocks = <&core_clk 0>;
+		};
+
+		wdt: watchdog-timer@20300 {
+			compatible = "marvell,orion-wdt";
+			reg = <0x20300 0x28>, <0x20108 0x4>;
+			interrupt-parent = <&bridge_intc>;
+			interrupts = <3>;
+			clocks = <&gate_clk 7>;
+			status = "okay";
+		};
+
+		cesa: crypto@30000 {
+			compatible = "marvell,kirkwood-crypto";
+			reg = <0x30000 0x10000>;
+			reg-names = "regs";
+			interrupts = <22>;
+			clocks = <&gate_clk 17>;
+			marvell,crypto-srams = <&crypto_sram>;
+			marvell,crypto-sram-size = <0x800>;
+			status = "okay";
+		};
+
+		usb0: ehci@50000 {
+			compatible = "marvell,orion-ehci";
+			reg = <0x50000 0x1000>;
+			interrupts = <19>;
+			clocks = <&gate_clk 3>;
+			status = "okay";
+		};
+
+		dma0: xor@60800 {
+			compatible = "marvell,orion-xor";
+			reg = <0x60800 0x100
+			       0x60A00 0x100>;
+			status = "okay";
+			clocks = <&gate_clk 8>;
+
+			xor00 {
+				interrupts = <5>;
+				dmacap,memcpy;
+				dmacap,xor;
+			};
+			xor01 {
+				interrupts = <6>;
+				dmacap,memcpy;
+				dmacap,xor;
+				dmacap,memset;
+			};
+		};
+
+		dma1: xor@60900 {
+			compatible = "marvell,orion-xor";
+			reg = <0x60900 0x100
+			       0x60B00 0x100>;
+			status = "okay";
+			clocks = <&gate_clk 16>;
+
+			xor00 {
+				interrupts = <7>;
+				dmacap,memcpy;
+				dmacap,xor;
+			};
+			xor01 {
+				interrupts = <8>;
+				dmacap,memcpy;
+				dmacap,xor;
+				dmacap,memset;
+			};
+		};
+
+		eth0: ethernet-controller@72000 {
+			compatible = "marvell,kirkwood-eth";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0x72000 0x4000>;
+			clocks = <&gate_clk 0>;
+			marvell,tx-checksum-limit = <1600>;
+			status = "disabled";
+
+			eth0port: ethernet0-port@0 {
+				compatible = "marvell,kirkwood-eth-port";
+				reg = <0>;
+				interrupts = <11>;
+				/* overwrite MAC address in bootloader */
+				local-mac-address = [00 00 00 00 00 00];
+				/* set phy-handle property in board file */
+			};
+		};
+
+		mdio: mdio-bus@72004 {
+			compatible = "marvell,orion-mdio";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0x72004 0x84>;
+			interrupts = <46>;
+			clocks = <&gate_clk 0>;
+			status = "disabled";
+
+			/* add phy nodes in board file */
+		};
+
+		eth1: ethernet-controller@76000 {
+			compatible = "marvell,kirkwood-eth";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0x76000 0x4000>;
+			clocks = <&gate_clk 19>;
+			marvell,tx-checksum-limit = <1600>;
+			pinctrl-0 = <&pmx_ge1>;
+			pinctrl-names = "default";
+			status = "disabled";
+
+			eth1port: ethernet1-port@0 {
+				compatible = "marvell,kirkwood-eth-port";
+				reg = <0>;
+				interrupts = <15>;
+				/* overwrite MAC address in bootloader */
+				local-mac-address = [00 00 00 00 00 00];
+				/* set phy-handle property in board file */
+			};
+		};
+
+		sata_phy0: sata-phy@82000 {
+			compatible = "marvell,mvebu-sata-phy";
+			reg = <0x82000 0x0334>;
+			clocks = <&gate_clk 14>;
+			clock-names = "sata";
+			#phy-cells = <0>;
+			status = "okay";
+		};
+
+		sata_phy1: sata-phy@84000 {
+			compatible = "marvell,mvebu-sata-phy";
+			reg = <0x84000 0x0334>;
+			clocks = <&gate_clk 15>;
+			clock-names = "sata";
+			#phy-cells = <0>;
+			status = "okay";
+		};
+
+		audio0: audio-controller@a0000 {
+			compatible = "marvell,kirkwood-audio";
+			#sound-dai-cells = <0>;
+			reg = <0xa0000 0x2210>;
+			interrupts = <24>;
+			clocks = <&gate_clk 9>;
+			clock-names = "internal";
+			status = "disabled";
+		};
+	};
+};
+/* ---- end kirkwood.dtsi ---- */
+/* ---- begin kirkwood-6281.dtsi (mainline 6.12, arch/arm/boot/dts/marvell/) ---- */
+// SPDX-License-Identifier: GPL-2.0
+/ {
+	mbus@f1000000 {
+		pciec: pcie@82000000 {
+			compatible = "marvell,kirkwood-pcie";
+			status = "disabled";
+			device_type = "pci";
+
+			#address-cells = <3>;
+			#size-cells = <2>;
+
+			bus-range = <0x00 0xff>;
+
+			ranges =
+			       <0x82000000 0 0x40000 (((0xf0) << 24) | ((0x01) << 16)) 0x40000 0 0x00002000
+				0x82000000 0x1 0     (((0x04) << 24) | ((0xe8) << 16)) 0       1 0 /* Port 0.0 MEM */
+				0x81000000 0x1 0     (((0x04) << 24) | ((0xe0) << 16)) 0       1 0 /* Port 0.0 IO  */>;
+
+			pcie0: pcie@1,0 {
+				device_type = "pci";
+				assigned-addresses = <0x82000800 0 0x00040000 0 0x2000>;
+				reg = <0x0800 0 0 0 0>;
+				#address-cells = <3>;
+				#size-cells = <2>;
+				#interrupt-cells = <1>;
+				ranges = <0x82000000 0 0 0x82000000 0x1 0 1 0
+					  0x81000000 0 0 0x81000000 0x1 0 1 0>;
+				bus-range = <0x00 0xff>;
+				interrupt-names = "intx", "error";
+				interrupts = <9>, <44>;
+				interrupt-map-mask = <0 0 0 7>;
+				interrupt-map = <0 0 0 1 &pcie_intc 0>,
+						<0 0 0 2 &pcie_intc 1>,
+						<0 0 0 3 &pcie_intc 2>,
+						<0 0 0 4 &pcie_intc 3>;
+				marvell,pcie-port = <0>;
+				marvell,pcie-lane = <0>;
+				clocks = <&gate_clk 2>;
+				status = "disabled";
+
+				pcie_intc: interrupt-controller {
+					interrupt-controller;
+					#interrupt-cells = <1>;
+				};
+			};
+		};
+	};
+
+	ocp@f1000000 {
+		pinctrl: pin-controller@10000 {
+			compatible = "marvell,88f6281-pinctrl";
+
+			pmx_sata0: pmx-sata0 {
+				marvell,pins = "mpp5", "mpp21", "mpp23";
+				marvell,function = "sata0";
+			};
+			pmx_sata1: pmx-sata1 {
+				marvell,pins = "mpp4", "mpp20", "mpp22";
+				marvell,function = "sata1";
+			};
+			pmx_sdio: pmx-sdio {
+				marvell,pins = "mpp12", "mpp13", "mpp14",
+					       "mpp15", "mpp16", "mpp17";
+				marvell,function = "sdio";
+			};
+		};
+
+		rtc: rtc@10300 {
+			compatible = "marvell,kirkwood-rtc", "marvell,orion-rtc";
+			reg = <0x10300 0x20>;
+			interrupts = <53>;
+			clocks = <&gate_clk 7>;
+		};
+
+		sata: sata@80000 {
+			compatible = "marvell,orion-sata";
+			reg = <0x80000 0x5000>;
+			interrupts = <21>;
+			clocks = <&gate_clk 14>, <&gate_clk 15>;
+			clock-names = "0", "1";
+			phys = <&sata_phy0>, <&sata_phy1>;
+			phy-names = "port0", "port1";
+			status = "disabled";
+		};
+
+		sdio: mvsdio@90000 {
+			compatible = "marvell,orion-sdio";
+			reg = <0x90000 0x200>;
+			interrupts = <28>;
+			clocks = <&gate_clk 4>;
+			pinctrl-0 = <&pmx_sdio>;
+			pinctrl-names = "default";
+			bus-width = <4>;
+			cap-sdio-irq;
+			cap-sd-highspeed;
+			cap-mmc-highspeed;
+			status = "disabled";
+		};
+	};
+};
+/* ---- end kirkwood-6281.dtsi ---- */
+
+/ {
+	model = "Juniper EX2200-C-12T-2G";
+	compatible = "juniper,ex2200-c-12t-2g", "marvell,kirkwood-88f6281",
+		     "marvell,kirkwood";
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x20000000>;	/* 512 MB, confirmed at boot */
+	};
+
+	chosen {
+		/*
+		 * bootargs MUST live here. U-Boot 1.1.6 on this board does not
+		 * get a command line through to the kernel - ATAG_CMDLINE never
+		 * arrives, even with CONFIG_ARM_ATAG_DTB_COMPAT - so 'setenv
+		 * bootargs' at the prompt has no effect whatsoever.
+		 *
+		 * Proven the hard way: with this property present the kernel
+		 * reported exactly this string as its command line; with it
+		 * removed, the kernel booted with NO command line and produced
+		 * no output at all, because earlyprintk was never enabled.
+		 *
+		 * Consequence: changing kernel arguments means rebuilding the
+		 * DTB, not typing at the U-Boot prompt.
+		 */
+		bootargs = "console=ttyS0,9600 earlyprintk ignore_loglevel sysrq_always_enabled";
+		stdout-path = &uart0;
+	};
+
+	/*
+	 * Junos reserves 8 MB at physical 0x100000 and hands it to userland
+	 * through /dev/mpfe region 0 for DMA buffers and descriptor rings
+	 * (machdep.iomem_physaddr / iomem_size; findings/30, findings/34).
+	 *
+	 * We reserve the same SIZE but not the same ADDRESS. Junos can use
+	 * 0x100000 because its kernel lives elsewhere; a Linux zImage
+	 * decompresses to PHYS_OFFSET+TEXT_OFFSET (0x8000) and is ~12 MB, so
+	 * 0x100000..0x900000 falls inside the kernel image and the reservation
+	 * is refused:
+	 *
+	 *   OF: reserved mem: failed to reserve memory for node
+	 *       'pfe-dma@100000': base 0x00100000, size 8 MiB
+	 *
+	 * A size-only reservation lets the kernel place it somewhere valid.
+	 * The Prestera can DMA anywhere in the 512 MB, so the address is not
+	 * architecturally significant - only the size is.
+	 */
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		pfe_dma: pfe-dma {
+			size = <0x00800000>;		/* 8 MB, as Junos reserves */
+			alignment = <0x00100000>;
+			no-map;
+		};
+	};
+
+	/*
+	 * Front-panel button, on the SysPLD rather than a SoC GPIO.
+	 * Junos reaches it via /dev/button. Left disabled until the SysPLD
+	 * driver exists.
+	 */
+};
+
+/* Console: 9600 8N1. The Kirkwood BootROM uses 115200, but only for kwboot. */
+&uart0 {
+	status = "okay";
+};
+
+/*
+ * I2C: IDPROM at 0x72 (boot.ideeprom in the U-Boot environment), plus the
+ * SysPLD and, on -12P- variants, the PoE controller. No PoE controller is
+ * fitted on the 12T (/dev/poe is absent; poe0 attach fails at boot).
+ */
+&i2c0 {
+	status = "okay";
+	clock-frequency = <100000>;
+
+	idprom: eeprom@72 {
+		compatible = "atmel,24c02";
+		reg = <0x72>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		read-only;
+		/*
+		 * Layout: 0xad 0x01 0x00 <count> <base MAC, 6 bytes>.
+		 * count is 0x40 (64 MACs); the management MAC is base + 0x3f.
+		 * The base is the unit's own and is read at run time, never
+		 * written into a tree or an image.
+		 */
+	};
+
+	/* syspld@?? - CPLD: resets, LEDs, SFP LOS. Address not yet confirmed. */
+};
+
+/* Management port: the SoC's own GbE MAC (mv643xx_eth), not the switch. */
+&mdio {
+	status = "okay";
+
+	/* Marvell 88E1118 at MDIO address 1. Found by letting the kernel
+	 * scan: address 0 (the obvious guess, and what the first attempt
+	 * used) is empty, which left mv643xx_eth at -EPROBE_DEFER forever.
+	 * See findings/48. Confirmed on hardware -- eth0 links at
+	 * 100 Mb/s full duplex and answers ping.
+	 */
+	ethphy0: ethernet-phy@1 {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <1>;
+	};
+};
+
+&eth0 {
+	status = "okay";
+	ethernet0-port@0 {
+		phy-handle = <&ethphy0>;
+		/* MAC comes from the IDPROM; U-Boot also holds it in ethaddr. */
+	};
+};
+
+/* Root filesystem device is USB mass storage (Junos da0). */
+&usb0 {
+	status = "okay";
+};
+
+/*
+ * 8 MB SPI NOR, memory-mapped at 0xf8000000 (boot.flash.start/size).
+ * Layout from the U-Boot environment; see findings/29 and findings/45.
+ * Marked read-only by default - nothing in bring-up should write it.
+ */
+&spi0 {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <20000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "uboot-golden";
+				reg = <0x000000 0x080000>;
+				read-only;
+			};
+			partition@80000 {
+				label = "loader-golden";
+				reg = <0x080000 0x080000>;
+				read-only;
+			};
+			partition@100000 {
+				label = "uboot-upgrade";
+				reg = <0x100000 0x080000>;
+			};
+			partition@180000 {
+				label = "loader-upgrade";
+				reg = <0x180000 0x080000>;
+			};
+			/* 0x200000-0x6fffff is erased and unused: 5 MB free. */
+			partition@200000 {
+				label = "spare";
+				reg = <0x200000 0x500000>;
+			};
+			partition@700000 {
+				label = "upgrade-state";
+				reg = <0x700000 0x0e0000>;
+			};
+			partition@7e0000 {
+				label = "opqenv";
+				reg = <0x7e0000 0x010000>;
+			};
+			partition@7f0000 {
+				label = "u-boot-env";
+				reg = <0x7f0000 0x002000>;
+			};
+		};
+	};
+};
+
+/*
+ * No SATA on this board. kirkwood.dtsi leaves sata_phy0/1 status="okay",
+ * so phy_mvebu_sata probes them at internal-regs +0x82000/+0x84000 with
+ * gate_clk 14 - and HANGS. Touching a Marvell peripheral whose clock gate
+ * is off wedges the bus, which is exactly what happened: the boot stopped
+ * dead at
+ *
+ *   calling  phy_mvebu_sata_driver_init+0x0/0x10 @ 1
+ *
+ * and never returned. Found with + ignore_loglevel.
+ *
+ * PHY_MVEBU_SATA is def_bool y and depends on MACH_KIRKWOOD, so it cannot
+ * be turned off in the config while Kirkwood support is on - the node has
+ * to be disabled here instead.
+ */
+&sata_phy0 {
+	status = "disabled";
+};
+
+&sata_phy1 {
+	status = "disabled";
+};
+
+/*
+ * There is no PCIe on this board - 'pcieprobe' at the U-Boot prompt returns
+ * "No PCIE supported" (findings/44). The Prestera is on the internal bus.
+ */
+&pciec {
+	status = "disabled";
+};
+
+/*
+ * Marvell Prestera DX xCat switch core.
+ *
+ * Junos reports it as:
+ *   mpfe0: <Juniper EX-series Packet Forwarding Engine>
+ *          at mem 0xf4000000-0xf7ffffff irq 113 on mbus0
+ *
+ * The mbus target/attribute pair was read from the live CPU address-decode
+ * windows at internal-regs +0x20000 (U-Boot: "md 0xf1020000 20"). Window 6:
+ *
+ *   ctrl 0x03ff00c1  base 0xf4000000
+ *     bit0    = 1        enabled
+ *     [7:4]   = 0x0c     target
+ *     [15:8]  = 0x00     attribute
+ *     [31:16] = 0x03ff   size = (0x3ff+1) << 16 = 64 MB
+ *
+ * The same decode reproduces two windows mainline already names -
+ * MBUS_ID(0x01,0x2f) nand flash and MBUS_ID(0x03,0x01) crypto sram - which is
+ * what confirms the bit layout.
+ *
+ * kirkwood.dtsi says a board changing 'ranges' must replace it completely, so
+ * the whole property is restated here rather than appended to.
+ */
+&{/mbus@f1000000} {
+	ranges = <(((0xf0) << 24) | ((0x01) << 16)) 0 0xf1000000 0x0100000	/* internal-regs */
+		  (((0x01) << 24) | ((0x2f) << 16)) 0 0xf9000000 0x0800000	/* nand flash    */
+		  (((0x03) << 24) | ((0x01) << 16)) 0 0xfb000000 0x0010000	/* crypto sram   */
+		  (((0x0c) << 24) | ((0x00) << 16)) 0 0xf4000000 0x4000000>;	/* Prestera      */
+
+	pp0: packet-processor@c00 {
+		/* Not an upstream binding: nothing in mainline matches xCat on
+		 * mbus. xcat_kdrv (kmod/xcat) binds "marvell,prestera-xcat",
+		 * and has on the switch: f4000000.packet-processor, the window
+		 * mapped through this node's ranges. */
+		compatible = "juniper,ex2200-prestera", "marvell,prestera-xcat";
+		reg = <(((0x0c) << 24) | ((0x00) << 16)) 0 0x4000000>;	/* 4 x 16 MB windows */
+		interrupt-parent = <&intc>;
+		interrupts = <113>;
+		memory-region = <&pfe_dma>;
+		/*
+		 * The port map, as nosd-xcat's ports.conf carries it --
+		 * READ FROM THE LIVE ASIC, and NOT the identity map that
+		 * static analysis first suggested (findings/49 corrects
+		 * findings/38):
+		 *
+		 *   front-panel ge-0/0/N -> ASIC port (N XOR 1)   N = 0..11
+		 *   uplink      ge-0/1/0 -> ASIC port 26
+		 *   uplink      ge-0/1/1 -> ASIC port 27
+		 *   ports 12, 13, 24, 25 -> internal
+		 *
+		 * Every copper pair is swapped. A driver built on N -> N
+		 * mis-targets every port on the box, and the symptom (traffic
+		 * on the neighbouring port) reads as a cabling fault.
+		 *
+		 * Confirmed three ways: phypeek, show phy, and the hardware
+		 * VLAN member bitmap 0x0C000FF4 (bits 26/27 set, 12/13 clear).
+		 * Quad PHY is an 88E1540, driven by mainline marvell.c.
+		 */
+		status = "okay";
+	};
+};

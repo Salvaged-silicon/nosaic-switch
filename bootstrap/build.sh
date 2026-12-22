@@ -139,6 +139,27 @@ EOF
 CT_ARCH_FPU="vfpv3"
 EOF
         ;;
+    armel)
+        cat <<'EOF'
+
+# The sample is arm-unknown-linux-gnueabi, which sets soft-float and names no
+# architecture -- so what it targets is whatever gcc's built-in default is in
+# the release crosstool-NG happens to pick, and that default is not a fact
+# about this CPU.
+#
+# The CPU is a Feroceon 88FR131 in the EX2200-C's Kirkwood 88F6281. Linux on
+# the running switch reports it as
+#
+#   CPU: Feroceon 88FR131 [56251311] revision 1 (ARMv5TE)
+#
+# and there is no VFP. So the architecture is pinned to exactly armv5te: a
+# default of armv6 or v7 would emit ldrex, movw and dmb, which build, run under
+# qemu-arm and are illegal instructions on the switch.
+#
+# arch/armel/arch.yml carries an instruction audit as the backstop for this.
+CT_ARCH_ARCH="armv5te"
+EOF
+        ;;
     esac
 }
 
@@ -257,11 +278,20 @@ cmd_test() {
     if [ -n "$forbidden" ]; then
         local od hits
         od="toolchain/$arch/bin/$triple-objdump"
-        hits="$("$od" -d "$out/hello" 2>/dev/null \
-                | awk -F"\t" 'NF>=3 {split($3,a," "); print a[1]}' \
-                | grep -cE "$forbidden" || true)"
-        if [ "${hits:-0}" -ne 0 ]; then
-            die "$hits instruction(s) this CPU cannot execute. Pattern: $forbidden
+        # Functions the arch file has shown to reach their newer instructions
+        # only behind a runtime check (insn_audit_allow_fns, with the evidence
+        # there). Matched against whole function names, so nothing else in a
+        # library is excused by them.
+        local allow; allow="$(arch_field "$arch" insn_audit_allow_fns)"
+        local bad
+        bad="$("$od" -d --no-show-raw-insn "$out/hello" 2>/dev/null \
+                | awk -F"\t" -v re="$forbidden" -v allow="$allow" '
+                    /^[0-9a-f]+ <.*>:$/ { fn = $0; sub(/^[0-9a-f]+ </, "", fn); sub(/>:$/, "", fn); next }
+                    NF >= 2 { split($2, a, " "); if (a[1] ~ re && (allow == "" || fn !~ allow)) print fn ": " $2 }' \
+                || true)"
+        if [ -n "$bad" ]; then
+            die "$(printf '%s\n' "$bad" | wc -l) instruction(s) this CPU cannot execute. Pattern: $forbidden
+$(printf '%s\n' "$bad" | sed 's/^/       /')
      A hard-float or wrong-CPU build gets this far and then SIGILLs on hardware."
         fi
         echo "  instruction audit: 0 forbidden (pattern: $forbidden)"

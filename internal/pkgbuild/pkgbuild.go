@@ -157,7 +157,7 @@ func Build(o Options) (*Result, error) {
 
 	// Checked before packaging, so a contaminated build never becomes a file
 	// somebody could install.
-	if err := verifyELF(o.Arch, entries); err != nil {
+	if err := verifyELF(o.Arch, entries, hostToolPaths(r.Build.System)); err != nil {
 		return nil, err
 	}
 

@@ -21,6 +21,7 @@ switch in a rack to one that forwards, and where to start if you have one.
 | [dell-s6000-on](../platform/dell-s6000-on/README.md) | x86_64 | td2 | onie-sfx | bringup | [install](../platform/dell-s6000-on/docs/install.md) · [build](../platform/dell-s6000-on/docs/build.md) · [hardware](../platform/dell-s6000-on/docs/hardware.md) · [todo](../platform/dell-s6000-on/docs/todo.md) |
 | [edgecore-as4610-54t](../platform/edgecore-as4610-54t/README.md) | armhf | helix4 | onie-sfx | planned | [install](../platform/edgecore-as4610-54t/docs/install.md) · [build](../platform/edgecore-as4610-54t/docs/build.md) · [hardware](../platform/edgecore-as4610-54t/docs/hardware.md) · [todo](../platform/edgecore-as4610-54t/docs/todo.md) · [bisdn-prior-art](../platform/edgecore-as4610-54t/docs/bisdn-prior-art.md) |
 | [edgecore-as5610-52x](../platform/edgecore-as5610-52x/README.md) | powerpc | tdp | onie-sfx | experimental | [install](../platform/edgecore-as5610-52x/docs/install.md) · [build](../platform/edgecore-as5610-52x/docs/build.md) · [hardware](../platform/edgecore-as5610-52x/docs/hardware.md) · [todo](../platform/edgecore-as5610-52x/docs/todo.md) · [capabilities](../platform/edgecore-as5610-52x/docs/capabilities.md) · [configuration](../platform/edgecore-as5610-52x/docs/configuration.md) · [edgenos-prior-art](../platform/edgecore-as5610-52x/docs/edgenos-prior-art.md) |
+| [juniper-ex2200-c-12t-2g](../platform/juniper-ex2200-c-12t-2g/README.md) | armel | xcat | uboot | experimental | [install](../platform/juniper-ex2200-c-12t-2g/docs/install.md) · [build](../platform/juniper-ex2200-c-12t-2g/docs/build.md) · [architecture](../platform/juniper-ex2200-c-12t-2g/docs/architecture.md) · [hardware](../platform/juniper-ex2200-c-12t-2g/docs/hardware.md) · [todo](../platform/juniper-ex2200-c-12t-2g/docs/todo.md) |
 | [virt-x86_64](../platform/virt-x86_64/README.md) | x86_64 | virt | virt | bringup | [install](../platform/virt-x86_64/docs/install.md) · [build](../platform/virt-x86_64/docs/build.md) · [hardware](../platform/virt-x86_64/docs/hardware.md) · [todo](../platform/virt-x86_64/docs/todo.md) |
 
 ## How each board installs
@@ -28,6 +29,7 @@ switch in a rack to one that forwards, and where to start if you have one.
 - **aboot** — a SWI booted by Aboot: copy to flash and point boot-config at it
 - **uefi** — the firmware boots the kernel itself from an EFI system partition; installed by a self-extracting installer run from a root shell on the box
 - **onie-sfx** — a self-extracting installer run by ONIE: onie-nos-install <file>
+- **uboot** — a FIT image, or a legacy uImage with its initramfs, loaded by U-Boot: over TFTP into RAM, or from the disk an installer run from that RAM image writes
 - **virt** — no installer: QEMU is given the kernel, initramfs and disk directly
 
 ## Boards that need data from the vendor's OS

@@ -1,0 +1,55 @@
+# nosd-xcat — the Prestera xCat datapath, for the Juniper EX2200-C-12T-2G.
+#
+# No vendor SDK. The chip work that comes from GPL sources is in xcat-kdrv,
+# behind /dev/xcat; this is the policy above it: each port's PHY and MAC
+# settings, the uplinks out of cascade mode, ARP and the taps' own MACs to the
+# CPU, and one Linux interface per front-panel port (tap_<name>=<asic
+# port>:<vid> in /etc/nosaic, from the board's config/ports.conf), with carrier
+# following the port's link. Each port has a VLAN of its own, so each is a
+# routed port.
+#
+# WHAT IT IS TODAY. Measured on the hardware from a cold chip: all twelve
+# copper ports and both uplinks link; the kernel's IPv4 and IPv6 unicast
+# routes, with ECMP (2, 3 and 4 paths measured; 8 by the layout), are mirrored
+# into the chip's router and forwarded there, with anything the chip cannot
+# route trapped to the CPU; and LLDP runs on every port. It serves /run/nosd.sock: ports, port status and
+# admin state, routes, LLDP. Bridging between ports (user VLANs, STP),
+# multicast, ACLs and counters are not programmed.
+name: nosd-xcat
+version: "0.1.0"
+summary: Prestera xCat datapath — Juniper EX2200-C
+
+license: Apache-2.0
+redistributable: true
+
+# The whole datapath tree, for datapath/common's property reader.
+source:
+  local: datapath
+
+depends: [glibc, xcat-kdrv]
+
+# Exclusive: two datapath daemons on one chip would fight over it.
+provides: [nosd]
+conflicts: [nosd]
+
+build:
+  system: make
+  subdir: xcat
+  # clean first: a local build leaves objects of the host's architecture in
+  # the tree that make would otherwise link.
+  targets: [clean, nosd-xcat, strip]
+  stage:
+    - src: xcat/nosd-xcat
+      dst: /usr/sbin/nosd-xcat
+      mode: "0755"
+  links:
+    - target: nosd-xcat
+      path: /usr/sbin/nosd
+
+services:
+  - name: nosd
+    exec: /usr/sbin/nosd-xcat
+    # Stopping it closes /dev/xcat, which stops the CPU port; the chip keeps
+    # bridging. A restart brings the ports up again from the tables, which is
+    # only proven from a cold chip.
+    restart: always

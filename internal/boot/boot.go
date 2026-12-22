@@ -40,6 +40,15 @@ type Image struct {
 	// FITOffset is the byte offset on the disk where FIT is written.
 	FITOffset int64
 
+	// FITMiB is the size of the raw first partition FITOffset starts, from
+	// the board's fit_mib. A legacy-uImage install keeps the kernel in its
+	// first half and the initramfs in its second.
+	FITMiB int
+
+	// NOSBootVar is the firmware variable a legacy-uImage install's boot
+	// command goes in (u_boot_nos_bootvar); empty means bootcmd.
+	NOSBootVar string
+
 	// NOSBootCmd is the firmware boot command the installer should leave
 	// behind, for firmware that has to be told where the NOS is. Empty means
 	// the installer changes nothing about how the box boots.
@@ -80,6 +89,9 @@ type Image struct {
 	// FITHash is the digest used inside the FIT. Empty means sha256; an older
 	// U-Boot may know only crc32.
 	FITHash string
+
+	// UBootImage is "legacy" for a U-Boot too old for FIT; empty means FIT.
+	UBootImage string
 
 	// Console is the board's serial console as the kernel spells it, e.g.
 	// "ttyS0,115200". Needed because a U-Boot board must be handed an

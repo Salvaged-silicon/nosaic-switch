@@ -477,7 +477,7 @@ HOME_URL="https://github.com/salvaged-silicon/nosaic-switch"
 	}
 
 	// The CLI, which the cooling loop and the operator both need.
-	haveGoCLI, err := installCLI(o.Root, rootfs, o.Arch.GoArch, o.Version, o.Commit, o.Log)
+	haveGoCLI, err := installCLI(o.Root, rootfs, o.Arch.GoArch, o.Arch.GoARM, o.Version, o.Commit, o.Log)
 	if err != nil {
 		return err
 	}
@@ -1263,10 +1263,14 @@ poweroff -f
 		}
 	}
 
+	// SIGHUP, not SIGTERM: a logged-in console is an interactive shell, which
+	// ignores SIGTERM and held every reboot for s6-rc's whole stop timeout.
+	// See svcgen.Service.DownSignal.
 	consoleGetty := svcgen.Service{
-		Name:  "getty-console",
-		Exec:  fmt.Sprintf("/sbin/getty -L %s %d vt100", consoleDev, consoleBaud),
-		After: []string{"network"},
+		Name:       "getty-console",
+		Exec:       fmt.Sprintf("/sbin/getty -L %s %d vt100", consoleDev, consoleBaud),
+		After:      []string{"network"},
+		DownSignal: "SIGHUP",
 	}
 	services = append(services, consoleGetty)
 

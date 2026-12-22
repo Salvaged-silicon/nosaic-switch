@@ -522,6 +522,7 @@ func buildImage(root, boardID, profileOverride string, ramBoot, allowStale bool)
 			UBootStage: b.UBootStage, Console: consoleArg(b),
 			FDTAddr: b.UBootFDTAddr, RamdiskAddr: b.UBootRamdiskAddr,
 			FITHash:      b.UBootFITHash,
+			UBootImage:   b.UBootImage,
 			KernelParams: b.KernelParams,
 		}, filepath.Join(root, "out", "images", boardID), os.Stdout)
 		if err != nil {
@@ -534,12 +535,14 @@ func buildImage(root, boardID, profileOverride string, ramBoot, allowStale bool)
 		Kernel: res.Kernel, Initramfs: res.Initramfs,
 		Squashfs: res.Squashfs, Disk: res.Disk,
 		FIT: netboot, FITOffset: res.FITOffset, NOSBootCmd: b.UBootNOSBootCmd,
+		FITMiB: b.FITMiB, NOSBootVar: b.UBootNOSBootVar,
 		Board: b.ID, Arch: a.ID, Version: version.Version,
 		DTB:       dtb,
 		UBootArch: b.UBootArch, UBootLoad: b.UBootLoad, UBootEntry: b.UBootEntry,
 		UBootStage: b.UBootStage, Console: consoleArg(b),
 		FDTAddr: b.UBootFDTAddr, RamdiskAddr: b.UBootRamdiskAddr,
 		FITHash:         b.UBootFITHash,
+		UBootImage:      b.UBootImage,
 		AbootMaxHWEpoch: b.AbootMaxHWEpoch,
 		KernelParams:    b.KernelParams,
 		BootMiB:         bootMiB,

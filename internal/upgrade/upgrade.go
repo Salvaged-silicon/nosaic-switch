@@ -385,6 +385,13 @@ func Install(d Disk, slot, image string) error {
 			"system is running from; the boot pointer and the kernel disagree "+
 			"about which slot is active, so nothing was written: %w", slot, start, ErrActiveSlot)
 	}
+	// Nor any partition that is mounted. On a DOS table the slot is found by
+	// its index, not a name, and an index that has drifted from the layout
+	// lands on something real -- the data partition is the one mounted.
+	if target.DevPath != "" && isMounted(mountsPath, target.DevPath) {
+		return fmt.Errorf("slot %s would be written to %s, which is mounted; nothing was written",
+			slot, target.DevPath)
+	}
 	limit := target.Size * 512
 	if fi.Size() > limit {
 		return fmt.Errorf("the image is %.1f MiB and slot %s is %.1f MiB: %w",
@@ -422,6 +429,20 @@ func Install(d Disk, slot, image string) error {
 
 	if err := d.clearSlotOverlay(slot); err != nil {
 		return err
+	}
+
+	// A slot file left on the data filesystem by an earlier install would
+	// shadow the partition just written: the initramfs looks for that file
+	// before it guesses at partition numbers, so the next boot would run the
+	// old image and every signal would say the upgrade worked.
+	if d.Data != "" {
+		stale := filepath.Join(d.Data, slotFileName(slot))
+		if _, err := os.Stat(stale); err == nil {
+			if err := os.Remove(stale); err != nil {
+				return fmt.Errorf("slot %s is written, but %s would shadow it at boot: %w", slot, stale, err)
+			}
+			d.logf("removed %s, which would have shadowed slot %s\n", stale, slot)
+		}
 	}
 
 	// Marked as a trial, never as active. Nothing becomes the committed choice

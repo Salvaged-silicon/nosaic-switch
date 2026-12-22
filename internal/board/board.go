@@ -76,6 +76,13 @@ type Board struct {
 	// only crc32.
 	UBootFITHash string `yaml:"u_boot_fit_hash"`
 
+	// UBootImage is "legacy" for a U-Boot that predates FIT: the kernel goes
+	// out as a legacy uImage with the device tree appended, and the initramfs
+	// as a plain file loaded to u_boot_ramdisk_addr, which the tree names.
+	// The command line is the tree's /chosen/bootargs, for a firmware that
+	// passes none. Empty means a FIT.
+	UBootImage string `yaml:"u_boot_image"`
+
 	// UBootNOSBootCmd is what the installer writes into the firmware's
 	// nos_bootcmd, telling it where the NOS now lives.
 	//
@@ -84,6 +91,18 @@ type Board struct {
 	// usbboot, where another U-Boot would use ide, scsi or mmc. A generated
 	// guess would be wrong on every board but the one it was written for.
 	UBootNOSBootCmd string `yaml:"u_boot_nos_bootcmd"`
+
+	// UBootNOSBootVar is the environment variable the firmware actually
+	// honours as its boot command, for a firmware that does not let bootcmd
+	// be changed. Empty means bootcmd.
+	//
+	// Juniper's U-Boot on the EX2200-C is the case: it rebuilds bootcmd at
+	// every boot as "<bootcmd.prior>; bootelf $loadaddr", so a saved bootcmd
+	// is gone at the next power-on and the vendor OS boots instead, with no
+	// error. Setting bootcmd.prior is honoured, and leaves the vendor's own
+	// boot behind it as the fallback. Only read for a legacy-uImage install,
+	// whose installer prints the commands rather than writing them.
+	UBootNOSBootVar string `yaml:"u_boot_nos_bootvar"`
 
 	UBootFDTAddr     string `yaml:"u_boot_fdt_addr"`
 	UBootRamdiskAddr string `yaml:"u_boot_ramdisk_addr"`
@@ -411,6 +430,37 @@ func (b *Board) Validate(root string) []string {
 			bad("boot is uboot, so u_boot_load and u_boot_entry are required: " +
 				"they depend on where this board's RAM is and have no safe default")
 		}
+	}
+	switch b.UBootImage {
+	case "", "fit":
+	case "legacy":
+		// Everything the kernel needs rides in the image, because a U-Boot
+		// that old hands it nothing: the tree is appended, and the initramfs
+		// is found at an address the tree names.
+		if b.DeviceTree == "" {
+			bad("u_boot_image is legacy, so device_tree is required: it is appended to the kernel")
+		}
+		if b.UBootRamdiskAddr == "" {
+			bad("u_boot_image is legacy, so u_boot_ramdisk_addr is required: " +
+				"the device tree names it as where the initramfs is")
+		}
+		// An installed legacy image keeps its kernel and initramfs in the raw
+		// first partition, half of it each, so firmware that reads blocks and
+		// not files can load them. Without that partition there is nowhere
+		// for them to go and the disk image installs a switch that boots
+		// nothing.
+		if b.FITMiB > 0 && b.PartTable() != "dos" {
+			bad("fit_mib needs partition_table: dos; a raw boot partition is only laid out on a DOS table")
+		}
+		if b.UBootNOSBootCmd != "" {
+			bad("u_boot_nos_bootcmd is generated for a legacy uImage, from where the disk " +
+				"layout puts the kernel and initramfs; leave it unset")
+		}
+	default:
+		bad("u_boot_image is %q; it is fit or legacy", b.UBootImage)
+	}
+	if b.UBootNOSBootVar != "" && b.UBootImage != "legacy" {
+		bad("u_boot_nos_bootvar is read only for a legacy-uImage install (u_boot_image: legacy)")
 	}
 
 	// The axes are directories. A board naming one that does not exist is a

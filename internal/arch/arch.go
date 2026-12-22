@@ -27,6 +27,11 @@ var validStatus = []string{"supported", "canary", "planned"}
 
 var validEndian = []string{"little", "big"}
 
+// The GOARM values the gc toolchain accepts. The optional ",softfloat" and
+// ",hardfloat" suffixes are left out on purpose: 5 already means software
+// floating point, and 6 and 7 mean VFP, which is the distinction that matters.
+var validGoARM = []string{"5", "6", "7"}
+
 // Arch is one CPU architecture.
 type Arch struct {
 	ID     string `yaml:"id"`
@@ -42,6 +47,17 @@ type Arch struct {
 	// agree for x86_64/amd64 by luck and not by rule, and a mapping that is
 	// right by coincidence is one that breaks on the third architecture.
 	GoArch string `yaml:"go_arch"`
+
+	// GoARM is GOARM for a go_arch of arm, and is required there.
+	//
+	// ⚠ LEAVING IT UNSET DOES NOT MEAN "THE LOWEST". A cross-build with
+	// GOARCH=arm and no GOARM gets GOARM=7: VFP floating point, and the
+	// ARMv6K/v7 load-exclusive and barrier instructions in place of the
+	// kernel's helper page. That is right for a Cortex-A9 and is an illegal
+	// instruction on an ARMv5 with no FPU, where the binary builds, passes
+	// under QEMU's permissive CPU, and dies on the switch. So each ARM
+	// architecture says which it is.
+	GoARM string `yaml:"go_arm"`
 
 	// CtngSample is the upstream crosstool-NG sample the defconfig is seeded
 	// from. Recorded so the config can be regenerated rather than being a
@@ -60,6 +76,11 @@ type Arch struct {
 	// therefore compiles, disassembles and passes an emulated run, and only
 	// fails on hardware. Auditing the instruction stream is what catches it.
 	ForbiddenInsnRE string `yaml:"forbidden_insn_re"`
+
+	// InsnAuditAllowFns matches whole function names the audit excuses: code
+	// shown to reach a forbidden instruction only behind a runtime check of
+	// the CPU's capabilities. The arch file carries the evidence for each.
+	InsnAuditAllowFns string `yaml:"insn_audit_allow_fns"`
 
 	// MesonCPU is meson's cpu_family for this architecture, which uses its own
 	// names: ppc rather than powerpc, and so on. Defaults to the arch id.
@@ -201,6 +222,14 @@ func (a *Arch) Validate() []string {
 	if a.KernelArch == "" {
 		bad("kernel_arch is required")
 	}
+	if a.GoArch == "arm" && !oneOf(a.GoARM, validGoARM) {
+		bad("go_arch is arm, so go_arm is required and must be one of %s "+
+			"(unset, a cross-build defaults to 7, which an ARMv5 cannot run)",
+			strings.Join(validGoARM, ", "))
+	}
+	if a.GoArch != "arm" && a.GoARM != "" {
+		bad("go_arm is only meaningful when go_arch is arm, and go_arch is %q", a.GoArch)
+	}
 	if a.CtngSample == "" {
 		bad("ctng_sample is required — defconfigs are seeded from an upstream sample, not hand-written")
 	}
@@ -208,6 +237,14 @@ func (a *Arch) Validate() []string {
 		bad("status %q must be one of %s", a.Status, strings.Join(validStatus, ", "))
 	}
 
+	if a.InsnAuditAllowFns != "" {
+		if a.ForbiddenInsnRE == "" {
+			bad("insn_audit_allow_fns excuses functions from an audit this arch does not run (no forbidden_insn_re)")
+		}
+		if _, err := regexp.Compile(a.InsnAuditAllowFns); err != nil {
+			bad("insn_audit_allow_fns is not a valid regexp: %v", err)
+		}
+	}
 	if a.ForbiddenInsnRE != "" {
 		if _, err := regexp.Compile(a.ForbiddenInsnRE); err != nil {
 			bad("forbidden_insn_re is not a valid regexp: %v", err)

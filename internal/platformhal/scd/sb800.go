@@ -170,7 +170,10 @@ func (s *SCD) southbridge() (*sb800, error) {
 	m, err := syscall.Mmap(int(f.Fd()), sb800Phys, sb800MapLen,
 		syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
 	if err != nil {
-		return nil, fmt.Errorf("fan controller (sb800 at %#x): %w", sb800Phys, err)
+		// uint64, because an untyped constant handed to fmt is an int, and
+		// 0xfed80000 overflows int on a 32-bit target: this line alone kept
+		// the whole CLI from compiling for armhf and armel.
+		return nil, fmt.Errorf("fan controller (sb800 at %#x): %w", uint64(sb800Phys), err)
 	}
 	s.sb = &sb800{regs: m}
 	return s.sb, nil

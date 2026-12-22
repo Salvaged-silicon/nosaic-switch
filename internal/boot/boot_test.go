@@ -1,7 +1,11 @@
 package boot
 
 import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -793,5 +797,249 @@ func TestUEFINetbootRequiresAnEmbeddedRootFilesystem(t *testing.T) {
 	// found at the switch rather than at the build.
 	if strings.Contains(s, "kernel tftp://") || strings.Contains(s, "kernel /") {
 		t.Errorf("nosaic.ipxe hardcodes a location; the paths must stay relative:\n%s", s)
+	}
+}
+
+// legacyFixture is fixture plus what a legacy uImage needs: a compiled device
+// tree and the board's addresses.
+func legacyFixture(t *testing.T) (Image, string) {
+	t.Helper()
+	img, dir := fixture(t)
+	if _, err := exec.LookPath("dtc"); err != nil {
+		t.Skip("no dtc")
+	}
+	if _, err := exec.LookPath("fdtget"); err != nil {
+		t.Skip("no fdtget")
+	}
+	dts := filepath.Join(dir, "t.dts")
+	if err := os.WriteFile(dts, []byte("/dts-v1/;\n/ { model = \"t\"; chosen { }; };\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	img.DTB = filepath.Join(dir, "t.dtb")
+	if b, err := exec.Command("dtc", "-I", "dts", "-O", "dtb", "-o", img.DTB, dts).CombinedOutput(); err != nil {
+		t.Fatalf("dtc: %v\n%s", err, b)
+	}
+	img.Arch, img.UBootArch, img.UBootImage = "armel", "arm", "legacy"
+	img.UBootLoad, img.UBootEntry = "0x00008000", "0x00008000"
+	img.UBootStage, img.RamdiskAddr = "0x02000000", "0x04000000"
+	img.Console, img.KernelParams = "ttyS0,9600", "quiet"
+	return img, dir
+}
+
+func TestUBootLegacyImageCarriesItsTree(t *testing.T) {
+	mkimageOrSkip(t)
+	img, dir := legacyFixture(t)
+	out := t.TempDir()
+	b, _ := For("uboot")
+	uimg, err := b.Wrap(img, out, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err := exec.Command("mkimage", "-l", uimg).CombinedOutput()
+	if err != nil {
+		t.Fatalf("mkimage could not read the uImage: %v\n%s", err, listed)
+	}
+	for _, want := range []string{"ARM Linux Kernel Image (uncompressed)", "00008000"} {
+		if !strings.Contains(string(listed), want) {
+			t.Errorf("uImage header has no %q:\n%s", want, listed)
+		}
+	}
+
+	// The payload is the zImage with the tree after it; pull the tree back
+	// out and read /chosen, which is all the kernel will have.
+	raw, err := os.ReadFile(uimg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := raw[64:]
+	if !strings.HasPrefix(string(payload), "KERNEL-CONTENT") {
+		t.Fatalf("payload does not start with the kernel")
+	}
+	tree := filepath.Join(dir, "back.dtb")
+	if err := os.WriteFile(tree, payload[len("KERNEL-CONTENT"):], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	get := func(typ, prop string) string {
+		b, err := exec.Command("fdtget", "-t", typ, tree, "/chosen", prop).CombinedOutput()
+		if err != nil {
+			t.Fatalf("fdtget %s: %v\n%s", prop, err, b)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	if got := get("s", "bootargs"); got != "console=ttyS0,9600 quiet" {
+		t.Errorf("bootargs = %q", got)
+	}
+	if got := get("x", "linux,initrd-start"); got != "4000000" {
+		t.Errorf("initrd-start = %s", got)
+	}
+	end := fmt.Sprintf("%x", 0x04000000+len("INITRAMFS-CONTENT"))
+	if got := get("x", "linux,initrd-end"); got != end {
+		t.Errorf("initrd-end = %s, want %s: the kernel would unpack the wrong length", got, end)
+	}
+
+	// The initramfs goes out beside it, named for the same build, and the
+	// commands load both to the addresses the tree assumes.
+	rd := filepath.Join(out, "NOSaic-9.9.9-test-board.initramfs")
+	if b, err := os.ReadFile(rd); err != nil || string(b) != "INITRAMFS-CONTENT" {
+		t.Errorf("initramfs beside the uImage: %q, %v", b, err)
+	}
+	notes, err := os.ReadFile(filepath.Join(out, "uboot-commands.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"tftpboot 0x02000000 " + filepath.Base(uimg),
+		"tftpboot 0x04000000 " + filepath.Base(rd), "bootm 0x02000000"} {
+		if !strings.Contains(string(notes), want) {
+			t.Errorf("uboot-commands.txt has no %q:\n%s", want, notes)
+		}
+	}
+}
+
+func TestUBootLegacyRefusesWhatCannotBoot(t *testing.T) {
+	mkimageOrSkip(t)
+	b, _ := For("uboot")
+	for _, c := range []struct {
+		what string
+		mod  func(*Image)
+	}{
+		{"no device tree", func(i *Image) { i.DTB = "" }},
+		{"no initramfs address", func(i *Image) { i.RamdiskAddr = "" }},
+		{"initramfs on the staged image", func(i *Image) { i.RamdiskAddr = "0x02000010" }},
+		{"kernel unpacked onto the staged image", func(i *Image) { i.UBootLoad = "0x02000000" }},
+		{"an address that is not one", func(i *Image) { i.RamdiskAddr = "high" }},
+	} {
+		img, _ := legacyFixture(t)
+		c.mod(&img)
+		if _, err := b.Wrap(img, t.TempDir(), io.Discard); err == nil {
+			t.Errorf("legacy uImage built with %s", c.what)
+		}
+	}
+}
+
+func TestUBootNetbootIsMarkedAndNeedsItsRoot(t *testing.T) {
+	mkimageOrSkip(t)
+	img, _ := legacyFixture(t)
+	b, _ := For("uboot")
+	nb, ok := b.(Netbooter)
+	if !ok {
+		t.Fatal("uboot is not a Netbooter: a --ram-boot build for a U-Boot board would produce nothing")
+	}
+	if _, err := nb.Netboot(img, t.TempDir(), io.Discard); err == nil {
+		t.Error("netboot image built without its root filesystem in the initramfs")
+	}
+	img.RAMBoot = true
+	out := t.TempDir()
+	dir, err := nb.Netboot(img, out, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"NOSaic-9.9.9-test-board-ramboot.uImage",
+		"NOSaic-9.9.9-test-board-ramboot.initramfs", "uboot-commands.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("netboot bundle has no %s: %v", f, err)
+		}
+	}
+}
+
+// An installable legacy build puts the kernel and the initramfs into the raw
+// first partition of the disk image, and the boot command it prints reads
+// them back from exactly there. The two have to agree to the block: the
+// firmware cannot read a file, so a command one block out loads garbage.
+func TestUBootLegacyInstallPlacesTheBootFiles(t *testing.T) {
+	mkimageOrSkip(t)
+	img, _ := legacyFixture(t)
+	disk := make([]byte, 4<<20)
+	if err := os.WriteFile(img.Disk, disk, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	img.FITOffset, img.FITMiB, img.NOSBootVar = 1<<20, 2, "bootcmd.prior"
+	out := t.TempDir()
+	b, _ := For("uboot")
+	uimg, err := b.Wrap(img, out, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(img.Disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := os.ReadFile(uimg)
+	if !bytes.Equal(got[1<<20:(1<<20)+len(want)], want) {
+		t.Error("the kernel uImage is not at the start of partition 1")
+	}
+	// Half of a 2 MiB partition: the initramfs starts 1 MiB in.
+	if rd := got[2<<20 : (2<<20)+len("INITRAMFS-CONTENT")]; string(rd) != "INITRAMFS-CONTENT" {
+		t.Errorf("the initramfs is not at the second half of partition 1: %q", rd)
+	}
+
+	cmds, err := os.ReadFile(filepath.Join(out, "install", "uboot-install.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{
+		// block 0x800 is byte 1 MiB, where partition 1 starts; 0x800 more is
+		// its second half. Both in hex, which is what usb read parses.
+		"usb read 0x04000000 0x1000 0x800",
+		"usbboot 0x02000000 ${nos_dev}:1",
+		"setenv bootcmd.prior 'run nos_boot'",
+		"saveenv",
+	} {
+		if !strings.Contains(string(cmds), w) {
+			t.Errorf("uboot-install.txt has no %q:\n%s", w, cmds)
+		}
+	}
+
+	// The installer checks the disk against the raw image, so that sum has
+	// to be of what is in the compressed file.
+	gzPath := filepath.Join(out, "install", "NOSaic-9.9.9-test-board-disk.img.gz")
+	f, err := os.Open(gzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(raw, got) {
+		t.Error("the compressed disk image is not the disk image")
+	}
+	sum := sha256.Sum256(raw)
+	script, err := os.ReadFile(filepath.Join(out, "install", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"RAW_SHA256=" + hex.EncodeToString(sum[:]),
+		fmt.Sprintf("RAW_BYTES=%d", len(raw)), "IMAGE=NOSaic-9.9.9-test-board-disk.img.gz"} {
+		if !strings.Contains(string(script), w) {
+			t.Errorf("install.sh has no %s", w)
+		}
+	}
+	if strings.Contains(string(script), "%!") {
+		t.Errorf("install.sh has a formatting error:\n%s", script)
+	}
+}
+
+func TestUBootLegacyInstallRefusesAKernelTooBigForItsHalf(t *testing.T) {
+	mkimageOrSkip(t)
+	img, dir := legacyFixture(t)
+	big := filepath.Join(dir, "big")
+	if err := os.WriteFile(big, make([]byte, 3<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	img.Kernel = big
+	if err := os.WriteFile(img.Disk, make([]byte, 8<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	img.FITOffset, img.FITMiB = 1<<20, 4
+	b, _ := For("uboot")
+	if _, err := b.Wrap(img, t.TempDir(), io.Discard); err == nil || !strings.Contains(err.Error(), "raise fit_mib") {
+		t.Errorf("a 3 MiB kernel in a 2 MiB half: err = %v", err)
 	}
 }

@@ -23,7 +23,7 @@ import (
 // variable keeps its default -- which is how the stamp went missing unnoticed.
 const versionPkg = "github.com/salvaged-silicon/nosaic-switch/internal/version"
 
-func installCLI(root, rootfs, goarch, ver, commit string, log io.Writer) (bool, error) {
+func installCLI(root, rootfs, goarch, goarm, ver, commit string, log io.Writer) (bool, error) {
 	// An architecture Go cannot target gets no CLI, and says so.
 	//
 	// GOARCH="" does not mean "pick something sensible", it means "build for
@@ -75,6 +75,12 @@ func installCLI(root, rootfs, goarch, ver, commit string, log io.Writer) (bool, 
 		"GOOS=linux",
 		"GOARCH="+goarch,
 	)
+	// Always set on arm, from the architecture: an unset GOARM on a cross
+	// build is 7, and a v7 binary is an illegal instruction on an ARMv5
+	// (arch/armel). arch.Validate refuses an arm architecture without one.
+	if goarm != "" {
+		cmd.Env = append(cmd.Env, "GOARM="+goarm)
+	}
 	if b, err := cmd.CombinedOutput(); err != nil {
 		return false, fmt.Errorf("building the nosaic CLI for %s: %w\n%s", goarch, err, b)
 	}
