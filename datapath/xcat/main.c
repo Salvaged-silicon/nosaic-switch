@@ -880,6 +880,10 @@ int xcat_asic_link(int port)
 	return t >= 0 && taps[t].admin && (rd(MAC_REG(port, MAC_STATUS)) & MAC_STATUS_LINK);
 }
 
+/* Bits 1-2 of MAC_STATUS as 1000/100/10 Mb/s. Unlike bit 0 (link, findings/176),
+ * this mapping is not independently confirmed on the hardware -- it is
+ * Marvell's own convention for this status register, carried over, not
+ * measured against a known link partner speed on this board. */
 int xcat_asic_speed(int port)
 {
 	uint32_t st;
