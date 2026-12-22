@@ -38,6 +38,15 @@
  *   - 802.1D compatibility: a port that hears a configuration BPDU talks
  *     configuration BPDUs back, and treats TCNs as topology changes.
  *
+ * WITHOUT THE BROADCOM SDK
+ *
+ * Built with NOSAIC_RSTP_NO_BCM for a datapath that drives its chip itself:
+ * the chip calls -- link, speed, a port's state in the user VLANs' group, a
+ * flush, a VLAN joining the group -- go through the struct nosaic_rstp_host
+ * given to nosaic_rstp_start_host(), and received BPDUs come in through
+ * nosaic_rstp_input(). There are no LAGs or MLAG there: every interface is a
+ * port.
+ *
  * LOCKING
  *
  * rstp_lock over everything below. vlan.c calls in holding vlan_lock, so the
@@ -51,6 +60,7 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef NOSAIC_RSTP_NO_BCM
 #include <bcm/error.h>
 #include <bcm/l2.h>
 #include <bcm/pkt.h>
@@ -61,8 +71,23 @@
 
 #include "lag.h"
 #include "mlag.h"
+#endif
 #include "rstp.h"
 #include "tapbridge.h"
+
+#ifdef NOSAIC_RSTP_NO_BCM
+/* No LAGs, no MLAG: every interface is a port. */
+#define NOSAIC_MAX_LAGS      0
+#define BCM_STG_STP_BLOCK    NOSAIC_STP_BLOCK
+#define BCM_STG_STP_LEARN    NOSAIC_STP_LEARN
+#define BCM_STG_STP_FORWARD  NOSAIC_STP_FORWARD
+static int nosaic_lag_of_port(int port) { (void)port; return 0; }
+static const char *nosaic_lag_name(int key) { (void)key; return "?"; }
+static int nosaic_lag_active(int key) { (void)key; return 0; }
+static int nosaic_lag_pick(int key, unsigned h) { (void)key; (void)h; return -1; }
+static int nosaic_mlag_stp_excluded(int key) { (void)key; return 0; }
+static const struct nosaic_rstp_host *host;
+#endif
 
 #define NKEY          (NOSAIC_MAX_TAPS + NOSAIC_MAX_LAGS + 1)
 #define MAX_PORT      256
@@ -138,7 +163,11 @@ static struct sport ports[NKEY];
 static pthread_mutex_t rstp_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t rstp_wake = PTHREAD_COND_INITIALIZER;
 static int rstp_unit = -1;
+#ifdef NOSAIC_RSTP_NO_BCM
+static int user_stg = -1;
+#else
 static bcm_stg_t user_stg = -1;
+#endif
 static volatile int enabled;
 static int priority = 32768;
 static unsigned char bridge_id[8];
@@ -217,16 +246,23 @@ static int key_of_port(int port)
 
 static int key_by_name(const char *name)
 {
-	int i, key, svc;
+	int i;
+#ifndef NOSAIC_RSTP_NO_BCM
+	int key, svc;
 	bcm_pbmp_t pbm;
+#endif
 
 	for (i = 0; i < nosaic_tap_count(); i++)
 		if (strcmp(key_name(i), name) == 0)
 			return i;
+#ifndef NOSAIC_RSTP_NO_BCM
 	if (nosaic_lag_iface(name, &key, &pbm, &svc) == 0)
 		return NOSAIC_MAX_TAPS + key;
+#endif
 	return -1;
 }
+
+#ifndef NOSAIC_RSTP_NO_BCM
 
 /* The ports an interface's state applies to. */
 static void key_pbm(int k, bcm_pbmp_t *pbm)
@@ -251,22 +287,35 @@ static int key_link(int k)
 		return 0;
 	return up == BCM_PORT_LINK_STATUS_UP;
 }
+#else
+static int key_link(int k)
+{
+	return key_port(k) >= 0 && host->link(key_port(k));
+}
+#endif
 
 /* 802.1D-2004 table 17-3: 20000000 / Mb/s. A LAG's speed is its active
  * members' total. */
 static int key_cost(int k)
 {
 	int speed = 0, n = 1;
+#ifndef NOSAIC_RSTP_NO_BCM
 	bcm_pbmp_t pbm;
 	bcm_port_t p;
+#endif
 
 	if (ports[k].cfg_cost > 0)
 		return ports[k].cfg_cost;
+#ifdef NOSAIC_RSTP_NO_BCM
+	if (key_port(k) >= 0)
+		speed = host->speed(key_port(k));
+#else
 	key_pbm(k, &pbm);
 	BCM_PBMP_ITER(pbm, p) {
 		bcm_port_speed_get(rstp_unit, p, &speed);
 		break;
 	}
+#endif
 	if (is_lag(k) && nosaic_lag_active(lag_of(k)) > 0)
 		n = nosaic_lag_active(lag_of(k));
 	if (speed <= 0)
@@ -292,6 +341,26 @@ static int bcm_state(int s)
 	       s == S_LEARNING ? BCM_STG_STP_LEARN : BCM_STG_STP_BLOCK;
 }
 
+#ifdef NOSAIC_RSTP_NO_BCM
+static void program(int k, int s)
+{
+	int p = key_port(k);
+
+	kstate[k] = s;
+	if (p < 0)
+		return;
+	if (p < MAX_PORT)
+		pstate[p] = bcm_state(s);
+	if (user_stg >= 0)
+		host->state(p, bcm_state(s));
+}
+
+static void flush(int k)
+{
+	if (key_port(k) >= 0)
+		host->flush(key_port(k));
+}
+#else
 static void program(int k, int s)
 {
 	bcm_pbmp_t pbm;
@@ -324,6 +393,7 @@ static void flush(int k)
 	BCM_PBMP_ITER(pbm, p)
 		bcm_l2_addr_delete_by_port(rstp_unit, -1, p, 0);
 }
+#endif
 
 static void set_state(int k, int s)
 {
@@ -894,6 +964,7 @@ static void *rstp_thread(void *arg)
 /* ---------------------------------------------------------------------- */
 /* BPDUs in */
 
+#ifndef NOSAIC_RSTP_NO_BCM
 static int rx_port(int unit, bcm_pkt_t *pkt)
 {
 	bcm_gport_t gp;
@@ -905,16 +976,16 @@ static int rx_port(int unit, bcm_pkt_t *pkt)
 	return local;
 }
 
-static bcm_rx_t rstp_rx(int unit, bcm_pkt_t *pkt, void *cookie)
+#endif
+
+/* A frame to 01:80:c2:00:00:00 from port. port is -1 when only the address
+ * has been checked and the caller has not yet found it (the Broadcom path
+ * looks it up after the checks below, as it always has). */
+static void bpdu_in(const unsigned char *p, int len, int port, int (*port_fn)(void *), void *arg)
 {
-	static const unsigned char da[6] = { 0x01, 0x80, 0xc2, 0x00, 0x00, 0x00 };
-	const unsigned char *p = pkt->pkt_data[0].data;
-	int len = (int)pkt->pkt_data[0].len, off = 12, k, port, type;
+	int off = 12, k, type;
 	struct sport *sp;
 
-	(void)cookie;
-	if (len < 20 || memcmp(p, da, 6) != 0)
-		return BCM_RX_NOT_HANDLED;
 	if (p[12] == 0x81 && p[13] == 0x00)
 		off = 16;                                /* the punt tag */
 	/* 802.3 length, then LLC 42 42 03 and protocol id 0. Anything else to
@@ -922,18 +993,19 @@ static bcm_rx_t rstp_rx(int unit, bcm_pkt_t *pkt, void *cookie)
 	if (len < off + 2 + 3 + 4 || get16(p + off) >= 0x600 ||
 	    p[off + 2] != 0x42 || p[off + 3] != 0x42 || p[off + 4] != 0x03 ||
 	    get16(p + off + 5) != 0)
-		return BCM_RX_HANDLED;
+		return;
 	p += off + 7;                                    /* at the version */
 	len -= off + 7;
 	type = p[1];
 	if (!enabled)
-		return BCM_RX_HANDLED;
+		return;
 	if ((type == 0x00 && len < 35) || (type == 0x02 && len < 36) ||
 	    (type != 0x00 && type != 0x02 && type != 0x80))
-		return BCM_RX_HANDLED;
-	port = rx_port(unit, pkt);
+		return;
+	if (port_fn != NULL)
+		port = port_fn(arg);
 	if ((k = key_of_port(port)) < 0)
-		return BCM_RX_HANDLED;
+		return;
 
 	pthread_mutex_lock(&rstp_lock);
 	sp = &ports[k];
@@ -955,8 +1027,39 @@ static bcm_rx_t rstp_rx(int unit, bcm_pkt_t *pkt, void *cookie)
 		pthread_cond_signal(&rstp_wake);
 	}
 	pthread_mutex_unlock(&rstp_lock);
+}
+
+static const unsigned char bpdu_da[6] = { 0x01, 0x80, 0xc2, 0x00, 0x00, 0x00 };
+
+#ifdef NOSAIC_RSTP_NO_BCM
+int nosaic_rstp_input(int port, const unsigned char *frame, int len)
+{
+	if (len < 20 || memcmp(frame, bpdu_da, 6) != 0)
+		return 0;
+	bpdu_in(frame, len, port, NULL, NULL);
+	return 1;
+}
+#else
+struct rx_arg { int unit; bcm_pkt_t *pkt; };
+
+static int rx_arg_port(void *a)
+{
+	return rx_port(((struct rx_arg *)a)->unit, ((struct rx_arg *)a)->pkt);
+}
+
+static bcm_rx_t rstp_rx(int unit, bcm_pkt_t *pkt, void *cookie)
+{
+	const unsigned char *p = pkt->pkt_data[0].data;
+	int len = (int)pkt->pkt_data[0].len;
+	struct rx_arg a = { unit, pkt };
+
+	(void)cookie;
+	if (len < 20 || memcmp(p, bpdu_da, 6) != 0)
+		return BCM_RX_NOT_HANDLED;
+	bpdu_in(p, len, -1, rx_arg_port, &a);
 	return BCM_RX_HANDLED;
 }
+#endif
 
 /* ---------------------------------------------------------------------- */
 /* The contract */
@@ -1171,10 +1274,15 @@ void nosaic_rstp_vlan(int vid)
 
 	if (user_stg < 0)
 		return;
+#ifdef NOSAIC_RSTP_NO_BCM
+	(void)rv;
+	host->vlan(vid);
+#else
 	rv = bcm_stg_vlan_add(rstp_unit, user_stg, (bcm_vlan_t)vid);
 	if (rv != BCM_E_NONE)
 		fprintf(stderr, "stp: vlan %d into group %d: %s\n", vid, (int)user_stg,
 			bcm_errmsg(rv));
+#endif
 }
 
 int nosaic_rstp_port_state(int port)
@@ -1197,12 +1305,9 @@ int nosaic_rstp_forwarding(int port)
 
 /* ---------------------------------------------------------------------- */
 
-int nosaic_rstp_start(int unit)
+static void rstp_init(void)
 {
-	bcm_port_config_t cfg;
-	pthread_t th;
-	bcm_port_t p;
-	int i, rv;
+	int i;
 
 	for (i = 0; i < MAX_PORT; i++)
 		pstate[i] = BCM_STG_STP_FORWARD;
@@ -1211,8 +1316,44 @@ int nosaic_rstp_start(int unit)
 		ports[i].state = S_FORWARDING;
 		ports[i].id = key_id(i);
 	}
-	rstp_unit = unit;
 	set_bridge_id();
+}
+
+static int rstp_thread_start(void)
+{
+	pthread_t th;
+
+	if (pthread_create(&th, NULL, rstp_thread, NULL) != 0) {
+		fprintf(stderr, "stp: no thread: %s; no spanning tree\n", strerror(errno));
+		user_stg = -1;
+		return -1;
+	}
+	pthread_detach(th);
+	return 0;
+}
+
+#ifdef NOSAIC_RSTP_NO_BCM
+int nosaic_rstp_start_host(const struct nosaic_rstp_host *h, int group)
+{
+	host = h;
+	rstp_unit = 0;
+	rstp_init();
+	user_stg = group;
+	if (rstp_thread_start() != 0)
+		return -1;
+	printf("stp: user vlans in spanning-tree group %d; off until configured\n", group);
+	fflush(stdout);
+	return 0;
+}
+#else
+int nosaic_rstp_start(int unit)
+{
+	bcm_port_config_t cfg;
+	bcm_port_t p;
+	int rv;
+
+	rstp_unit = unit;
+	rstp_init();
 
 	/* The user VLANs' own group. The CPU forwards in it always: an SVI
 	 * sends and receives through it. */
@@ -1235,14 +1376,11 @@ int nosaic_rstp_start(int unit)
 		user_stg = -1;
 		return -1;
 	}
-	if (pthread_create(&th, NULL, rstp_thread, NULL) != 0) {
-		fprintf(stderr, "stp: no thread: %s; no spanning tree\n", strerror(errno));
-		user_stg = -1;
+	if (rstp_thread_start() != 0)
 		return -1;
-	}
-	pthread_detach(th);
 	printf("stp: user vlans in spanning-tree group %d; off until configured\n",
 	       (int)user_stg);
 	fflush(stdout);
 	return 0;
 }
+#endif

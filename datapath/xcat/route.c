@@ -327,6 +327,10 @@ static int port_of_ifindex(int ifindex)
 		return -1;
 	if ((i = xcat_port_find(name)) < 0)
 		return -1;
+	/* A switched port's tap routes nothing: its VLANs' SVIs do, through
+	 * the CPU. */
+	if (xcat_vlan_switched(xcat_port_asic(i)))
+		return -1;
 	return xcat_port_asic(i);
 }
 

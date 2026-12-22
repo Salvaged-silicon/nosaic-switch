@@ -8,8 +8,10 @@ end-of-life and very common second-hand.
 **Status: experimental.** NOSaic installs to the switch's disk and boots on
 its own, through the U-Boot already on the switch. The U-Boot isn't replaced,
 and Junos stays as the fallback until its disk is overwritten. Every
-front-panel port is a routed port, with IPv4 and IPv6 unicast routes and
-ECMP forwarded in the switch chip. All of this has been run on the
+front-panel port starts as a routed port, with IPv4 and IPv6 unicast
+routes and ECMP forwarded in the switch chip. Ports can also be switched:
+802.1Q VLANs, access and trunk ports, routed VLAN interfaces (SVIs) and
+rapid spanning tree. All of this has been run on the
 hardware, installed to a USB stick. The install to the internal flash uses
 the same image and steps, and hasn't been run on hardware yet.
 
@@ -21,7 +23,7 @@ the same image and steps, and hasn't been run on hardware yet.
 | Install | `install/install.sh` from the RAM image | **works on hardware** (USB stick); internal flash: same steps, not yet run |
 | Upgrade | `nosaic upgrade`, A/B slots on a DOS table | **works on hardware**: trial, automatic commit, rollback from a slot that won't mount |
 | Datapath | `nosd-xcat` + `xcat-kdrv` | **works on hardware**: all 14 ports, routed ports, IPv4 + IPv6 routing and ECMP in the chip, LLDP |
-| Switching between ports | | not done: no user VLANs, no STP |
+| Switching between ports | `datapath/xcat/vlan.c`, `common/rstp.c` | **works on hardware**: user VLANs, access and trunk ports, SVIs (routed by the CPU), RSTP (blocks a loop, fails over), MAC aging |
 | Platform HAL | none | SysPLD on i2c, not yet mapped (LEDs, button); fanless, so no cooling loop is needed |
 
 | | |

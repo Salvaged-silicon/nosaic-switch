@@ -231,7 +231,56 @@ The management port (`eth0`) is separate from all this: the SoC's own
 Ethernet MAC (`mv643xx_eth`), 100 Mb/s to its PHY, with no connection to the
 switch chip.
 
-## 8. Configuration, upgrades and rollback
+## 8. Switched ports: VLANs, SVIs, spanning tree
+
+The commands and rules are NOSaic's own, the same on every board
+([vlan.md](../../../docs/vlan.md), [stp.md](../../../docs/stp.md)):
+
+    nosaic vlan add 100
+    nosaic switchport ge-0-0-0 trunk 100
+    nosaic switchport ge-0-1-1 access 100
+    nosaic svi add 100
+    nosaic stp on
+
+A port is routed until it joins a user VLAN. When it joins
+(`datapath/xcat/vlan.c`):
+
+- It leaves its service VLAN, and its tap goes carrier-off and silent.
+- It is written into the user VLAN's entry: member, plus tagged for a
+  trunk. A trunk with no native VLAN accepts tagged frames only. An access
+  port's PVID is its VLAN.
+- Every user VLAN is in spanning-tree group 1, and the spanning tree writes
+  a port's state there. Ingress filtering is on for every port, routed ones
+  too, so a frame tagged for a VLAN can't enter through a port outside it.
+
+Switching between the VLAN's ports is the chip's.
+
+**An SVI** (`vlan<VID>`) is a tap. The VLAN's entry gets the CPU as a
+member, and the SVI's MAC gets an FDB entry to the CPU in that VLAN.
+
+- **Frames for it** come up the CPU port, and the module puts back the
+  802.1Q tag they arrived with. `nosd-xcat` strips it, notes which port the
+  source was on, and writes the frame to the SVI.
+- **Frames from it** go to the port their destination was last heard on.
+  Otherwise one copy goes to every member that has link and is forwarding,
+  each tagged or not as its membership says. The module sets the FROM_CPU
+  tag's TrgTagged bit for this (ABI 5, `XCAT_PKT_TAGGED`).
+- Because the datapath makes those copies, a port spanning tree has blocked
+  gets none of the CPU's frames either.
+- The CPU routes for SVIs; the chip routes only between routed ports.
+
+**Spanning tree** is NOSaic's common RSTP (`datapath/common/rstp.c`, built
+without the Broadcom SDK).
+
+- BPDUs trap to the CPU by the reserved-multicast command for
+  `01:80:c2:00:00:00`, also from a port that is blocking. They go out of a
+  switched port untagged, in a VLAN it is in.
+- A port leaving the forwarding state has its learned MACs deleted by the
+  FDB delete action, filtered to that port.
+- MAC aging is the FDB's own automatic aging, 10 to 630 s in 10 s steps
+  (`nosaic mac aging`).
+
+## 9. Configuration, upgrades and rollback
 
 **Configuration.** `nosaic config save` writes the running management
 address and default route to `/mnt/data/config/network.conf`, and FRR's
@@ -264,7 +313,7 @@ timeout and rebooted with the data partition still mounted.
 What isn't upgraded this way: partition 1 (kernel, device tree, initramfs).
 A new kernel is a reinstall.
 
-## 9. What is proven, and what is not
+## 10. What is proven, and what is not
 
 Proven on the switch (USB install, NOSaic 0.1.0):
 
@@ -277,13 +326,17 @@ Proven on the switch (USB install, NOSaic 0.1.0):
   front-panel names;
 - IPv4 and IPv6 unicast routing in the chip, TTL/hop-limit 1 to the CPU,
   two-path ECMP for both;
-- LLDP: neighbours seen and advertised to on the front-panel ports.
+- LLDP: neighbours seen and advertised to on the front-panel ports;
+- user VLANs, access and trunk ports, an SVI reached tagged and untagged,
+  and RSTP blocking a deliberate loop, failing over and re-blocking.
 
 Not proven, or not done:
 
 - **The internal flash install.** The same image and installer, but not yet
   run on hardware (the development unit's flash is failing).
-- **Switching between ports:** user VLANs, trunks, STP. Every port is routed.
+- **Routing through an SVI in the chip.** An SVI works, but the CPU routes
+  for it; only routed ports are routed by the chip.
+- LACP, MLAG, QinQ, VXLAN.
 - Multicast routing, ACLs, QoS, per-port counters through the CLI.
 - **Fibre in the uplink cages.** The uplinks were tested as copper RJ45.
 - Long-term running. Status is `experimental`.

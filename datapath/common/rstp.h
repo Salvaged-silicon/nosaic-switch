@@ -15,7 +15,27 @@
  * group of the chip's, and an interface's state is written there for each of
  * its ports.
  */
+#ifndef NOSAIC_RSTP_NO_BCM
 int  nosaic_rstp_start(int unit);
+#else
+/*
+ * Without the Broadcom SDK (NOSAIC_RSTP_NO_BCM): the datapath does the chip
+ * calls. A state is one of NOSAIC_STP_*; nosaic_rstp_port_state() returns
+ * them too.
+ */
+enum { NOSAIC_STP_BLOCK = 1, NOSAIC_STP_LEARN = 2, NOSAIC_STP_FORWARD = 3 };
+struct nosaic_rstp_host {
+	int  (*link)(int port);                 /* 1 when the port has link */
+	int  (*speed)(int port);                /* Mb/s; 0 when not known */
+	void (*state)(int port, int state);     /* in the user VLANs' group */
+	void (*flush)(int port);                /* forget what it learned */
+	void (*vlan)(int vid);                  /* a user VLAN joins the group */
+};
+/* group: the chip's spanning-tree group the user VLANs are in. */
+int  nosaic_rstp_start_host(const struct nosaic_rstp_host *host, int group);
+/* A received frame. 1 when it was a BPDU, taken (or dropped); 0 otherwise. */
+int  nosaic_rstp_input(int port, const unsigned char *frame, int len);
+#endif
 
 /* The contract calls. 0, -1 with a reason in err, or -2 for unsupported. */
 int  nosaic_rstp_set(int enabled, int priority, int hello, int fwd_delay, int max_age,
@@ -34,6 +54,7 @@ void nosaic_rstp_vlan(int vid);
 
 /*
  * The state a port must have in the user VLANs' group: BCM_STG_STP_FORWARD
+ * (NOSAIC_STP_FORWARD)
  * when spanning tree is off, otherwise its interface's state. Lock-free.
  */
 int  nosaic_rstp_port_state(int port);

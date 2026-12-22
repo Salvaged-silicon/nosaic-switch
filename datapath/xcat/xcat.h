@@ -8,6 +8,7 @@
 #define NOSAIC_XCAT_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 
 int         xcat_nports(void);
@@ -46,5 +47,36 @@ int         xcat_route6_capacity(void);
 void        xcat_route6_dump(FILE *out);
 
 void        xcat_sock_start(const char *path);
+
+/* ----- main.c, for vlan.c --------------------------------------------------- */
+struct pollfd;
+int         xcat_xmit(int asic, int vid, unsigned flags, const unsigned char *f, int len);
+int         xcat_asic_link(int asic);		/* admin up and MAC link */
+int         xcat_asic_speed(int asic);		/* Mb/s, 0 without link */
+void        xcat_port_pvid(int asic, int vid);
+void        xcat_port_routed(int asic, int on);	/* in its service VLAN or out */
+int         xcat_fdb_cpu(const unsigned char mac[6], int vid);
+void        xcat_fdb_flush_port(int asic);	/* forget what it learned */
+int         xcat_fdb_aging_set(int seconds);	/* 10-630 in 10s; 0, or -1 */
+int         xcat_fdb_aging_get(void);
+int         xcat_tap_create(const char *name, int index, int *fd, unsigned char mac[6]);
+
+/* ----- vlan.c --------------------------------------------------------------- */
+void        xcat_vlan_start(void);
+int         xcat_vlan_switched(int asic);
+int         xcat_vlan_any(int asic);		/* a VLAN it is in, 0 none */
+int         xcat_vlan_rx(int asic, int vid, int flags, unsigned char *f, int len);
+int         xcat_vlan_pollfds(struct pollfd *pf, int max);
+void        xcat_vlan_service(const struct pollfd *pf, int n);
+void        xcat_vlan_poll(void);
+void        xcat_vlan_stats(void);
+/* The contract: 0, or -1 with a reason in err. */
+int         nosaic_vlan_add(int vid, char *err, size_t n);
+int         nosaic_vlan_del(int vid, char *err, size_t n);
+int         nosaic_vlan_port_set(const char *name, int vid, int tagged, char *err, size_t n);
+int         nosaic_vlan_port_del(const char *name, int vid, char *err, size_t n);
+int         nosaic_svi_add(int vid, char *err, size_t n);
+int         nosaic_svi_del(int vid, char *err, size_t n);
+void        nosaic_vlan_query(FILE *out);
 
 #endif

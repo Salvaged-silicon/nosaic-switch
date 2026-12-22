@@ -28,7 +28,7 @@
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
-#define XCAT_ABI_VERSION 4
+#define XCAT_ABI_VERSION 5
 
 struct xcat_reg {
 	__u32 addr;		/* chip address, e.g. 0x0a800010 */
@@ -72,8 +72,14 @@ struct xcat_pkt {
 				 * write: the VLAN the FROM_CPU tag carries (0 = 1).
 				 * A port that is not a member of the tag's VLAN
 				 * drops the frame at egress filtering. */
-	__u16 rsvd;
+	__u16 flags;		/* XCAT_PKT_* */
 };
+
+/*
+ * read: the frame arrived 802.1Q-tagged; its tag has been put back.
+ * write: the port sends it tagged with vid (the FROM_CPU tag's TrgTagged).
+ */
+#define XCAT_PKT_TAGGED  0x0001
 
 #define XCAT_IOC_VERSION   _IOR('X', 0, __u32)
 #define XCAT_IOC_REG_READ  _IOWR('X', 1, struct xcat_reg)

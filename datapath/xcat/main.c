@@ -28,6 +28,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -46,6 +47,7 @@
 #include "props.h"
 #include "xcat.h"
 #include "lldp.h"
+#include "rstp.h"
 #include "tapbridge.h"
 #include "xcat_uapi.h"
 
@@ -238,7 +240,7 @@ static void vlan1_add_untagged(int port)
 	vlan_write(1, w);
 }
 
-static void port_pvid(int port, int vid)
+void xcat_port_pvid(int port, int vid)
 {
 	uint32_t w[4];
 	int i;
@@ -272,8 +274,11 @@ static void copper_up(void)
 	 */
 	rmw(BRIDGE_GLOBAL0, 0, 1u << 7);
 
-	/* LACP and LLDP to the CPU, for the host's own daemons. */
-	wr(RSVD_MC_CMD, RSVD_MC_TRAP(0x02) | RSVD_MC_TRAP(0x0e));
+	/* LACP and LLDP to the CPU, for the host's own daemons, and BPDUs for
+	 * the spanning tree (vlan.c): measured, a BPDU reaches the CPU 5 of 5
+	 * with this and is otherwise dropped, also from a port that is blocking
+	 * (findings/213). */
+	wr(RSVD_MC_CMD, RSVD_MC_TRAP(0x00) | RSVD_MC_TRAP(0x02) | RSVD_MC_TRAP(0x0e));
 	rmw(BRIDGE_GLOBAL0, 0, 1u << 5);
 	{
 		uint32_t w[VLAN_WORDS];
@@ -501,7 +506,7 @@ static void tap_address(struct tap *t, int index)
 	close(s);
 }
 
-static int tap_open(struct tap *t)
+static int tun_open(const char *name)
 {
 	struct ifreq ifr;
 	int fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK);
@@ -517,16 +522,53 @@ static int tap_open(struct tap *t)
 	}
 	memset(&ifr, 0, sizeof(ifr));
 	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
-	snprintf(ifr.ifr_name, IFNAMSIZ, "%s", t->name);
+	snprintf(ifr.ifr_name, IFNAMSIZ, "%s", name);
 	if (ioctl(fd, TUNSETIFF, &ifr) < 0) {
-		fprintf(stderr, TAG ": tap %s: %s\n", t->name, strerror(errno));
+		fprintf(stderr, TAG ": tap %s: %s\n", name, strerror(errno));
 		close(fd);
 		return -1;
 	}
+	return fd;
+}
+
+static int tap_open(struct tap *t)
+{
+	int fd = tun_open(t->name);
+
+	if (fd < 0)
+		return -1;
 	t->fd = fd;
 	t->carrier = -1;
 	t->admin = 1;			/* bring_up() left every port up */
 	tap_address(t, ntap);
+	return 0;
+}
+
+/*
+ * An SVI's tap (vlan.c): the same address scheme, numbered after the ports'
+ * (0x50 + MAXTAP + index), up and with no carrier until a member has link.
+ */
+int xcat_tap_create(const char *name, int index, int *fd, unsigned char mac[6])
+{
+	struct tap t;
+	struct ifreq ifr;
+	int s, off = 0;
+
+	memset(&t, 0, sizeof(t));
+	snprintf(t.name, sizeof(t.name), "%s", name);
+	if ((t.fd = tun_open(name)) < 0)
+		return -1;
+	ioctl(t.fd, TUNSETCARRIER, &off);
+	tap_address(&t, MAXTAP + index);
+	memset(mac, 0, 6);
+	if ((s = socket(AF_INET, SOCK_DGRAM, 0)) >= 0) {
+		memset(&ifr, 0, sizeof(ifr));
+		snprintf(ifr.ifr_name, IFNAMSIZ, "%s", name);
+		if (ioctl(s, SIOCGIFHWADDR, &ifr) == 0)
+			memcpy(mac, ifr.ifr_hwaddr.sa_data, 6);
+		close(s);
+	}
+	*fd = t.fd;
 	return 0;
 }
 
@@ -600,12 +642,111 @@ static void vlans_build(void)
 	}
 	for (i = 0; i < ntap; i++)
 		if (taps[i].vid != 1)
-			port_pvid(taps[i].port, taps[i].vid);
+			xcat_port_pvid(taps[i].port, taps[i].vid);
 }
 
 int xcat_port_vid(int asic)
 {
 	return asic >= 0 && asic < 64 && tap_of_port[asic] >= 0 ? taps[tap_of_port[asic]].vid : 1;
+}
+
+/* For vlan.c: an SVI's address to the CPU in its VLAN, bridged there (no
+ * route flag: the CPU routes for an SVI). */
+int xcat_fdb_cpu(const unsigned char mac[6], int vid)
+{
+	struct xcat_fdb e = { .vid = (uint16_t)vid };
+
+	memcpy(e.mac, mac, 6);
+	return ioctl(xfd, XCAT_IOC_FDB_CPU, &e) == 0 ? 0 : -1;
+}
+
+/*
+ * FDB actions, measured (findings/213). 0x06000004: [0] actions on, [1]
+ * trigger (the chip clears it when done), [2] triggered rather than automatic,
+ * [4:3] 0 age and remove, 2 delete; [10:5] the aging time in 10 s units (30
+ * as reset: 300 s). 0x06000008: VLAN [19:8] and its mask [31:20]. 0x06000020:
+ * port/trunk [6:0] and mask [13:7], is-trunk [14] and mask [15], device
+ * [22:18] and mask [27:23]. Deleting port 27's entries this way leaves port
+ * 5's alone and the reverse; field 1 ages an idle entry out within 40 s,
+ * field 30 does not.
+ *
+ * The automatic aging runs with the same filter registers, so a flush puts
+ * them back as it found them.
+ */
+#define FDB_ACTION0       0x06000004
+#define FDB_ACTION1       0x06000008
+#define FDB_ACTION2       0x06000020
+#define FDB_ACT_ON        (1u << 0)
+#define FDB_ACT_TRIGGER   (1u << 1)
+#define FDB_ACT_TRIGGERED (1u << 2)
+#define FDB_ACT_MODE      (3u << 3)
+#define FDB_ACT_DELETE    (2u << 3)
+#define FDB_AGE_SHIFT     5
+#define FDB_AGE_MASK      (0x3fu << FDB_AGE_SHIFT)
+
+static pthread_mutex_t fdb_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void xcat_fdb_flush_port(int asic)
+{
+	uint32_t a0, a1, a2, v;
+	int i;
+
+	if (asic < 0 || asic > 63)
+		return;
+	pthread_mutex_lock(&fdb_lock);
+	a0 = rd(FDB_ACTION0);
+	a1 = rd(FDB_ACTION1);
+	a2 = rd(FDB_ACTION2);
+	wr(FDB_ACTION1, 0);				/* every VLAN */
+	wr(FDB_ACTION2, (uint32_t)(asic & 0x7f) | 0x7fu << 7 | 1u << 15 | 0x1fu << 23);
+	v = (a0 & ~(FDB_ACT_MODE | FDB_ACT_TRIGGER)) | FDB_ACT_ON | FDB_ACT_TRIGGERED |
+	    FDB_ACT_DELETE;
+	wr(FDB_ACTION0, v);
+	wr(FDB_ACTION0, v | FDB_ACT_TRIGGER);
+	for (i = 0; i < 100 && (rd(FDB_ACTION0) & FDB_ACT_TRIGGER); i++)
+		usleep(1000);
+	if (i == 100)
+		fprintf(stderr, TAG ": FDB flush of port %d did not finish\n", asic);
+	wr(FDB_ACTION0, a0 & ~FDB_ACT_TRIGGER);
+	wr(FDB_ACTION1, a1);
+	wr(FDB_ACTION2, a2);
+	pthread_mutex_unlock(&fdb_lock);
+}
+
+/* MAC aging, 10 to 630 s in 10 s steps. */
+int xcat_fdb_aging_set(int seconds)
+{
+	uint32_t a0;
+
+	if (seconds < 10 || seconds > 630 || seconds % 10 != 0)
+		return -1;
+	pthread_mutex_lock(&fdb_lock);
+	a0 = rd(FDB_ACTION0);
+	wr(FDB_ACTION0, (a0 & ~(FDB_AGE_MASK | FDB_ACT_TRIGGER)) |
+	   (uint32_t)(seconds / 10) << FDB_AGE_SHIFT);
+	pthread_mutex_unlock(&fdb_lock);
+	return 0;
+}
+
+int xcat_fdb_aging_get(void)
+{
+	return (int)((rd(FDB_ACTION0) & FDB_AGE_MASK) >> FDB_AGE_SHIFT) * 10;
+}
+
+/* A switched port leaves its service VLAN (0) or rejoins it (1), with its
+ * PVID back. */
+void xcat_port_routed(int asic, int on)
+{
+	uint32_t w[VLAN_WORDS];
+	int t = asic >= 0 && asic < 64 ? tap_of_port[asic] : -1;
+
+	if (t < 0)
+		return;
+	vlan_read(taps[t].vid, w);
+	vlan_member(w, asic, on);
+	vlan_write(taps[t].vid, w);
+	if (on)
+		xcat_port_pvid(asic, taps[t].vid);
 }
 
 /*
@@ -649,7 +790,7 @@ static void sync_carrier(void)
 	int i;
 
 	for (i = 0; i < ntap; i++) {
-		int on = taps[i].admin &&
+		int on = taps[i].admin && !xcat_vlan_switched(taps[i].port) &&
 			 !!(rd(MAC_REG(taps[i].port, MAC_STATUS)) & MAC_STATUS_LINK);
 
 		if (on == taps[i].carrier)
@@ -706,7 +847,7 @@ int nosaic_tap_info(int i, const char **name, int *port, int *vlan, int *mtu,
 	return 0;
 }
 
-int nosaic_tap_xmit(int port, int vid, const unsigned char *frame, int len)
+int xcat_xmit(int port, int vid, unsigned flags, const unsigned char *frame, int len)
 {
 	uint8_t buf[sizeof(struct xcat_pkt) + 2048];
 	struct xcat_pkt *h = (struct xcat_pkt *)buf;
@@ -716,21 +857,51 @@ int nosaic_tap_xmit(int port, int vid, const unsigned char *frame, int len)
 	h->port = port;
 	h->len = len;
 	h->vid = vid;
-	h->rsvd = 0;
+	h->flags = (uint16_t)flags;
 	memcpy(buf + sizeof(*h), frame, len);
 	return write(xfd, buf, sizeof(*h) + len) == (ssize_t)(sizeof(*h) + len) ? 0 : -1;
 }
 
-static int lldp_link(int port)
+/* LLDP and BPDUs, untagged. A switched port is no longer in the VLAN the
+ * agents name (its service VLAN), so they go in one it is in. */
+int nosaic_tap_xmit(int port, int vid, const unsigned char *frame, int len)
+{
+	if (xcat_vlan_switched(port))
+		vid = xcat_vlan_any(port);
+	return xcat_xmit(port, vid, 0, frame, len);
+}
+
+/* Link as the port has it: its MAC's, while it is administratively up. A
+ * switched port's tap has no carrier, so that cannot be the test. */
+int xcat_asic_link(int port)
 {
 	int t = port >= 0 && port < 64 ? tap_of_port[port] : -1;
 
-	return t >= 0 && taps[t].carrier > 0;
+	return t >= 0 && taps[t].admin && (rd(MAC_REG(port, MAC_STATUS)) & MAC_STATUS_LINK);
+}
+
+/* Bits 1-2 of MAC_STATUS as 1000/100/10 Mb/s. Unlike bit 0 (link, findings/176),
+ * this mapping is not independently confirmed on the hardware -- it is
+ * Marvell's own convention for this status register, carried over, not
+ * measured against a known link partner speed on this board. */
+int xcat_asic_speed(int port)
+{
+	uint32_t st;
+
+	if (!xcat_asic_link(port))
+		return 0;
+	st = rd(MAC_REG(port, MAC_STATUS));
+	return (st & 2) ? 1000 : (st & 4) ? 100 : 10;
+}
+
+static int lldp_link(int port)
+{
+	return xcat_asic_link(port);
 }
 
 static int serve(void)
 {
-	struct pollfd pf[MAXTAP + 1];
+	struct pollfd pf[MAXTAP + 1 + 64];
 	uint8_t buf[sizeof(struct xcat_pkt) + 2048 + 64];
 	struct xcat_pkt *h = (struct xcat_pkt *)buf;
 	time_t last = 0;
@@ -746,6 +917,7 @@ static int serve(void)
 	signal(SIGPIPE, SIG_IGN);	/* a CLI that hangs up mid-answer */
 	xcat_sock_start("/run/nosd.sock");
 	nosaic_lldp_start_host(lldp_link);
+	xcat_vlan_start();
 	printf("serving      %d tap%s\n", ntap, ntap == 1 ? "" : "s");
 	fflush(stdout);
 
@@ -757,19 +929,24 @@ static int serve(void)
 	}
 	while (!stop) {
 		time_t now = time(NULL);
+		int nsvi;
 
 		if (now != last) {
 			sync_fdb();
 			sync_carrier();
+			xcat_vlan_poll();
 			xcat_route_poll();
 			last = now;
 		}
 		if (dump) {
 			dump = 0;
 			tap_stats();
+			xcat_vlan_stats();
 		}
-		if (poll(pf, ntap + 1, 1000) <= 0)
+		nsvi = xcat_vlan_pollfds(pf + ntap + 1, 64);
+		if (poll(pf, ntap + 1 + nsvi, 1000) <= 0)
 			continue;
+		xcat_vlan_service(pf + ntap + 1, nsvi);
 
 		/* chip -> Linux */
 		if (pf[0].revents & POLLIN) {
@@ -784,8 +961,11 @@ static int serve(void)
 					st_unmapped++;
 					continue;
 				}
-				/* LLDP is the agent's, as on the Broadcom boards. */
-				if (nosaic_lldp_input(h->port, buf + sizeof(*h), h->len))
+				/* LLDP and BPDUs are the agents', as on the Broadcom
+				 * boards; a switched port's frames are its VLANs'. */
+				if (nosaic_lldp_input(h->port, buf + sizeof(*h), h->len) ||
+				    nosaic_rstp_input(h->port, buf + sizeof(*h), h->len) ||
+				    xcat_vlan_rx(h->port, h->vid, h->flags, buf + sizeof(*h), h->len))
 					continue;
 				if (write(taps[t].fd, buf + sizeof(*h), h->len) == h->len)
 					taps[t].rx++;
@@ -803,10 +983,14 @@ static int serve(void)
 
 				if (n <= 0)
 					break;
+				if (xcat_vlan_switched(taps[i].port)) {
+					taps[i].txdrop++;	/* silent: its SVI speaks */
+					continue;
+				}
 				h->port = taps[i].port;
 				h->len = n;
 				h->vid = (uint16_t)taps[i].vid;
-				h->rsvd = 0;
+				h->flags = 0;
 				if (write(xfd, buf, sizeof(*h) + n) == (ssize_t)(sizeof(*h) + n))
 					taps[i].tx++;
 				else
@@ -917,7 +1101,7 @@ static void usage(void)
 
 int main(int argc, char **argv)
 {
-	int do_probe = 0, do_ports = 0, i, n;
+	int do_probe = 0, do_ports = 0, i, n, rc;
 
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--probe"))
@@ -965,5 +1149,15 @@ int main(int argc, char **argv)
 		xcat_route_init();
 		sync_fdb();
 	}
-	return serve() == 0 ? 0 : 1;
+	rc = serve() == 0 ? 0 : 1;
+	/*
+	 * _exit, not return: exit() flushes every stdio stream under its lock,
+	 * and a socket thread blocked in fgets() on its connection holds that
+	 * stream's lock for as long as the client stays connected -- the
+	 * controller always is. Returning hung nosd in exit() after SIGTERM,
+	 * with the service manager waiting on it forever.
+	 */
+	fflush(stdout);
+	fflush(stderr);
+	_exit(rc);
 }

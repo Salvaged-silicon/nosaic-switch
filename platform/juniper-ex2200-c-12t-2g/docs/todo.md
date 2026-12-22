@@ -10,8 +10,9 @@ commit and rollback. All shown on the switch, installed to a USB stick
 ([install.md](install.md)). Every front-panel port is a routed port: IPv4 and
 IPv6 unicast routes and ECMP are forwarded in the chip, with the rest
 trapped to the kernel, and LLDP runs on every port. Status `experimental`.
-What matters next: the internal flash install, switching between ports (user
-VLANs, RSTP), and the rest of the items below.
+Ports can be switched too: user VLANs, access and trunk ports, SVIs and
+RSTP, on the switch with a deliberate loop. What matters next: the internal
+flash install, and the rest of the items below.
 
 ## Stops it working
 
@@ -65,12 +66,26 @@ Not done:
   agent (`datapath/common/lldp.c`, built without the Broadcom SDK) runs in
   nosd-xcat: `nosaic show lldp` lists the neighbours on all four cabled ports,
   and the neighbours list the switch.
-- **User VLANs and SVIs, learning and aging policy, counters, RSTP, LACP.** Each routed port is alone in its own service VLAN (ports.conf,
-  1001 onwards): port and CPU, untagged, the port's PVID, routing on. The
-  chip side of spanning tree is measured (state table `0x0a080000`, two bits
-  per port, 1/2 discard and 3 forwards; BPDU trap `0x02040000` bit 21, which
-  traps only from ports in a non-zero state), but `common/rstp.c` is built on
-  the Broadcom SDK.
+- **User VLANs, SVIs, RSTP and MAC aging: done** (`datapath/xcat/vlan.c`,
+  `common/rstp.c` built with `NOSAIC_RSTP_NO_BCM`). Same rules as the other
+  datapaths ([vlan.md](../../../docs/vlan.md), [stp.md](../../../docs/stp.md)):
+  a port is routed, alone in its service VLAN (ports.conf, 1001 onwards),
+  until it joins a user VLAN. User VLANs sit in spanning-tree group 1, BPDUs
+  trap by the reserved-multicast command, every port has ingress filtering,
+  and a trunk without a native VLAN accepts tagged frames only. An SVI is a
+  `vlan<VID>` tap: the CPU sends to the port a destination was heard on, else
+  one copy to every forwarding member. Proven with the 7050TX: switching both
+  ways, an SVI reached by ARP and TCP tagged and untagged, and a deliberate
+  loop that RSTP blocks, fails over and re-blocks, with the VLAN quiet
+  throughout. MAC aging 10-630 s in 10 s steps; a port's learned MACs are
+  flushed on a topology change.
+- **SVIs are routed by the CPU.** The chip doesn't route into or out of a
+  user VLAN yet.
+- **Counters, LACP:** not done.
+- **Restarting nosd-xcat needs the module reloaded.** After a plain stop and
+  start the copper ports stay down (their PHYs have link, the MACs don't);
+  `rmmod xcat_kdrv; insmod` first brings them up. A boot always loads the
+  module first, so only a datapath restart is affected.
 - **Routing in the chip: IPv4 done** (`datapath/xcat/route.c`). The kernel's
   main table is mirrored once a second, and a TTL-2 test routes 50 of 50 both ways
   between an uplink and a copper port with nothing reaching the CPU. A route
@@ -100,10 +115,13 @@ Not done:
 - **The interrupt.** The CPU port is polled every 500 µs.
 - **ge-0/0/2-11 labels**
   (the `N XOR 1` map is proven for ge-0/0/0 and 1 only).
-- **Loop protection** for routed ports is the service VLAN: measured, a flood
-  in on one port reaches no other. Switched VLANs will need RSTP (above).
-- **VLAN entries are written whole.** A word written alone commits the entry
-  from the table's write buffer, which can be another VLAN's words. Port 27's
+- **Loop protection** for routed ports is the service VLAN, with ingress
+  filtering on: measured, a flood in on one port reaches no other, and a
+  frame tagged for a user VLAN doesn't enter one through a routed port.
+  Switched VLANs have RSTP (above).
+- **Table entries are written whole** (VLAN, port VLAN, spanning-tree group).
+  A word written alone commits the entry from the table's write buffer,
+  which can be another entry's words. Port 27's
   member bit is word 3 bit 23 on this revision (the GPL's 104 is the flood VIDX).
 - `nosaic verify routes` reports the router's own-address traps as "in the chip
   only".

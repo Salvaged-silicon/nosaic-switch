@@ -14,6 +14,7 @@ four of its NOSaic switches, between NOSaic switches, with traffic:
 | [Arista 7050TX-64](../platform/arista-7050tx-64/README.md) | Trident2 | td2 | — | ✅ | — |
 | [Edgecore AS5610-52X](../platform/edgecore-as5610-52x/README.md) | Trident+ | tdp | — | ✅ | ✅ |
 | [Cisco Nexus 3172TQ](../platform/cisco-n3172tq/README.md) | Trident2 | td2 | — | ✅ | ✅ |
+| [Juniper EX2200-C-12T-2G](../platform/juniper-ex2200-c-12t-2g/README.md) | Prestera xCat | xcat | ✅ | ✅ (trunk, tagged) | routed by the CPU |
 
 A dash is "not tested on that board", not "does not work". On the 3172TQ,
 eth1_54 as a trunk to the 7050SX2's Et49 carried tagged and native traffic
@@ -21,6 +22,12 @@ with OSPF over the native SVI, and its chip routed 20/20 packets from the
 routed eth1_31 into the tagged VLAN with the CPU counters unchanged. The
 virtual board implements the same contract with a Linux bridge, and `make
 dataplane-test` drives it with traffic on every build.
+
+The EX2200 (Marvell, not Broadcom: `datapath/xcat/vlan.c`) was proven on
+2026-12-21 against the 7050TX-64. VLAN 100 had a trunk port and an access
+port, and traffic was switched both ways in the chip. Its SVI, `vlan100`,
+answered ARP and TCP over the tagged path and the untagged one. Its SVIs are
+routed by the CPU, not the chip.
 
 ## The model: every port is routed until it is switched
 
@@ -104,6 +111,7 @@ to 10.0.10.0/24 leaves by whichever of them the destination is behind.
   | 7050SX2-72Q, Nexus 3172TQ | 1001–1054, one per declared port (`tap_<port>=` in `asic.conf`) |
   | 7050TX-64 | 1001–1052, likewise |
   | AS5610-52X | 3300 + port, for **every** port on the chip, tapped or not |
+  | EX2200-C-12T-2G | 1001–1014, one per port (`tap_` in `config/ports.conf`) |
   | every board | 4001–4064, one per LAG ([lag.md](lag.md)) |
 
   The per-port VLANs are what the `tap_` lines in each board's `asic.conf`
