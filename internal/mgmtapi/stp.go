@@ -83,15 +83,43 @@ func (h *STPHandler) SetSTP(
 	if prio < 0 || prio > 61440 || prio%4096 != 0 {
 		return nil, ToConnectError(fmt.Errorf("stp priority %d must be 0..61440 in steps of 4096: %w", prio, ErrInvalidArgument))
 	}
-	if cfg.GetHelloTime() < 0 || cfg.GetForwardDelay() < 0 || cfg.GetMaxAge() < 0 {
-		return nil, ToConnectError(fmt.Errorf("stp timers must be >= 0: %w", ErrInvalidArgument))
+	hello := int(cfg.GetHelloTime())
+	if hello != 0 && (hello < 1 || hello > 10) {
+		return nil, ToConnectError(fmt.Errorf("stp hello_time %d must be 0 or 1..10 seconds: %w", hello, ErrInvalidArgument))
+	}
+	fwdDelay := int(cfg.GetForwardDelay())
+	if fwdDelay != 0 && (fwdDelay < 4 || fwdDelay > 30) {
+		return nil, ToConnectError(fmt.Errorf("stp forward_delay %d must be 0 or 4..30 seconds: %w", fwdDelay, ErrInvalidArgument))
+	}
+	maxAge := int(cfg.GetMaxAge())
+	if maxAge != 0 && (maxAge < 6 || maxAge > 40) {
+		return nil, ToConnectError(fmt.Errorf("stp max_age %d must be 0 or 6..40 seconds: %w", maxAge, ErrInvalidArgument))
+	}
+	// IEEE 802.1D-2004 17.14 cross-timer constraint:
+	// 2 * (forward_delay - 1) >= max_age >= 2 * (hello_time + 1).
+	effHello := hello
+	if effHello == 0 {
+		effHello = 2
+	}
+	effFwd := fwdDelay
+	if effFwd == 0 {
+		effFwd = 15
+	}
+	effMaxAge := maxAge
+	if effMaxAge == 0 {
+		effMaxAge = 20
+	}
+	if effMaxAge < 2*(effHello+1) || 2*(effFwd-1) < effMaxAge {
+		return nil, ToConnectError(fmt.Errorf(
+			"stp timers violate IEEE 802.1D (2*(forward_delay-1) >= max_age >= 2*(hello_time+1)): hello=%d forward_delay=%d max_age=%d: %w",
+			effHello, effFwd, effMaxAge, ErrInvalidArgument))
 	}
 	if err := h.sw.SetSTP(switchapi.STPConfig{
 		Enabled:      cfg.GetEnabled(),
 		Priority:     prio,
-		HelloTime:    int(cfg.GetHelloTime()),
-		ForwardDelay: int(cfg.GetForwardDelay()),
-		MaxAge:       int(cfg.GetMaxAge()),
+		HelloTime:    hello,
+		ForwardDelay: fwdDelay,
+		MaxAge:       maxAge,
 	}); err != nil {
 		return nil, ToConnectError(classifyPortErr(err))
 	}

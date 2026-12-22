@@ -568,6 +568,456 @@ func (x *ControllerStatus) GetConfirmDeadline() *timestamppb.Timestamp {
 	return nil
 }
 
+type VerifyFinding struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Port name or route prefix.
+	Subject string `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
+	// "ok", "info", "warn", or "error".
+	Status        string `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	LinuxState    string `protobuf:"bytes,3,opt,name=linux_state,json=linuxState,proto3" json:"linux_state,omitempty"`
+	AsicState     string `protobuf:"bytes,4,opt,name=asic_state,json=asicState,proto3" json:"asic_state,omitempty"`
+	Verdict       string `protobuf:"bytes,5,opt,name=verdict,proto3" json:"verdict,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyFinding) Reset() {
+	*x = VerifyFinding{}
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyFinding) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyFinding) ProtoMessage() {}
+
+func (x *VerifyFinding) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyFinding.ProtoReflect.Descriptor instead.
+func (*VerifyFinding) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_system_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *VerifyFinding) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *VerifyFinding) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *VerifyFinding) GetLinuxState() string {
+	if x != nil {
+		return x.LinuxState
+	}
+	return ""
+}
+
+func (x *VerifyFinding) GetAsicState() string {
+	if x != nil {
+		return x.AsicState
+	}
+	return ""
+}
+
+func (x *VerifyFinding) GetVerdict() string {
+	if x != nil {
+		return x.Verdict
+	}
+	return ""
+}
+
+type VerifyPortsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyPortsRequest) Reset() {
+	*x = VerifyPortsRequest{}
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyPortsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyPortsRequest) ProtoMessage() {}
+
+func (x *VerifyPortsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyPortsRequest.ProtoReflect.Descriptor instead.
+func (*VerifyPortsRequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_system_proto_rawDescGZIP(), []int{5}
+}
+
+type VerifyPortsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	BadCount      int32                  `protobuf:"varint,2,opt,name=bad_count,json=badCount,proto3" json:"bad_count,omitempty"`
+	Findings      []*VerifyFinding       `protobuf:"bytes,3,rep,name=findings,proto3" json:"findings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyPortsResponse) Reset() {
+	*x = VerifyPortsResponse{}
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyPortsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyPortsResponse) ProtoMessage() {}
+
+func (x *VerifyPortsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyPortsResponse.ProtoReflect.Descriptor instead.
+func (*VerifyPortsResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_system_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *VerifyPortsResponse) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *VerifyPortsResponse) GetBadCount() int32 {
+	if x != nil {
+		return x.BadCount
+	}
+	return 0
+}
+
+func (x *VerifyPortsResponse) GetFindings() []*VerifyFinding {
+	if x != nil {
+		return x.Findings
+	}
+	return nil
+}
+
+type VerifyRoutesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyRoutesRequest) Reset() {
+	*x = VerifyRoutesRequest{}
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyRoutesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyRoutesRequest) ProtoMessage() {}
+
+func (x *VerifyRoutesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyRoutesRequest.ProtoReflect.Descriptor instead.
+func (*VerifyRoutesRequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_system_proto_rawDescGZIP(), []int{7}
+}
+
+type VerifyRoutesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	Partial       bool                   `protobuf:"varint,2,opt,name=partial,proto3" json:"partial,omitempty"`
+	MissingCount  int32                  `protobuf:"varint,3,opt,name=missing_count,json=missingCount,proto3" json:"missing_count,omitempty"`
+	OnlyAsicCount int32                  `protobuf:"varint,4,opt,name=only_asic_count,json=onlyAsicCount,proto3" json:"only_asic_count,omitempty"`
+	AttachedCount int32                  `protobuf:"varint,5,opt,name=attached_count,json=attachedCount,proto3" json:"attached_count,omitempty"`
+	Findings      []*VerifyFinding       `protobuf:"bytes,6,rep,name=findings,proto3" json:"findings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyRoutesResponse) Reset() {
+	*x = VerifyRoutesResponse{}
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyRoutesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyRoutesResponse) ProtoMessage() {}
+
+func (x *VerifyRoutesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyRoutesResponse.ProtoReflect.Descriptor instead.
+func (*VerifyRoutesResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_system_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *VerifyRoutesResponse) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *VerifyRoutesResponse) GetPartial() bool {
+	if x != nil {
+		return x.Partial
+	}
+	return false
+}
+
+func (x *VerifyRoutesResponse) GetMissingCount() int32 {
+	if x != nil {
+		return x.MissingCount
+	}
+	return 0
+}
+
+func (x *VerifyRoutesResponse) GetOnlyAsicCount() int32 {
+	if x != nil {
+		return x.OnlyAsicCount
+	}
+	return 0
+}
+
+func (x *VerifyRoutesResponse) GetAttachedCount() int32 {
+	if x != nil {
+		return x.AttachedCount
+	}
+	return 0
+}
+
+func (x *VerifyRoutesResponse) GetFindings() []*VerifyFinding {
+	if x != nil {
+		return x.Findings
+	}
+	return nil
+}
+
+type DriftEntry struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Plane         string                 `protobuf:"bytes,1,opt,name=plane,proto3" json:"plane,omitempty"`
+	Object        string                 `protobuf:"bytes,2,opt,name=object,proto3" json:"object,omitempty"`
+	Expected      string                 `protobuf:"bytes,3,opt,name=expected,proto3" json:"expected,omitempty"`
+	Actual        string                 `protobuf:"bytes,4,opt,name=actual,proto3" json:"actual,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DriftEntry) Reset() {
+	*x = DriftEntry{}
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DriftEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DriftEntry) ProtoMessage() {}
+
+func (x *DriftEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DriftEntry.ProtoReflect.Descriptor instead.
+func (*DriftEntry) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_system_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *DriftEntry) GetPlane() string {
+	if x != nil {
+		return x.Plane
+	}
+	return ""
+}
+
+func (x *DriftEntry) GetObject() string {
+	if x != nil {
+		return x.Object
+	}
+	return ""
+}
+
+func (x *DriftEntry) GetExpected() string {
+	if x != nil {
+		return x.Expected
+	}
+	return ""
+}
+
+func (x *DriftEntry) GetActual() string {
+	if x != nil {
+		return x.Actual
+	}
+	return ""
+}
+
+type VerifyDriftRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyDriftRequest) Reset() {
+	*x = VerifyDriftRequest{}
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyDriftRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyDriftRequest) ProtoMessage() {}
+
+func (x *VerifyDriftRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyDriftRequest.ProtoReflect.Descriptor instead.
+func (*VerifyDriftRequest) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_system_proto_rawDescGZIP(), []int{10}
+}
+
+type VerifyDriftResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	Drifts        []*DriftEntry          `protobuf:"bytes,2,rep,name=drifts,proto3" json:"drifts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyDriftResponse) Reset() {
+	*x = VerifyDriftResponse{}
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyDriftResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyDriftResponse) ProtoMessage() {}
+
+func (x *VerifyDriftResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nosaic_mgmt_v1_system_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyDriftResponse.ProtoReflect.Descriptor instead.
+func (*VerifyDriftResponse) Descriptor() ([]byte, []int) {
+	return file_nosaic_mgmt_v1_system_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *VerifyDriftResponse) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *VerifyDriftResponse) GetDrifts() []*DriftEntry {
+	if x != nil {
+		return x.Drifts
+	}
+	return nil
+}
+
 var File_nosaic_mgmt_v1_system_proto protoreflect.FileDescriptor
 
 const file_nosaic_mgmt_v1_system_proto_rawDesc = "" +
@@ -636,9 +1086,43 @@ const file_nosaic_mgmt_v1_system_proto_rawDesc = "" +
 	"\n" +
 	"last_error\x18\a \x01(\tR\tlastError\x12'\n" +
 	"\x0fconfirm_pending\x18\b \x01(\bR\x0econfirmPending\x12E\n" +
-	"\x10confirm_deadline\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\x0fconfirmDeadline2r\n" +
+	"\x10confirm_deadline\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\x0fconfirmDeadline\"\x9b\x01\n" +
+	"\rVerifyFinding\x12\x18\n" +
+	"\asubject\x18\x01 \x01(\tR\asubject\x12\x16\n" +
+	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1f\n" +
+	"\vlinux_state\x18\x03 \x01(\tR\n" +
+	"linuxState\x12\x1d\n" +
+	"\n" +
+	"asic_state\x18\x04 \x01(\tR\tasicState\x12\x18\n" +
+	"\averdict\x18\x05 \x01(\tR\averdict\"\x14\n" +
+	"\x12VerifyPortsRequest\"}\n" +
+	"\x13VerifyPortsResponse\x12\x0e\n" +
+	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x1b\n" +
+	"\tbad_count\x18\x02 \x01(\x05R\bbadCount\x129\n" +
+	"\bfindings\x18\x03 \x03(\v2\x1d.nosaic.mgmt.v1.VerifyFindingR\bfindings\"\x15\n" +
+	"\x13VerifyRoutesRequest\"\xef\x01\n" +
+	"\x14VerifyRoutesResponse\x12\x0e\n" +
+	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x18\n" +
+	"\apartial\x18\x02 \x01(\bR\apartial\x12#\n" +
+	"\rmissing_count\x18\x03 \x01(\x05R\fmissingCount\x12&\n" +
+	"\x0fonly_asic_count\x18\x04 \x01(\x05R\ronlyAsicCount\x12%\n" +
+	"\x0eattached_count\x18\x05 \x01(\x05R\rattachedCount\x129\n" +
+	"\bfindings\x18\x06 \x03(\v2\x1d.nosaic.mgmt.v1.VerifyFindingR\bfindings\"n\n" +
+	"\n" +
+	"DriftEntry\x12\x14\n" +
+	"\x05plane\x18\x01 \x01(\tR\x05plane\x12\x16\n" +
+	"\x06object\x18\x02 \x01(\tR\x06object\x12\x1a\n" +
+	"\bexpected\x18\x03 \x01(\tR\bexpected\x12\x16\n" +
+	"\x06actual\x18\x04 \x01(\tR\x06actual\"\x14\n" +
+	"\x12VerifyDriftRequest\"Y\n" +
+	"\x13VerifyDriftResponse\x12\x0e\n" +
+	"\x02ok\x18\x01 \x01(\bR\x02ok\x122\n" +
+	"\x06drifts\x18\x02 \x03(\v2\x1a.nosaic.mgmt.v1.DriftEntryR\x06drifts2\x8c\x03\n" +
 	"\rSystemService\x12a\n" +
-	"\rGetSystemInfo\x12$.nosaic.mgmt.v1.GetSystemInfoRequest\x1a%.nosaic.mgmt.v1.GetSystemInfoResponse\"\x03\x90\x02\x01BJZHgithub.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1b\x06proto3"
+	"\rGetSystemInfo\x12$.nosaic.mgmt.v1.GetSystemInfoRequest\x1a%.nosaic.mgmt.v1.GetSystemInfoResponse\"\x03\x90\x02\x01\x12[\n" +
+	"\vVerifyPorts\x12\".nosaic.mgmt.v1.VerifyPortsRequest\x1a#.nosaic.mgmt.v1.VerifyPortsResponse\"\x03\x90\x02\x01\x12^\n" +
+	"\fVerifyRoutes\x12#.nosaic.mgmt.v1.VerifyRoutesRequest\x1a$.nosaic.mgmt.v1.VerifyRoutesResponse\"\x03\x90\x02\x01\x12[\n" +
+	"\vVerifyDrift\x12\".nosaic.mgmt.v1.VerifyDriftRequest\x1a#.nosaic.mgmt.v1.VerifyDriftResponse\"\x03\x90\x02\x01BJZHgithub.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1b\x06proto3"
 
 var (
 	file_nosaic_mgmt_v1_system_proto_rawDescOnce sync.Once
@@ -652,26 +1136,43 @@ func file_nosaic_mgmt_v1_system_proto_rawDescGZIP() []byte {
 	return file_nosaic_mgmt_v1_system_proto_rawDescData
 }
 
-var file_nosaic_mgmt_v1_system_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_nosaic_mgmt_v1_system_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_nosaic_mgmt_v1_system_proto_goTypes = []any{
 	(*GetSystemInfoRequest)(nil),  // 0: nosaic.mgmt.v1.GetSystemInfoRequest
 	(*GetSystemInfoResponse)(nil), // 1: nosaic.mgmt.v1.GetSystemInfoResponse
 	(*Capabilities)(nil),          // 2: nosaic.mgmt.v1.Capabilities
 	(*ControllerStatus)(nil),      // 3: nosaic.mgmt.v1.ControllerStatus
-	(*timestamppb.Timestamp)(nil), // 4: google.protobuf.Timestamp
+	(*VerifyFinding)(nil),         // 4: nosaic.mgmt.v1.VerifyFinding
+	(*VerifyPortsRequest)(nil),    // 5: nosaic.mgmt.v1.VerifyPortsRequest
+	(*VerifyPortsResponse)(nil),   // 6: nosaic.mgmt.v1.VerifyPortsResponse
+	(*VerifyRoutesRequest)(nil),   // 7: nosaic.mgmt.v1.VerifyRoutesRequest
+	(*VerifyRoutesResponse)(nil),  // 8: nosaic.mgmt.v1.VerifyRoutesResponse
+	(*DriftEntry)(nil),            // 9: nosaic.mgmt.v1.DriftEntry
+	(*VerifyDriftRequest)(nil),    // 10: nosaic.mgmt.v1.VerifyDriftRequest
+	(*VerifyDriftResponse)(nil),   // 11: nosaic.mgmt.v1.VerifyDriftResponse
+	(*timestamppb.Timestamp)(nil), // 12: google.protobuf.Timestamp
 }
 var file_nosaic_mgmt_v1_system_proto_depIdxs = []int32{
-	2, // 0: nosaic.mgmt.v1.GetSystemInfoResponse.capabilities:type_name -> nosaic.mgmt.v1.Capabilities
-	3, // 1: nosaic.mgmt.v1.GetSystemInfoResponse.controller:type_name -> nosaic.mgmt.v1.ControllerStatus
-	4, // 2: nosaic.mgmt.v1.ControllerStatus.last_applied:type_name -> google.protobuf.Timestamp
-	4, // 3: nosaic.mgmt.v1.ControllerStatus.confirm_deadline:type_name -> google.protobuf.Timestamp
-	0, // 4: nosaic.mgmt.v1.SystemService.GetSystemInfo:input_type -> nosaic.mgmt.v1.GetSystemInfoRequest
-	1, // 5: nosaic.mgmt.v1.SystemService.GetSystemInfo:output_type -> nosaic.mgmt.v1.GetSystemInfoResponse
-	5, // [5:6] is the sub-list for method output_type
-	4, // [4:5] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	2,  // 0: nosaic.mgmt.v1.GetSystemInfoResponse.capabilities:type_name -> nosaic.mgmt.v1.Capabilities
+	3,  // 1: nosaic.mgmt.v1.GetSystemInfoResponse.controller:type_name -> nosaic.mgmt.v1.ControllerStatus
+	12, // 2: nosaic.mgmt.v1.ControllerStatus.last_applied:type_name -> google.protobuf.Timestamp
+	12, // 3: nosaic.mgmt.v1.ControllerStatus.confirm_deadline:type_name -> google.protobuf.Timestamp
+	4,  // 4: nosaic.mgmt.v1.VerifyPortsResponse.findings:type_name -> nosaic.mgmt.v1.VerifyFinding
+	4,  // 5: nosaic.mgmt.v1.VerifyRoutesResponse.findings:type_name -> nosaic.mgmt.v1.VerifyFinding
+	9,  // 6: nosaic.mgmt.v1.VerifyDriftResponse.drifts:type_name -> nosaic.mgmt.v1.DriftEntry
+	0,  // 7: nosaic.mgmt.v1.SystemService.GetSystemInfo:input_type -> nosaic.mgmt.v1.GetSystemInfoRequest
+	5,  // 8: nosaic.mgmt.v1.SystemService.VerifyPorts:input_type -> nosaic.mgmt.v1.VerifyPortsRequest
+	7,  // 9: nosaic.mgmt.v1.SystemService.VerifyRoutes:input_type -> nosaic.mgmt.v1.VerifyRoutesRequest
+	10, // 10: nosaic.mgmt.v1.SystemService.VerifyDrift:input_type -> nosaic.mgmt.v1.VerifyDriftRequest
+	1,  // 11: nosaic.mgmt.v1.SystemService.GetSystemInfo:output_type -> nosaic.mgmt.v1.GetSystemInfoResponse
+	6,  // 12: nosaic.mgmt.v1.SystemService.VerifyPorts:output_type -> nosaic.mgmt.v1.VerifyPortsResponse
+	8,  // 13: nosaic.mgmt.v1.SystemService.VerifyRoutes:output_type -> nosaic.mgmt.v1.VerifyRoutesResponse
+	11, // 14: nosaic.mgmt.v1.SystemService.VerifyDrift:output_type -> nosaic.mgmt.v1.VerifyDriftResponse
+	11, // [11:15] is the sub-list for method output_type
+	7,  // [7:11] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_nosaic_mgmt_v1_system_proto_init() }
@@ -685,7 +1186,7 @@ func file_nosaic_mgmt_v1_system_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nosaic_mgmt_v1_system_proto_rawDesc), len(file_nosaic_mgmt_v1_system_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

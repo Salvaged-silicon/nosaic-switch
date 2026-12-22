@@ -83,11 +83,23 @@ func (h *MLAGHandler) SetMLAG(
 	if cfg.GetEnabled() && strings.TrimSpace(cfg.GetPeerLink()) == "" {
 		return nil, ToConnectError(fmt.Errorf("peer_link is required when mlag is enabled: %w", ErrInvalidArgument))
 	}
+	if cfg.GetPriority() < 0 || cfg.GetPriority() > 65535 {
+		return nil, ToConnectError(fmt.Errorf("mlag priority %d is outside 0..65535: %w", cfg.GetPriority(), ErrInvalidArgument))
+	}
 	if cfg.GetReloadDelay() < 0 || cfg.GetReloadDelay() > 3600 {
 		return nil, ToConnectError(fmt.Errorf("reload_delay %d is outside 0..3600: %w", cfg.GetReloadDelay(), ErrInvalidArgument))
 	}
-	if cfg.GetHelloMs() < 0 || cfg.GetDeadMs() < 0 || cfg.GetSettleMs() < 0 || cfg.GetHeartbeatPort() < 0 || cfg.GetHeartbeatPort() > 65535 {
-		return nil, ToConnectError(fmt.Errorf("invalid mlag timer or heartbeat_port: %w", ErrInvalidArgument))
+	if hms := cfg.GetHelloMs(); hms != 0 && (hms < 100 || hms > 60000) {
+		return nil, ToConnectError(fmt.Errorf("hello_ms %d must be 0 or 100..60000: %w", hms, ErrInvalidArgument))
+	}
+	if dms := cfg.GetDeadMs(); dms != 0 && (dms < 300 || dms > 300000) {
+		return nil, ToConnectError(fmt.Errorf("dead_ms %d must be 0 or 300..300000: %w", dms, ErrInvalidArgument))
+	}
+	if sms := cfg.GetSettleMs(); sms < 0 || sms > 300000 {
+		return nil, ToConnectError(fmt.Errorf("settle_ms %d is outside 0..300000: %w", sms, ErrInvalidArgument))
+	}
+	if cfg.GetHeartbeatPort() < 0 || cfg.GetHeartbeatPort() > 65535 {
+		return nil, ToConnectError(fmt.Errorf("heartbeat_port %d is outside 0..65535: %w", cfg.GetHeartbeatPort(), ErrInvalidArgument))
 	}
 	if err := h.sw.SetMLAG(switchapi.MLAGConfig{
 		Enabled:       cfg.GetEnabled(),

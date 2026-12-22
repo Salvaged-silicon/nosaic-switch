@@ -17,6 +17,7 @@ import (
 
 	"github.com/salvaged-silicon/nosaic-switch/internal/config"
 	"github.com/salvaged-silicon/nosaic-switch/internal/controller"
+	"github.com/salvaged-silicon/nosaic-switch/internal/health"
 	"github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi"
 	nosdclient "github.com/salvaged-silicon/nosaic-switch/internal/nosd/client"
 )
@@ -235,6 +236,14 @@ func apiRunCmd(args []string) error {
 				StartupNetworkPath: filepath.Join(siteDir, networkConfName),
 				StartupFRRPath:     filepath.Join(siteDir, "frr.conf"),
 				Log:                os.Stdout,
+			},
+			Upgrade: mgmtapi.UpgradeDeps{
+				HealthCheck: func() error {
+					if _, err := health.Check(sw, os.Stdout); err != nil {
+						return err
+					}
+					return health.CheckController(controlSocketPath(), os.Stdout)
+				},
 			},
 		})
 		return srv.Handler()

@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package nosaic.mgmt.v1;
+
+option go_package = "github.com/salvaged-silicon/nosaic-switch/internal/mgmtapi/mgmtv1;mgmtv1";
+
+// UpgradeService manages A/B rootfs slots and trial commit/confirm state.
+// Streaming squashfs image uploads use raw HTTP `PUT /v1/upgrade/image` on
+// the same listener (admin auth required).
+service UpgradeService {
+  rpc GetUpgradeStatus(GetUpgradeStatusRequest) returns (GetUpgradeStatusResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CommitUpgrade(CommitUpgradeRequest) returns (CommitUpgradeResponse);
+  rpc ConfirmUpgrade(ConfirmUpgradeRequest) returns (ConfirmUpgradeResponse);
+}
+
+message GetUpgradeStatusRequest {}
+
+message GetUpgradeStatusResponse {
+  string active_slot = 1;
+  string inactive_slot = 2;
+  string trial_slot = 3;
+  int32 tries = 4;
+}
+
+message CommitUpgradeRequest {}
+
+message CommitUpgradeResponse {
+  string committed_slot = 1;
+}
+
+message ConfirmUpgradeRequest {}
+
+message ConfirmUpgradeResponse {
+  // True when a pending trial passed health checks and was committed.
+  bool confirmed = 1;
+  // False if a pending trial failed health checks; true when healthy or no trial pending.
+  bool healthy = 2;
+  string committed_slot = 3;
+  string detail = 4;
+}

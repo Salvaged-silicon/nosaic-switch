@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -268,29 +269,39 @@ func TestConfigServiceReadAndDiff(t *testing.T) {
 	}
 }
 
+// startTestNosd serves sw on a temporary Unix socket and cleanly closes the
+// listener and waits for its accept goroutine on test cleanup.
+func startTestNosd(t *testing.T, sw switchapi.Switch) *nosdclient.Client {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "nosd.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen %s: %v", sock, err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = nosdserver.New(sw, nil).Serve(ln)
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-done
+	})
+	c, err := nosdclient.Dial(sock)
+	if err != nil {
+		t.Fatalf("dial %s: %v", sock, err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
 // End-to-end wire test across a real nosd Unix socket and HTTP Connect JSON +
 // Connect Go client, proving capability refusal survives both hops.
 func TestPhase1OverNosdSocketWire(t *testing.T) {
 	caps := mem.DefaultCaps()
 	caps.CPUCounters = false
 	sw := mem.New(mem.Config{Ports: 2, Caps: caps})
-	sock := filepath.Join(t.TempDir(), "nosd.sock")
-	go func() { _ = nosdserver.New(sw, nil).Listen(sock) }()
-
-	var c *nosdclient.Client
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var err error
-		c, err = nosdclient.Dial(sock)
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("nosd socket did not come up: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	defer c.Close()
+	c := startTestNosd(t, sw)
 
 	tokens := NewTokenStore(filepath.Join(t.TempDir(), "tokens"))
 	viewerTok, _, err := tokens.Add("mon", RoleViewer)

@@ -22,6 +22,7 @@ package upgrade
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +31,17 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+)
+
+// Sentinel errors returned by Install and Commit so callers (such as the
+// management API) can classify failures with errors.Is instead of matching
+// error text.
+var (
+	ErrUnknownSlot   = errors.New("unknown slot")
+	ErrNotSquashfs   = errors.New("not a squashfs image")
+	ErrImageTooLarge = errors.New("image exceeds slot size")
+	ErrActiveSlot    = errors.New("slot is currently active")
+	ErrNoTrial       = errors.New("no trial in progress")
 )
 
 // State is the boot pointer.
@@ -270,7 +282,7 @@ func slotIndex(slot string) (int, error) {
 	case "b":
 		return 2, nil
 	}
-	return 0, fmt.Errorf("unknown slot %q: slots are a and b", slot)
+	return 0, fmt.Errorf("%w %q: slots are a and b", ErrUnknownSlot, slot)
 }
 
 // bootIndex is the default partition holding the slot pointer when GPT names
@@ -307,7 +319,7 @@ func Install(d Disk, slot, image string) error {
 	}
 	if slot == st.Active {
 		return fmt.Errorf("slot %s is the active slot; installing into it would overwrite "+
-			"the running image and leave nothing to roll back to", slot)
+			"the running image and leave nothing to roll back to: %w", slot, ErrActiveSlot)
 	}
 	idx, err := slotIndex(slot)
 	if err != nil {
@@ -371,12 +383,12 @@ func Install(d Disk, slot, image string) error {
 	if start, ok := rootPartitionStart(); ok && start == target.Start {
 		return fmt.Errorf("slot %s is at sector %d, which is the partition this "+
 			"system is running from; the boot pointer and the kernel disagree "+
-			"about which slot is active, so nothing was written", slot, start)
+			"about which slot is active, so nothing was written: %w", slot, start, ErrActiveSlot)
 	}
 	limit := target.Size * 512
 	if fi.Size() > limit {
-		return fmt.Errorf("the image is %.1f MiB and slot %s is %.1f MiB",
-			float64(fi.Size())/(1<<20), slot, float64(limit)/(1<<20))
+		return fmt.Errorf("the image is %.1f MiB and slot %s is %.1f MiB: %w",
+			float64(fi.Size())/(1<<20), slot, float64(limit)/(1<<20), ErrImageTooLarge)
 	}
 
 	var dst *os.File
@@ -437,7 +449,7 @@ func Commit(d Disk) (string, error) {
 		return "", err
 	}
 	if st.Trial == "" {
-		return "", fmt.Errorf("no trial is in progress: slot %s is already the committed one", st.Active)
+		return "", fmt.Errorf("%w: slot %s is already the committed one", ErrNoTrial, st.Active)
 	}
 	slot := st.Trial
 	// active first, then clear the trial. In the other order a power cut

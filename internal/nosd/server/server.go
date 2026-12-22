@@ -55,7 +55,11 @@ func (s *Server) Listen(path string) error {
 		return err
 	}
 	fmt.Fprintf(s.log, "nosd: listening on %s (driver %s)\n", path, s.sw.Capabilities().Driver)
+	return s.Serve(ln)
+}
 
+// Serve accepts connections on an existing listener until ln is closed.
+func (s *Server) Serve(ln net.Listener) error {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {

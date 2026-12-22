@@ -36,11 +36,23 @@ const (
 	// SystemServiceGetSystemInfoProcedure is the fully-qualified name of the SystemService's
 	// GetSystemInfo RPC.
 	SystemServiceGetSystemInfoProcedure = "/nosaic.mgmt.v1.SystemService/GetSystemInfo"
+	// SystemServiceVerifyPortsProcedure is the fully-qualified name of the SystemService's VerifyPorts
+	// RPC.
+	SystemServiceVerifyPortsProcedure = "/nosaic.mgmt.v1.SystemService/VerifyPorts"
+	// SystemServiceVerifyRoutesProcedure is the fully-qualified name of the SystemService's
+	// VerifyRoutes RPC.
+	SystemServiceVerifyRoutesProcedure = "/nosaic.mgmt.v1.SystemService/VerifyRoutes"
+	// SystemServiceVerifyDriftProcedure is the fully-qualified name of the SystemService's VerifyDrift
+	// RPC.
+	SystemServiceVerifyDriftProcedure = "/nosaic.mgmt.v1.SystemService/VerifyDrift"
 )
 
 // SystemServiceClient is a client for the nosaic.mgmt.v1.SystemService service.
 type SystemServiceClient interface {
 	GetSystemInfo(context.Context, *connect.Request[mgmtv1.GetSystemInfoRequest]) (*connect.Response[mgmtv1.GetSystemInfoResponse], error)
+	VerifyPorts(context.Context, *connect.Request[mgmtv1.VerifyPortsRequest]) (*connect.Response[mgmtv1.VerifyPortsResponse], error)
+	VerifyRoutes(context.Context, *connect.Request[mgmtv1.VerifyRoutesRequest]) (*connect.Response[mgmtv1.VerifyRoutesResponse], error)
+	VerifyDrift(context.Context, *connect.Request[mgmtv1.VerifyDriftRequest]) (*connect.Response[mgmtv1.VerifyDriftResponse], error)
 }
 
 // NewSystemServiceClient constructs a client for the nosaic.mgmt.v1.SystemService service. By
@@ -61,12 +73,36 @@ func NewSystemServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 			connect.WithClientOptions(opts...),
 		),
+		verifyPorts: connect.NewClient[mgmtv1.VerifyPortsRequest, mgmtv1.VerifyPortsResponse](
+			httpClient,
+			baseURL+SystemServiceVerifyPortsProcedure,
+			connect.WithSchema(systemServiceMethods.ByName("VerifyPorts")),
+			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+			connect.WithClientOptions(opts...),
+		),
+		verifyRoutes: connect.NewClient[mgmtv1.VerifyRoutesRequest, mgmtv1.VerifyRoutesResponse](
+			httpClient,
+			baseURL+SystemServiceVerifyRoutesProcedure,
+			connect.WithSchema(systemServiceMethods.ByName("VerifyRoutes")),
+			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+			connect.WithClientOptions(opts...),
+		),
+		verifyDrift: connect.NewClient[mgmtv1.VerifyDriftRequest, mgmtv1.VerifyDriftResponse](
+			httpClient,
+			baseURL+SystemServiceVerifyDriftProcedure,
+			connect.WithSchema(systemServiceMethods.ByName("VerifyDrift")),
+			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // systemServiceClient implements SystemServiceClient.
 type systemServiceClient struct {
 	getSystemInfo *connect.Client[mgmtv1.GetSystemInfoRequest, mgmtv1.GetSystemInfoResponse]
+	verifyPorts   *connect.Client[mgmtv1.VerifyPortsRequest, mgmtv1.VerifyPortsResponse]
+	verifyRoutes  *connect.Client[mgmtv1.VerifyRoutesRequest, mgmtv1.VerifyRoutesResponse]
+	verifyDrift   *connect.Client[mgmtv1.VerifyDriftRequest, mgmtv1.VerifyDriftResponse]
 }
 
 // GetSystemInfo calls nosaic.mgmt.v1.SystemService.GetSystemInfo.
@@ -74,9 +110,27 @@ func (c *systemServiceClient) GetSystemInfo(ctx context.Context, req *connect.Re
 	return c.getSystemInfo.CallUnary(ctx, req)
 }
 
+// VerifyPorts calls nosaic.mgmt.v1.SystemService.VerifyPorts.
+func (c *systemServiceClient) VerifyPorts(ctx context.Context, req *connect.Request[mgmtv1.VerifyPortsRequest]) (*connect.Response[mgmtv1.VerifyPortsResponse], error) {
+	return c.verifyPorts.CallUnary(ctx, req)
+}
+
+// VerifyRoutes calls nosaic.mgmt.v1.SystemService.VerifyRoutes.
+func (c *systemServiceClient) VerifyRoutes(ctx context.Context, req *connect.Request[mgmtv1.VerifyRoutesRequest]) (*connect.Response[mgmtv1.VerifyRoutesResponse], error) {
+	return c.verifyRoutes.CallUnary(ctx, req)
+}
+
+// VerifyDrift calls nosaic.mgmt.v1.SystemService.VerifyDrift.
+func (c *systemServiceClient) VerifyDrift(ctx context.Context, req *connect.Request[mgmtv1.VerifyDriftRequest]) (*connect.Response[mgmtv1.VerifyDriftResponse], error) {
+	return c.verifyDrift.CallUnary(ctx, req)
+}
+
 // SystemServiceHandler is an implementation of the nosaic.mgmt.v1.SystemService service.
 type SystemServiceHandler interface {
 	GetSystemInfo(context.Context, *connect.Request[mgmtv1.GetSystemInfoRequest]) (*connect.Response[mgmtv1.GetSystemInfoResponse], error)
+	VerifyPorts(context.Context, *connect.Request[mgmtv1.VerifyPortsRequest]) (*connect.Response[mgmtv1.VerifyPortsResponse], error)
+	VerifyRoutes(context.Context, *connect.Request[mgmtv1.VerifyRoutesRequest]) (*connect.Response[mgmtv1.VerifyRoutesResponse], error)
+	VerifyDrift(context.Context, *connect.Request[mgmtv1.VerifyDriftRequest]) (*connect.Response[mgmtv1.VerifyDriftResponse], error)
 }
 
 // NewSystemServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -93,10 +147,37 @@ func NewSystemServiceHandler(svc SystemServiceHandler, opts ...connect.HandlerOp
 		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 		connect.WithHandlerOptions(opts...),
 	)
+	systemServiceVerifyPortsHandler := connect.NewUnaryHandler(
+		SystemServiceVerifyPortsProcedure,
+		svc.VerifyPorts,
+		connect.WithSchema(systemServiceMethods.ByName("VerifyPorts")),
+		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+		connect.WithHandlerOptions(opts...),
+	)
+	systemServiceVerifyRoutesHandler := connect.NewUnaryHandler(
+		SystemServiceVerifyRoutesProcedure,
+		svc.VerifyRoutes,
+		connect.WithSchema(systemServiceMethods.ByName("VerifyRoutes")),
+		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+		connect.WithHandlerOptions(opts...),
+	)
+	systemServiceVerifyDriftHandler := connect.NewUnaryHandler(
+		SystemServiceVerifyDriftProcedure,
+		svc.VerifyDrift,
+		connect.WithSchema(systemServiceMethods.ByName("VerifyDrift")),
+		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/nosaic.mgmt.v1.SystemService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case SystemServiceGetSystemInfoProcedure:
 			systemServiceGetSystemInfoHandler.ServeHTTP(w, r)
+		case SystemServiceVerifyPortsProcedure:
+			systemServiceVerifyPortsHandler.ServeHTTP(w, r)
+		case SystemServiceVerifyRoutesProcedure:
+			systemServiceVerifyRoutesHandler.ServeHTTP(w, r)
+		case SystemServiceVerifyDriftProcedure:
+			systemServiceVerifyDriftHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -108,4 +189,16 @@ type UnimplementedSystemServiceHandler struct{}
 
 func (UnimplementedSystemServiceHandler) GetSystemInfo(context.Context, *connect.Request[mgmtv1.GetSystemInfoRequest]) (*connect.Response[mgmtv1.GetSystemInfoResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.SystemService.GetSystemInfo is not implemented"))
+}
+
+func (UnimplementedSystemServiceHandler) VerifyPorts(context.Context, *connect.Request[mgmtv1.VerifyPortsRequest]) (*connect.Response[mgmtv1.VerifyPortsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.SystemService.VerifyPorts is not implemented"))
+}
+
+func (UnimplementedSystemServiceHandler) VerifyRoutes(context.Context, *connect.Request[mgmtv1.VerifyRoutesRequest]) (*connect.Response[mgmtv1.VerifyRoutesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.SystemService.VerifyRoutes is not implemented"))
+}
+
+func (UnimplementedSystemServiceHandler) VerifyDrift(context.Context, *connect.Request[mgmtv1.VerifyDriftRequest]) (*connect.Response[mgmtv1.VerifyDriftResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nosaic.mgmt.v1.SystemService.VerifyDrift is not implemented"))
 }

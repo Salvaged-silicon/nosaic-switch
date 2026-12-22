@@ -2,7 +2,8 @@
 
 NOSaic exposes a strongly-typed management API over **Connect-RPC**
 (`proto/nosaic/mgmt/v1/`). A single listener serves **Connect JSON** (plain
-HTTP/1.1, usable with `curl`), **gRPC**, and **gRPC-Web**, plus `GET /healthz`.
+HTTP/1.1, usable with `curl`), **gRPC**, and **gRPC-Web**, plus `GET /healthz`
+and `PUT /v1/upgrade/image`.
 
 The `api` service runs on every board that ships the Go CLI (`x86_64`,
 `aarch64`, `armhf`, `virt-x86_64`) and stays idle until `api_listen` is
@@ -51,31 +52,44 @@ api tls client-ca /mnt/data/secrets/api/ca.crt
   upgrades and rollbacks without appearing in `config running` or `config save`.
 - **Roles:** `viewer` tokens (and mTLS certificates with `OU=viewer`) may call
   read-only RPCs (`option idempotency_level = NO_SIDE_EFFECTS`); mutating RPCs
-  require `admin`.
+  and `PUT /v1/upgrade/image` require `admin`.
 - **Honest capabilities:** operations unsupported by the running datapath
   (`switchapi.ErrUnsupported`) return `unimplemented` (HTTP 501 / gRPC
   `UNIMPLEMENTED`).
 
-## Phase 1 services (read-only)
+## Services (`nosaic.mgmt.v1`)
 
-- **`nosaic.mgmt.v1.SystemService`**: `GetSystemInfo` (version, commit, board
-  ID, hostname, `Capabilities`, `ControllerStatus`).
-- **`nosaic.mgmt.v1.PortService`**: `ListPorts`, `GetPort`, `GetPortCounters`,
-  `GetPortCPUCounters` (continuous streaming telemetry remains in
-  `internal/gnmi`).
-- **`nosaic.mgmt.v1.ConfigService`**:
-  - Read (`viewer` or `admin`): `ListSettings`, `GetSetting`,
-    `GetRunningConfig`, `GetStartupConfig`, `GetConfigDiff`.
-  - Write (`admin` only): `SetSetting`, `UnsetSetting` (`local.conf`), plus
-    transactional `ApplyConfig` (with `dry_run` and `confirm_secs`
-    auto-rollback), `ConfirmConfig`, `RollbackConfig`, and `SaveConfig`
-    (backed by `nosaic serve` over `/run/nosaicd.sock`).
+- **`SystemService`**: `GetSystemInfo`, `VerifyPorts`, `VerifyRoutes`, `VerifyDrift`.
+- **`PortService`**: `ListPorts`, `GetPort`, `GetPortCounters`, `GetPortCPUCounters`, `SetPortAdmin`, `SetPortMTU`, `SetPortBreakout`.
+- **`VLANService`**: `ListVLANs`, `AddVLAN`, `DeleteVLAN`, `SetPortVLAN`, `DeletePortVLAN`, `SetPortTunnel`, `SetPortTPID`, `AddSVI`, `DeleteSVI`.
+- **`LAGService`**: `ListLAGs`, `AddLAG`, `DeleteLAG`, `SetLAGMembers`, `SetLAGOptions`, `SetLACPSystemPriority`.
+- **`STPService`**: `GetSTP`, `SetSTP`, `SetSTPPort`.
+- **`MLAGService`**: `GetMLAG`, `SetMLAG`, `SetLAGMLAG`.
+- **`MACService`**: `ListFDB`, `GetMACAging`, `SetMACAging`.
+- **`LLDPService`**: `ListLLDPNeighbors`, `GetLLDPConfig`, `SetLLDP`.
+- **`VXLANService`**: `GetVXLAN`, `SetVTEP`, `AddVNI`, `DeleteVNI`.
+- **`RouteService`**: `AddAddress`, `DeleteAddress`, `ListRoutes`, `AddRoute`, `DeleteRoute`.
+- **`GatewayService`**: `ListVirtualGateways`, `SetVirtualMAC`, `AddVirtualGateway`, `DeleteVirtualGateway`.
+- **`ACLService`**: `ListACLs`, `SetACL`, `DeleteACL`.
+- **`FRRService`**: `GetFRRConfig`, `ConfigureFRR`, `GetBGPSummary`, `ListEVPNVNIs`, `ListBFDPeers`.
+- **`ConfigService`**: `ListSettings`, `GetSetting`, `SetSetting`, `UnsetSetting`, `GetRunningConfig`, `GetStartupConfig`, `GetConfigDiff`, `ApplyConfig` (`dry_run` + `confirm_secs`), `ConfirmConfig`, `RollbackConfig`, `SaveConfig`.
+- **`UpgradeService`**: `GetUpgradeStatus`, `CommitUpgrade`, `ConfirmUpgrade`, plus raw HTTP `PUT /v1/upgrade/image` (`?slot=a|b`, defaults to the inactive slot).
 
-Example `curl` call (Connect JSON):
+## Examples
+
+Connect JSON query:
 
 ```sh
 curl -fsS -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{}' \
   https://switch:8443/nosaic.mgmt.v1.PortService/ListPorts
+```
+
+Stream a new squashfs image into the inactive A/B slot:
+
+```sh
+curl -fsS -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \
+  --data-binary @rootfs.sqsh \
+  https://switch:8443/v1/upgrade/image
 ```

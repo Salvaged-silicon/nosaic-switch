@@ -231,7 +231,7 @@ func (d Disk) writeSlotFile(slot, image string) error {
 	if abs, err := filepath.Abs(dst); err == nil {
 		if loopBackingFiles()[abs] {
 			return fmt.Errorf("slot %s is loop-mounted right now (%s); writing it would "+
-				"corrupt the running system", slot, abs)
+				"corrupt the running system: %w", slot, abs, ErrActiveSlot)
 		}
 	}
 
@@ -289,8 +289,8 @@ func checkSquashfs(src io.ReaderAt) error {
 		return fmt.Errorf("reading the image: %w", err)
 	}
 	if string(magic) != "hsqs" {
-		return fmt.Errorf("that is not a squashfs image (magic %q, wanted \"hsqs\"): "+
-			"the initramfs would refuse it and the trial would roll back", magic)
+		return fmt.Errorf("that is %w (magic %q, wanted \"hsqs\"): "+
+			"the initramfs would refuse it and the trial would roll back", ErrNotSquashfs, magic)
 	}
 	return nil
 }

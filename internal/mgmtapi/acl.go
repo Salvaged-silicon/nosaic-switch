@@ -71,18 +71,22 @@ func (h *ACLHandler) ListACLs(
 	used4, used6 := 0, 0
 	rules := make([]*mgmtv1.ACLEntry, 0, len(entries))
 	for _, e := range entries {
-		family := e.Rule.Family
+		// Family is only meaningful when e.Parsed is true; unparsed rules
+		// leave family at 0 rather than guessing IPv4/IPv6. Installed rules
+		// still count toward headroom regardless of parse status.
+		family := 0
 		ruleText := e.Text
 		if e.Parsed {
+			family = e.Rule.Family
 			if s := e.Rule.String(); s != "" {
 				ruleText = s
 			}
-			if e.Installed {
-				if family == 6 {
-					used6++
-				} else {
-					used4++
-				}
+		}
+		if e.Installed {
+			if family == 6 {
+				used6++
+			} else {
+				used4++
 			}
 		}
 		rules = append(rules, &mgmtv1.ACLEntry{
