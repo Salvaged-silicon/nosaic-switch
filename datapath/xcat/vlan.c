@@ -602,7 +602,8 @@ static void svi_send(struct svi *s, const unsigned char *f, int len)
 
 	if (!(f[0] & 1))
 		p = heard_port(f, vid);
-	if (p >= 0 && (members[vid] & (1u << p)) && nosaic_rstp_forwarding(p)) {
+	if (p >= 0 && (members[vid] & (1u << p)) && xcat_asic_link(p) &&
+	    nosaic_rstp_forwarding(p)) {
 		send_one(p, vid, f, len);
 	} else {
 		for (p = 0; p < NPORT; p++)
