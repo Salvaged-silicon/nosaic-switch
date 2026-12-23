@@ -110,12 +110,15 @@ to 10.0.10.0/24 leaves by whichever of them the destination is behind.
   |---|---|
   | 7050SX2-72Q, Nexus 3172TQ | 1001–1054, one per declared port (`tap_<port>=` in `asic.conf`) |
   | 7050TX-64 | 1001–1052, likewise |
+  | Dell S6000-ON | 1001–1032, one per 40G cage (`tap_swp1`..`tap_swp32` in `asic.conf`) |
   | AS5610-52X | 3300 + port, for **every** port on the chip, tapped or not |
   | EX2200-C-12T-2G | 1001–1014, one per port (`tap_` in `config/ports.conf`) |
+  | 4×10G breakout subports | lane 0 keeps the cage's service VLAN; lanes 1–3 each claim `1000 + logical_port`, or the next unused VID from 1200+ if that VID is already used by another port |
   | every board | 4001–4064, one per LAG ([lag.md](lag.md)) |
 
   The per-port VLANs are what the `tap_` lines in each board's `asic.conf`
-  (`taps.conf` on the AS5610) declare. VLAN 1 is allowed.
+  (`taps.conf` on the AS5610) declare, plus any internal service VLANs
+  allocated dynamically for 4×10G breakout subports. VLAN 1 is allowed.
 
 - **Two paths between the same VLANs loop** unless spanning tree is on:
   `nosaic stp on` ([stp.md](stp.md)) before the second cable goes in the
