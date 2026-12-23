@@ -146,3 +146,27 @@ func TestCQueryMultiClient(t *testing.T) {
 		t.Fatalf("query_test failed: %v\n%s", err, out)
 	}
 }
+
+// Compile and run datapath/common/portmode_test.c against portmode.c + props.c
+// so 4x10G breakout SerDes polarity splitting and lane-map propagation are
+// regression-tested in CI.
+func TestCPortmodeBreakout(t *testing.T) {
+	cc, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("no C compiler in PATH")
+	}
+	commonDir := filepath.Join("..", "..", "datapath", "common")
+	bin := filepath.Join(t.TempDir(), "portmode_test")
+	cmd := exec.Command(cc, "-Wall", "-Wextra", "-Werror", "-I", commonDir,
+		"-o", bin,
+		filepath.Join(commonDir, "portmode_test.c"),
+		filepath.Join(commonDir, "portmode.c"),
+		filepath.Join(commonDir, "props.c"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("compile portmode_test.c failed: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("portmode_test failed: %v\n%s", err, out)
+	}
+}

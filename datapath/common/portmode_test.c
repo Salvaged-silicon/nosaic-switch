@@ -1,0 +1,123 @@
+/* Regression test for QSFP 4x10G breakout SerDes property propagation
+ * (portmode.c).
+ *
+ * Build and run:
+ *     cc -Wall -Wextra -Werror -I. -o /tmp/portmode_test portmode_test.c portmode.c props.c && /tmp/portmode_test
+ *
+ * Proves that breaking out a 40G cage (such as Dell S6000-ON cage 29 where
+ * phy_xaui_tx_polarity_flip_29=0x2 and phy_xaui_rx_polarity_flip_29=0x1)
+ * splits the 4-bit polarity masks into per-subport bit-0 properties for
+ * OpenBCM's TSCMOD_MULTI_PORT init and propagates xgxs_*_lane_map to all
+ * four breakout logical ports.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "portmode.h"
+#include "props.h"
+
+static int failures;
+
+static void check(int ok, const char *what)
+{
+	printf("%-64s %s\n", what, ok ? "ok" : "FAIL");
+	if (!ok)
+		failures++;
+}
+
+static int eq(const char *got, const char *want)
+{
+	return got != NULL && strcmp(got, want) == 0;
+}
+
+int main(void)
+{
+	int i;
+
+	/* Mirror Dell S6000-ON: 32 cages occupying logical ports 1..32,
+	 * breakout pool starting at 33, cage 29 broken out to 4x10g. */
+	for (i = 1; i <= 32; i++) {
+		char k[32], v[32];
+		snprintf(k, sizeof(k), "portmap_%d", i);
+		snprintf(v, sizeof(v), "%d:40", i == 29 ? 93 : i * 4 - 3);
+		nosaic_props_set(k, v);
+	}
+	nosaic_props_set("nosaic_portmode_pool_start", "33");
+	nosaic_props_set("nosaic_portmode_29", "4x10g");
+	nosaic_props_set("phy_xaui_rx_polarity_flip_29", "0x1");
+	nosaic_props_set("phy_xaui_tx_polarity_flip_29", "0x2");
+	nosaic_props_set("xgxs_rx_lane_map_29", "0x1320");
+	nosaic_props_set("xgxs_tx_lane_map_29", "0x2031");
+
+	/* Also test an Arista-style cage (port 49, consecutive 49..52) with
+	 * multi-lane flips (0xa = lanes 1 & 3 TX, 0x5 = lanes 0 & 2 RX). */
+	nosaic_props_set("portmap_49.0", "105:40");
+	nosaic_props_set("nosaic_portmode_49", "4x10g");
+	nosaic_props_set("phy_xaui_tx_polarity_flip_49.0", "0xa");
+	nosaic_props_set("phy_xaui_rx_polarity_flip_49.0", "0x5");
+
+	check(nosaic_portmode_apply(0) == 2, "nosaic_portmode_apply breaks out both cages");
+
+	/* S6000-ON cage 29 -> logical 29, 33, 34, 35 */
+	check(eq(nosaic_props_get_unit("portmap_29", 0), "93:10"), "port 29 -> 93:10");
+	check(eq(nosaic_props_get_unit("portmap_33", 0), "94:10"), "port 33 -> 94:10");
+	check(eq(nosaic_props_get_unit("portmap_34", 0), "95:10"), "port 34 -> 95:10");
+	check(eq(nosaic_props_get_unit("portmap_35", 0), "96:10"), "port 35 -> 96:10");
+
+	/* TX polarity 0x2 => lane 1 (port 33) flipped, lanes 0/2/3 unflipped */
+	check(eq(nosaic_props_get_unit("phy_xaui_tx_polarity_flip_29", 0), "0x0"), "port 29 TX polarity = 0x0");
+	check(eq(nosaic_props_get_unit("phy_xaui_tx_polarity_flip_33", 0), "0x1"), "port 33 TX polarity = 0x1 (lane 1)");
+	check(eq(nosaic_props_get_unit("phy_xaui_tx_polarity_flip_34", 0), "0x0"), "port 34 TX polarity = 0x0");
+	check(eq(nosaic_props_get_unit("phy_xaui_tx_polarity_flip_35", 0), "0x0"), "port 35 TX polarity = 0x0");
+	check(nosaic_props_get("phy_xaui_tx_polarity_flip_29") == NULL, "unsuffixed TX polarity mask unset");
+
+	/* RX polarity 0x1 => lane 0 (port 29) flipped, lanes 1/2/3 unflipped */
+	check(eq(nosaic_props_get_unit("phy_xaui_rx_polarity_flip_29", 0), "0x1"), "port 29 RX polarity = 0x1 (lane 0)");
+	check(eq(nosaic_props_get_unit("phy_xaui_rx_polarity_flip_33", 0), "0x0"), "port 33 RX polarity = 0x0");
+	check(eq(nosaic_props_get_unit("phy_xaui_rx_polarity_flip_34", 0), "0x0"), "port 34 RX polarity = 0x0");
+	check(eq(nosaic_props_get_unit("phy_xaui_rx_polarity_flip_35", 0), "0x0"), "port 35 RX polarity = 0x0");
+
+	/* Lane maps preserved on base port 29 and copied to subports 33..35 */
+	check(eq(nosaic_props_get_unit("xgxs_rx_lane_map_29", 0), "0x1320"), "port 29 RX lane map preserved");
+	check(eq(nosaic_props_get_unit("xgxs_tx_lane_map_29", 0), "0x2031"), "port 29 TX lane map preserved");
+	check(eq(nosaic_props_get_unit("xgxs_rx_lane_map_33", 0), "0x1320"), "port 33 RX lane map propagated");
+	check(eq(nosaic_props_get_unit("xgxs_tx_lane_map_33", 0), "0x2031"), "port 33 TX lane map propagated");
+	check(eq(nosaic_props_get_unit("xgxs_rx_lane_map_34", 0), "0x1320"), "port 34 RX lane map propagated");
+	check(eq(nosaic_props_get_unit("xgxs_tx_lane_map_34", 0), "0x2031"), "port 34 TX lane map propagated");
+	check(eq(nosaic_props_get_unit("xgxs_rx_lane_map_35", 0), "0x1320"), "port 35 RX lane map propagated");
+	check(eq(nosaic_props_get_unit("xgxs_tx_lane_map_35", 0), "0x2031"), "port 35 TX lane map propagated");
+
+	/* Consecutive cage 49 -> 49..52 with multi-bit flips (0xa TX, 0x5 RX) */
+	check(eq(nosaic_props_get_unit("phy_xaui_tx_polarity_flip_49", 0), "0x0"), "port 49 TX polarity = 0x0");
+	check(eq(nosaic_props_get_unit("phy_xaui_tx_polarity_flip_50", 0), "0x1"), "port 50 TX polarity = 0x1");
+	check(eq(nosaic_props_get_unit("phy_xaui_tx_polarity_flip_51", 0), "0x0"), "port 51 TX polarity = 0x0");
+	check(eq(nosaic_props_get_unit("phy_xaui_tx_polarity_flip_52", 0), "0x1"), "port 52 TX polarity = 0x1");
+	check(eq(nosaic_props_get_unit("phy_xaui_rx_polarity_flip_49", 0), "0x1"), "port 49 RX polarity = 0x1");
+	check(eq(nosaic_props_get_unit("phy_xaui_rx_polarity_flip_50", 0), "0x0"), "port 50 RX polarity = 0x0");
+	check(eq(nosaic_props_get_unit("phy_xaui_rx_polarity_flip_51", 0), "0x1"), "port 51 RX polarity = 0x1");
+	check(eq(nosaic_props_get_unit("phy_xaui_rx_polarity_flip_52", 0), "0x0"), "port 52 RX polarity = 0x0");
+
+	/* Error path: unset earlier portmode directives so we reach cage 61,
+	 * then fill the props store leaving just enough slots for portmap+tap
+	 * updates so SerDes property propagation fails and returns -1. */
+	nosaic_props_unset("nosaic_portmode_29");
+	nosaic_props_unset("nosaic_portmode_49");
+	nosaic_props_set("portmap_61.0", "117:40");
+	nosaic_props_set("nosaic_portmode_61", "4x10g");
+	nosaic_props_set("phy_xaui_tx_polarity_flip_61", "0x3");
+	nosaic_props_set("xgxs_tx_lane_map_61", "0x3210");
+	/* portmap_62..64.0 (3 new) + tap_swp62..64 (3 new) = 6 new slots;
+	 * filling to 2041 leaves 7 slots so portmap+tap succeed (count=2047)
+	 * and split_polarity fails on the 2nd of its 4 subports. */
+	for (i = 0; nosaic_props_count() < 2041; i++) {
+		char k[32];
+		snprintf(k, sizeof(k), "pad_%d", i);
+		if (nosaic_props_set(k, "1") != 0)
+			break;
+	}
+	check(nosaic_portmode_apply(0) == -1, "full props store fails SerDes propagation with -1");
+	check(eq(nosaic_props_get_unit("portmap_64", 0), "120:10"), "port 64 portmap succeeded before SerDes failure");
+
+	return failures ? 1 : 0;
+}

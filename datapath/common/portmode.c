@@ -38,6 +38,65 @@ static int parse_portmap(const char *v, int *phys, int *speed)
 	return 0;
 }
 
+static int split_polarity(int unit, int base, const int subs[LANES], const char *prefix)
+{
+	char key[64];
+	const char *raw;
+	unsigned long mask;
+	int i;
+
+	snprintf(key, sizeof(key), "%s_%d", prefix, base);
+	raw = nosaic_props_get_unit(key, unit);
+	if (raw == NULL)
+		return 0;
+
+	mask = strtoul(raw, NULL, 0);
+	/*
+	 * In 40G mode (TSCMOD_SINGLE_PORT) OpenBCM reads bits [3:0] of
+	 * phy_xaui_{tx,rx}_polarity_flip_<base> for lanes 0..3. After 4x10G
+	 * breakout (TSCMOD_MULTI_PORT) each logical subport subs[i] only
+	 * consults bit 0 of its own phy_xaui_{tx,rx}_polarity_flip_<subs[i]>.
+	 * Splitting the mask per lane keeps every breakout subport's PCB
+	 * polarity intact instead of silently reverting lanes 1..3 to 0.
+	 */
+	for (i = 0; i < LANES; i++) {
+		snprintf(key, sizeof(key), "%s_%d.%d", prefix, subs[i], unit);
+		if (nosaic_props_set(key, ((mask >> i) & 1UL) ? "0x1" : "0x0") != 0)
+			return -1;
+	}
+	/*
+	 * Unset the bare (unit-less) 4-lane mask on unit 0 so it neither
+	 * disagrees with the split entry nor trips nosaic_props_report_unused().
+	 * Leave it intact for non-zero units in case other units share it.
+	 */
+	if (unit == 0) {
+		snprintf(key, sizeof(key), "%s_%d", prefix, base);
+		nosaic_props_unset(key);
+	}
+	return 0;
+}
+
+static int copy_lane_map(int unit, int base, const int subs[LANES], const char *prefix)
+{
+	char key[64], saved[64];
+	const char *raw;
+	int i;
+
+	snprintf(key, sizeof(key), "%s_%d", prefix, base);
+	raw = nosaic_props_get_unit(key, unit);
+	if (raw == NULL)
+		return 0;
+
+	/* Copy raw before mutating props (nosaic_props_set may replace slots). */
+	snprintf(saved, sizeof(saved), "%s", raw);
+	for (i = 1; i < LANES; i++) {
+		snprintf(key, sizeof(key), "%s_%d.%d", prefix, subs[i], unit);
+		if (nosaic_props_set(key, saved) != 0)
+			return -1;
+	}
+	return 0;
+}
+
 int nosaic_portmode_apply(int unit)
 {
 	int base, broken = 0;
@@ -143,6 +202,15 @@ int nosaic_portmode_apply(int unit)
 		 * disagree with what we just wrote. */
 		snprintf(key, sizeof(key), "portmap_%d", base);
 		nosaic_props_unset(key);
+
+		if (split_polarity(unit, base, subs, "phy_xaui_tx_polarity_flip") != 0 ||
+		    split_polarity(unit, base, subs, "phy_xaui_rx_polarity_flip") != 0 ||
+		    copy_lane_map(unit, base, subs, "xgxs_tx_lane_map") != 0 ||
+		    copy_lane_map(unit, base, subs, "xgxs_rx_lane_map") != 0) {
+			fprintf(stderr, "portmode: no room to propagate SerDes properties "
+				"for port %d breakout\n", base);
+			return -1;
+		}
 
 		printf("portmode: port %d broken out -- %d:10 %d:10 %d:10 %d:10 "
 		       "on logical %d %d %d %d\n", base,
