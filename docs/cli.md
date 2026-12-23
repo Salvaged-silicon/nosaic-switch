@@ -32,6 +32,7 @@ as `admin` and use `doas nosaic ...`; `sudo` is a shim onto it.
 | `show dma` | the SDK's DMA pool, by allocation name | ✅ | ✅ |
 | `interface <port> up\|down` | administrative state | ✅ | — |
 | `interface <port> mtu <n>` | MTU | ✅ | — |
+| `port breakout <port> <40g\|4x10g>` | split a 40G QSFP cage into four 10G subports (`<port>s0`..`s3`) or merge back to 40G | ✅ | — |
 | `route add <prefix> via <ip> dev <port> [...]` | a static route; repeat `via` for ECMP | ✅ | — |
 | `route del <prefix>` | | ✅ | — |
 | `verify contract` | the switchapi conformance suite against this datapath | ✅ | — |
@@ -44,6 +45,30 @@ pulled. `interface <port> mtu` and `route` go through calls those datapaths
 do not serve yet. On those boards, addresses and routes are applied by
 `apply-network.sh` from `network.conf` ([vrf.md](vrf.md) and
 [vlan.md](vlan.md) for its grammar).
+
+### Port breakout
+
+    port breakout <port> 4x10g
+    port breakout <port> 40g
+
+Go CLI, on boards whose datapath advertises `Breakout` (`show caps`). `<port>`
+is resolved through the board's front-panel port table rather than assumed to
+match the ASIC's logical port number (so boards like the 7050TX-64 /
+7050SX2-72Q where `et50` maps to logical port 53 work by their front-panel
+name).
+
+Breaking out a 40G cage replaces `<port>` with four 10G subports named
+`<port>s0` through `<port>s3` (e.g. `swp29` → `swp29s0`..`swp29s3`,
+`et50` → `et50s0`..`et50s3`), sorted in physical front-panel order alongside the
+other ports. Boards that already pre-declare explicit per-lane `tap_*` entries
+keep those names.
+
+Merging back to `40g` accepts either `<port>` or `<port>s0` (and refuses
+`s1`..`s3`, or any cage whose subports are still switched or in a LAG). On
+chips that do not support live flexport (such as Trident II / BCM56850), the
+change is persisted to `/mnt/data/config/portmode.conf` and `nosd` restarts
+cleanly to apply it. Each new breakout subport gets its own internal per-port
+service VLAN while routed ([vlan.md](vlan.md)).
 
 ### Access lists
 

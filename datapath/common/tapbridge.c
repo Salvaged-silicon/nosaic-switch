@@ -99,6 +99,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -1249,8 +1250,40 @@ void nosaic_tap_prepare(int unit)
 	fflush(stdout);
 }
 
+/* Natural order for port names: prefix ("et", "swp"), then numeric cage
+ * index, then optional breakout subport ("s0".."s3"), so swp29s0..swp29s3
+ * sit cleanly between swp28 and swp30 regardless of property-table swaps. */
+static int tap_spec_cmp(const void *pa, const void *pb)
+{
+	const struct tap_spec *a = pa;
+	const struct tap_spec *b = pb;
+	const char *sa = a->name ? a->name : "";
+	const char *sb = b->name ? b->name : "";
+
+	while (*sa && *sb) {
+		if (*sa >= '0' && *sa <= '9' && *sb >= '0' && *sb <= '9') {
+			char *ea, *eb;
+			unsigned long na = strtoul(sa, &ea, 10);
+			unsigned long nb = strtoul(sb, &eb, 10);
+			if (na != nb)
+				return (na < nb) ? -1 : 1;
+			sa = ea;
+			sb = eb;
+			continue;
+		}
+		if (*sa != *sb)
+			return ((unsigned char)*sa < (unsigned char)*sb) ? -1 : 1;
+		sa++;
+		sb++;
+	}
+	if (*sa != *sb)
+		return *sa ? 1 : -1;
+	return 0;
+}
+
 int nosaic_tap_start(int unit, const struct tap_spec *specs, int n)
 {
+	struct tap_spec sorted[MAX_TAPS];
 	int i, rv;
 
 	/*
@@ -1290,16 +1323,19 @@ int nosaic_tap_start(int unit, const struct tap_spec *specs, int n)
 	}
 	tx_nfree = TX_RING;
 
+	memcpy(sorted, specs, (size_t)n * sizeof(sorted[0]));
+	qsort(sorted, (size_t)n, sizeof(sorted[0]), tap_spec_cmp);
+
 	for (i = 0; i < n; i++) {
-		if (tap_open(&taps[ntaps], specs[i].name, specs[i].port, ntaps,
-			     specs[i].mtu) != 0)
+		if (tap_open(&taps[ntaps], sorted[i].name, sorted[i].port, ntaps,
+			     sorted[i].mtu) != 0)
 			return -1;
-		if (tap_frame_max(unit, specs[i].port, specs[i].mtu) != 0)
+		if (tap_frame_max(unit, sorted[i].port, sorted[i].mtu) != 0)
 			return -1;
-		taps[ntaps].vlan = specs[i].vlan;
-		if (specs[i].mtu > 0)
-			taps[ntaps].mtu = specs[i].mtu;
-		if (tap_vlan_setup(unit, &taps[ntaps], specs[i].vlan) != 0)
+		taps[ntaps].vlan = sorted[i].vlan;
+		if (sorted[i].mtu > 0)
+			taps[ntaps].mtu = sorted[i].mtu;
+		if (tap_vlan_setup(unit, &taps[ntaps], sorted[i].vlan) != 0)
 			return -1;
 		printf("tap: %s <-> port %d\n", taps[ntaps].name, taps[ntaps].port);
 		ntaps++;
