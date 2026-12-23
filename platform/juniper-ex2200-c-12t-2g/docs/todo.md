@@ -103,6 +103,12 @@ Not done:
   counters are unicast only). 50 pings of 166 bytes added 51 packets and
   8,390 bytes each way on ge-0/0/0 (one neighbour discovery frame).
   `nosaic show cpu` reads the taps. Bridge (egress) drops aren't counted yet.
+- **The MAC table: done** (`xcat_fdb_dump`, `l2.fdb`). `nosaic show mac` walks
+  all 16,384 entries through the indirect window (`0x06000064`, data
+  `0x06000054`-`0x60`) in about 0.3 s, and lists what each port learned with
+  its VLAN. The taps' own entries (static, to the CPU) are left out. Checked
+  against six addresses learned on ge-0/0/0 and one on ge-0/1/1, every byte
+  position of the MAC included.
 - **LACP:** not done.
 - **Restarting nosd-xcat needs the module reloaded.** After a plain stop and
   start the copper ports stay down (their PHYs have link, the MACs don't);

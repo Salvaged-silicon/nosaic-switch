@@ -753,6 +753,93 @@ void xcat_fdb_flush_port(int asic)
 	pthread_mutex_unlock(&fdb_lock);
 }
 
+/*
+ * The MAC table, read entry by entry (findings/216). 16384 entries of four
+ * words, through an indirect window: write 0x06000064 = index << 2 | 1, wait
+ * for bit 0 to clear, then read 0x06000054..0x06000060. Measured on the
+ * switch against addresses it had learned and the taps' own entries:
+ *
+ *   w0  [0] valid  [1] skip  [2] age  [4:3] type (0 = MAC)  [16:5] VID
+ *       [31:17] MAC bits 14:0
+ *   w1  [31:0] MAC bits 46:15
+ *   w2  [0] MAC bit 47  [13] trunk  [20:14] port  [25] static  [26] multiple
+ *
+ * A tap's own entry is static, to port 63 (the CPU): that is not an address
+ * learned on a port, and is left out, as on the Broadcom boards. So are
+ * multicast and VIDX entries. Nothing else uses these five registers; the
+ * walk holds fdb_lock so it doesn't overlap a flush.
+ */
+#define FDB_TBL_DATA    0x06000054
+#define FDB_TBL_CTRL    0x06000064
+#define FDB_TBL_ENTRIES 16384
+
+static int fdb_entry_read(int idx, uint32_t w[4])
+{
+	struct xcat_reg r = { .addr = FDB_TBL_CTRL, .val = (uint32_t)idx << 2 | 1u };
+	int k;
+
+	if (ioctl(xfd, XCAT_IOC_REG_WRITE, &r) < 0)
+		return -1;
+	for (k = 0; k < 100; k++) {
+		r.addr = FDB_TBL_CTRL;
+		if (ioctl(xfd, XCAT_IOC_REG_READ, &r) < 0)
+			return -1;
+		if (!(r.val & 1))
+			break;
+		usleep(1000);	/* as xcat_fdb_flush_port's wait, above */
+	}
+	if (k == 100)
+		return -1;
+	for (k = 0; k < 4; k++) {
+		r.addr = FDB_TBL_DATA + (uint32_t)k * 4;
+		if (ioctl(xfd, XCAT_IOC_REG_READ, &r) < 0)
+			return -1;
+		w[k] = r.val;		/* w[3]: unused, undocumented on this chip */
+	}
+	return 0;
+}
+
+int xcat_fdb_dump(FILE *out)
+{
+	char *buf = NULL;
+	size_t len = 0;
+	FILE *m = open_memstream(&buf, &len);
+	int i, n = 0, rv = 0;
+
+	if (m == NULL)
+		return -1;
+	pthread_mutex_lock(&fdb_lock);
+	for (i = 0; i < FDB_TBL_ENTRIES; i++) {
+		uint32_t w[4];
+		int port, t;
+
+		if (fdb_entry_read(i, w) != 0) {
+			rv = -1;
+			break;
+		}
+		if ((w[0] & 3u) != 1u || ((w[0] >> 3) & 3u) != 0 ||	/* valid, not skipped, a MAC */
+		    (w[2] >> 26 & 1u) || (w[2] >> 13 & 1u))		/* not multiple, no trunks here */
+			continue;
+		port = (int)(w[2] >> 14 & 0x7fu);
+		t = port < 64 ? tap_of_port[port] : -1;
+		if (t < 0)
+			continue;					/* the CPU's own */
+		fprintf(m, "%s{\"MAC\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"VLAN\":%u,"
+			"\"Port\":\"%s\",\"Static\":%s}", n++ ? "," : "",
+			(w[2] & 1u) << 7 | w[1] >> 25,		/* bits 47:40 */
+			w[1] >> 17 & 0xffu, w[1] >> 9 & 0xffu, w[1] >> 1 & 0xffu,
+			(w[1] & 1u) << 7 | w[0] >> 25,		/* bits 15:8 */
+			w[0] >> 17 & 0xffu,
+			w[0] >> 5 & 0xfffu, taps[t].name, (w[2] >> 25 & 1u) ? "true" : "false");
+	}
+	pthread_mutex_unlock(&fdb_lock);
+	fclose(m);
+	if (rv == 0)
+		fprintf(out, "{\"ok\":true,\"result\":[%s]}\n", buf ? buf : "");
+	free(buf);
+	return rv;
+}
+
 /* MAC aging, 10 to 630 s in 10 s steps. */
 int xcat_fdb_aging_set(int seconds)
 {
