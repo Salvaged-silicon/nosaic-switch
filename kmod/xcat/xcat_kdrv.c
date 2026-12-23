@@ -813,7 +813,8 @@ static long xcat_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 
 		if (copy_from_user(&e, up, sizeof(e)))
 			return -EFAULT;
-		if (e.vid < 1 || e.vid > 4095 || (e.mac[0] & 1) ||
+		if (e.vid < 1 || e.vid > 4095 ||
+		    ((e.mac[0] & 1) && (e.flags & XCAT_FDB_ROUTE)) ||
 		    (e.flags & ~XCAT_FDB_ROUTE))
 			return -EINVAL;
 		return xcat_fdb_cpu(x, &e);

@@ -56,7 +56,10 @@ struct xcat_smi {
  * mvBrgTeachNewAddress, message word 2 bit 30), so the router engine looks
  * up IPv4 frames sent to it, and the DA command forward rather than trap,
  * since a trap takes the frame to the CPU ahead of the router. Frames the
- * router does not take still reach the CPU, by the entry's port. */
+ * router does not take still reach the CPU, by the entry's port.
+ *
+ * A multicast mac is taken without XCAT_FDB_ROUTE: its frames are trapped to
+ * the CPU in vid (IS-IS's 09:00:2b:00:00:05, which nothing else traps). */
 #define XCAT_FDB_ROUTE 1u
 
 struct xcat_fdb {

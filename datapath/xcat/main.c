@@ -160,7 +160,10 @@ static int init(unsigned what)
 #define GLOBAL_CTRL       0x58		/* device number in [8:4] */
 #define DEVNUM            0
 #define BRIDGE_GLOBAL0    0x02040000	/* [7] ARP broadcast: mirror to CPU;
-					 * [5] IEEE reserved multicast commands on */
+					 * [5] IEEE reserved multicast commands on;
+					 * [11] IPv6, [23] IPv4 link-local
+					 * multicast to the CPU (LLMC_V6_ON,
+					 * LLMC_V4_ON, below) */
 /*
  * IEEE reserved multicast (01:80:c2:00:00:pp, pp < 0x10), one 2-bit command
  * per pp, pp = 0 in bits 1:0: 0 forward, 2 trap to the CPU. Measured from a
@@ -169,6 +172,33 @@ static int init(unsigned what)
  */
 #define RSVD_MC_CMD       0x02000800
 #define RSVD_MC_TRAP(pp)  (2u << (2 * (pp)))
+/*
+ * The same table goes on: pp 0x10-0x1f in the next word, 0x1000 on, with the
+ * same encoding plus 1, mirror to the CPU. Measured: IS-IS's 01:80:c2:00:00:14
+ * and :15 (all level 1 and all level 2 ISs) reach the CPU 10 of 10 with mirror
+ * set and 0 of 10 without. Mirrored, so a bridged VLAN still floods them.
+ */
+#define RSVD_MC_CMD_HI    0x02001800
+#define RSVD_MC_MIRROR(pp) (1u << (2 * ((pp) & 15)))
+/*
+ * Link-local multicast to the CPU: 224.0.0.x and ff02::x, one enable bit per
+ * x (x = 0 is bit 0 of the first word; 32 per word, words 0x1000 apart), and
+ * one global bit per family in BRIDGE_GLOBAL0. Measured with OSPF hellos
+ * (224.0.0.5, ff02::5) on ge-0/0/0: none of them reach the CPU in 30 s with
+ * the global bit and not the address, or the address and not the global bit;
+ * with both, every one does. IPv6 needs a third: the VLAN's IPv6 control to
+ * the CPU (word 3 bit 7), as IPv4 needs word 0 bit 18. The frames are
+ * mirrored, so a bridged VLAN's other members still get them.
+ *
+ * On: OSPF (5, 6), RIP and RIPng (9), PIM (13) and VRRP (18), in both
+ * families. Measured with OSPF; the others are the same table, one bit each.
+ */
+#define LLMC_V4_ON        (1u << 23)	/* in BRIDGE_GLOBAL0 */
+#define LLMC_V6_ON        (1u << 11)	/* in BRIDGE_GLOBAL0 */
+#define LLMC_V4(x)        (0x02020800u + ((uint32_t)(x) >> 5) * 0x1000)
+#define LLMC_V6(x)        (0x02028800u + ((uint32_t)(x) >> 5) * 0x1000)
+#define LLMC_BIT(x)       (1u << ((x) & 31))
+#define LLMC_GROUPS       (LLMC_BIT(5) | LLMC_BIT(6) | LLMC_BIT(9) | LLMC_BIT(13) | LLMC_BIT(18))
 #define CASCADE_CFG       0x0f000004	/* bit P: stacking port P (24-27) is a cascade port */
 /*
  * VLAN entries: 0x0a200000 + 0x20 per VID.
@@ -188,13 +218,15 @@ static int init(unsigned what)
  * Word 0 for a VLAN of ours: valid (0), bit 1 as reset VLAN 1 has it, the CPU
  * a member (2) so it can send into the VLAN and hear what is flooded, and IPv4
  * control to the CPU (18), without which ARP never leaves the VLAN for the CPU.
+ * Word 3 bit 7 is the IPv6 one, without which ff02::5 never does (above).
  */
 #define VLAN_ENTRY(v)     (0x0a200000u + (uint32_t)(v) * 0x20)
 #define VLAN_WORDS        8
 #define VLAN_W0_OURS      0x00040007u
 #define VLAN_W2_IPV4UC    (1u << 14)
 #define VLAN_W2_IPV6UC    (1u << 16)	/* measured, findings/210 */
-#define VLAN_W3_OURS      0x000fff02u	/* flood VIDX 0xfff; as reset */
+#define VLAN_W3_IPV6CTRL  (1u << 7)
+#define VLAN_W3_OURS      (0x000fff02u | VLAN_W3_IPV6CTRL)	/* flood VIDX 0xfff, as reset */
 
 /* The port VLAN table: 4 words per port, PVID in word 0 bits 26:15. It too
  * commits on its last word, so it is written whole. */
@@ -285,8 +317,16 @@ static void copper_up(void)
 
 		vlan_read(1, w);
 		w[0] |= 1u << 18;
+		w[3] |= VLAN_W3_IPV6CTRL;
 		vlan_write(1, w);
 	}
+
+	/* IS-IS's L1 and L2 PDUs, and the routing protocols' link-local groups
+	 * (RSVD_MC_CMD_HI, LLMC_ above). */
+	wr(RSVD_MC_CMD_HI, RSVD_MC_MIRROR(0x14) | RSVD_MC_MIRROR(0x15));
+	wr(LLMC_V4(0), LLMC_GROUPS);
+	wr(LLMC_V6(0), LLMC_GROUPS);
+	rmw(BRIDGE_GLOBAL0, 0, LLMC_V4_ON | LLMC_V6_ON);
 
 	/*
 	 * Each copper PHY: power up and restart auto-negotiation on the copper
@@ -783,6 +823,36 @@ static void sync_fdb(void)
 	close(s);
 }
 
+/*
+ * IS-IS on a point-to-point circuit sends its hellos to AllISs,
+ * 09:00:2b:00:00:05, outside the reserved-multicast table: measured, they
+ * reach the CPU 0 of 10 without this static entry and form an adjacency with
+ * it. Written in each routed port's own VLAN, where the CPU is the only other
+ * member; a user VLAN is left to flood them.
+ */
+static void fdb_allis(void)
+{
+	static const unsigned char allis[6] = { 0x09, 0x00, 0x2b, 0x00, 0x00, 0x05 };
+	int i, j;
+
+	for (i = 0; i < ntap; i++) {
+		struct xcat_fdb e = { .vid = (uint16_t)taps[i].vid };
+
+		for (j = 0; j < i; j++)
+			if (taps[j].vid == taps[i].vid)
+				break;
+		if (taps[i].vid == 1 || j < i)
+			continue;
+		memcpy(e.mac, allis, 6);
+		if (ioctl(xfd, XCAT_IOC_FDB_CPU, &e) != 0) {
+			fprintf(stderr, TAG ": vid %d: AllISs FDB entry: %s%s\n",
+				taps[i].vid, strerror(errno),
+				errno == ENOTTY ? " (xcat_kdrv too old?)" : "");
+			continue;
+		}
+	}
+}
+
 /* Linux's carrier follows the port's MAC link, so an unplugged port reads
  * NO-CARRIER rather than up and silent. */
 static void sync_carrier(void)
@@ -1152,6 +1222,7 @@ int main(int argc, char **argv)
 		 * written as router MACs once it is on. */
 		xcat_route_init();
 		sync_fdb();
+		fdb_allis();
 	}
 	rc = serve() == 0 ? 0 : 1;
 	/*
