@@ -110,7 +110,7 @@ static int alloc_service_vid(int preferred)
 
 	if (preferred > 0 && preferred < 4000 && !tap_vid_in_use(preferred))
 		return preferred;
-	for (v = 1200; v < 4000; v++) {
+	for (v = 3800; v < 4000; v++) {
 		if (!tap_vid_in_use(v))
 			return v;
 	}

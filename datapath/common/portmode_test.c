@@ -95,7 +95,7 @@ int main(void)
 	 * preserving MTU 1600 and avoiding service VLAN 1066 collision with et54. */
 	check(nosaic_props_get("tap_et53") == NULL, "base tap_et53 replaced by et53s0..s3");
 	check(eq(nosaic_props_get("tap_et53s0"), "65:1053:1600"), "tap_et53s0 -> logical 65, VID 1053, MTU 1600");
-	check(eq(nosaic_props_get("tap_et53s1"), "66:1200:1600"), "tap_et53s1 -> logical 66, VID 1200 (avoids 1066)");
+	check(eq(nosaic_props_get("tap_et53s1"), "66:3800:1600"), "tap_et53s1 -> logical 66, VID 3800 (avoids 1066)");
 	check(eq(nosaic_props_get("tap_et53s2"), "67:1067:1600"), "tap_et53s2 -> logical 67, VID 1067, MTU 1600");
 	check(eq(nosaic_props_get("tap_et53s3"), "68:1068:1600"), "tap_et53s3 -> logical 68, VID 1068, MTU 1600");
 	check(eq(nosaic_props_get("tap_et54"), "69:1066:1600"), "tap_et54 untouched with VID 1066");

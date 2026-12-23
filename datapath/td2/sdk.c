@@ -1339,7 +1339,7 @@ static int alloc_live_tap_vid(int preferred)
 
 	if (preferred > 0 && preferred < 4000 && !live_tap_vid_in_use(preferred))
 		return preferred;
-	for (v = 1200; v < 4000; v++) {
+	for (v = 3800; v < 4000; v++) {
 		if (!live_tap_vid_in_use(v))
 			return v;
 	}
