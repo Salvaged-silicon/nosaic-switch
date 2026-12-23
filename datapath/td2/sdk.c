@@ -1275,18 +1275,61 @@ static int persist_portmode(int base, const char *mode, char *err, int errlen)
 	return 0;
 }
 
+static void strip_subport_suffix(const char *name, char *out, size_t n)
+{
+	size_t len = strlen(name);
+
+	snprintf(out, n, "%s", name);
+	if (len >= 3 && out[len - 2] == 's' && out[len - 1] >= '0' && out[len - 1] <= '3')
+		out[len - 2] = '\0';
+}
+
+static void tap_name_for_port(int port, char *out, size_t n)
+{
+	int i;
+
+	for (i = 0; i < nosaic_tap_count(); i++) {
+		const char *nm = NULL;
+		int p = -1;
+		if (nosaic_tap_info(i, &nm, &p, NULL, NULL, NULL) == 0 &&
+		    p == port && nm != NULL) {
+			snprintf(out, n, "%s", nm);
+			return;
+		}
+	}
+	snprintf(out, n, "swp%d", port);
+}
+
 int nosaic_sdk_port_breakout(int unit, const char *name, const char *mode,
 			     char *err, int errlen)
 {
 	int base, phys = 0, speed = 0, i, rv;
-	char key[48];
+	char key[48], *end;
 	const char *map;
+	long num;
 
-	if (strncmp(name, "swp", 3) != 0 || atoi(name + 3) <= 0) {
-		snprintf(err, errlen, "invalid port %s (expected swp<N>)", name);
+	if (strncmp(name, "swp", 3) != 0) {
+		snprintf(err, errlen, "invalid port %s (expected swp<N> or swp<N>s0)", name);
 		return -1;
 	}
-	base = atoi(name + 3);
+	num = strtol(name + 3, &end, 10);
+	if (end == name + 3 || num <= 0 || num > 128) {
+		snprintf(err, errlen, "invalid port %s (expected swp<N> or swp<N>s0)", name);
+		return -1;
+	}
+	if (*end != '\0') {
+		if (end[0] == 's' && end[1] >= '1' && end[1] <= '3' && end[2] == '\0') {
+			snprintf(err, errlen, "port %s is a breakout sub-port; "
+				 "specify the cage's base port (swp%ld or swp%lds0)",
+				 name, num, num);
+			return -1;
+		}
+		if (!(end[0] == 's' && end[1] == '0' && end[2] == '\0')) {
+			snprintf(err, errlen, "invalid port %s (expected swp<N> or swp<N>s0)", name);
+			return -1;
+		}
+	}
+	base = (int)num;
 	if (strcmp(mode, "4x10g") != 0 && strcmp(mode, "40g") != 0) {
 		snprintf(err, errlen, "unsupported breakout mode %s (use 40g or 4x10g)", mode);
 		return -1;
@@ -1375,7 +1418,7 @@ int nosaic_sdk_port_breakout(int unit, const char *name, const char *mode,
 				nosaic_l3_del_intf(oldname);
 		}
 		for (i = 0; i < 4; i++) {
-			char val[32], tname[32];
+			char val[32], base_name[32], tname[32];
 			unsigned char mac[6];
 			int vid = 1000 + subs[i];
 
@@ -1384,10 +1427,8 @@ int nosaic_sdk_port_breakout(int unit, const char *name, const char *mode,
 			nosaic_props_set(key, val);
 			bcm_port_enable_set(unit, subs[i], 1);
 			bcm_linkscan_mode_set(unit, subs[i], BCM_LINKSCAN_MODE_SW);
-			if (i == 0)
-				snprintf(tname, sizeof(tname), "%s", name);
-			else
-				snprintf(tname, sizeof(tname), "swp%d", subs[i]);
+			strip_subport_suffix(name, base_name, sizeof(base_name));
+			snprintf(tname, sizeof(tname), "%.28ss%d", base_name, i);
 			if (nosaic_tap_port_add(unit, tname, subs[i], vid, 1500, mac) == 0)
 				nosaic_l3_add_intf(unit, tname, subs[i], vid, mac, 1500);
 		}
@@ -1414,8 +1455,10 @@ int nosaic_sdk_port_breakout(int unit, const char *name, const char *mode,
 			if (pm != NULL && sscanf(pm, "%d:%d", &p_phys, &p_spd) == 2 &&
 			    p_phys >= phys && p_phys < phys + 4) {
 				if (nosaic_vlan_port_switched(p) || nosaic_lag_port_claimed(p)) {
-					snprintf(err, errlen, "port swp%d is switched or in a LAG; "
-						 "remove it first", p);
+					char pname[32];
+					tap_name_for_port(p, pname, sizeof(pname));
+					snprintf(err, errlen, "port %s is switched or in a LAG; "
+						 "remove it first", pname);
 					return -1;
 				}
 				del_ports[nres++] = p;
@@ -1468,15 +1511,16 @@ int nosaic_sdk_port_breakout(int unit, const char *name, const char *mode,
 			nosaic_props_unset(key);
 		}
 		{
-			char val[32];
+			char val[32], base_name[32];
 			unsigned char mac[6];
 			int vid = 1000 + base;
 
 			snprintf(key, sizeof(key), "portmap_%d.%d", base, unit);
 			snprintf(val, sizeof(val), "%d:40", phys);
 			nosaic_props_set(key, val);
-			if (nosaic_tap_port_add(unit, name, base, vid, 1500, mac) == 0)
-				nosaic_l3_add_intf(unit, name, base, vid, mac, 1500);
+			strip_subport_suffix(name, base_name, sizeof(base_name));
+			if (nosaic_tap_port_add(unit, base_name, base, vid, 1500, mac) == 0)
+				nosaic_l3_add_intf(unit, base_name, base, vid, mac, 1500);
 		}
 		bcm_port_enable_set(unit, base, 1);
 		bcm_linkscan_mode_set(unit, base, BCM_LINKSCAN_MODE_SW);

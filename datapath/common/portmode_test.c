@@ -38,10 +38,13 @@ int main(void)
 	/* Mirror Dell S6000-ON: 32 cages occupying logical ports 1..32,
 	 * breakout pool starting at 33, cage 29 broken out to 4x10g. */
 	for (i = 1; i <= 32; i++) {
-		char k[32], v[32];
+		char k[32], v[32], tk[32], tv[32];
 		snprintf(k, sizeof(k), "portmap_%d", i);
 		snprintf(v, sizeof(v), "%d:40", i == 29 ? 93 : i * 4 - 3);
 		nosaic_props_set(k, v);
+		snprintf(tk, sizeof(tk), "tap_swp%d", i);
+		snprintf(tv, sizeof(tv), "%d:%d:1500", i, 1000 + i);
+		nosaic_props_set(tk, tv);
 	}
 	nosaic_props_set("nosaic_portmode_pool_start", "33");
 	nosaic_props_set("nosaic_portmode_29", "4x10g");
@@ -51,19 +54,33 @@ int main(void)
 	nosaic_props_set("xgxs_tx_lane_map_29", "0x2031");
 
 	/* Also test an Arista-style cage (port 49, consecutive 49..52) with
-	 * multi-lane flips (0xa = lanes 1 & 3 TX, 0x5 = lanes 0 & 2 RX). */
+	 * explicit pre-declared taps and multi-lane flips (0xa TX, 0x5 RX). */
 	nosaic_props_set("portmap_49.0", "105:40");
 	nosaic_props_set("nosaic_portmode_49", "4x10g");
+	nosaic_props_set("tap_et49", "49:1049:1500");
+	nosaic_props_set("tap_et50", "50:1050:1500");
+	nosaic_props_set("tap_et51", "51:1051:1500");
+	nosaic_props_set("tap_et52", "52:1052:1500");
 	nosaic_props_set("phy_xaui_tx_polarity_flip_49.0", "0xa");
 	nosaic_props_set("phy_xaui_rx_polarity_flip_49.0", "0x5");
 
 	check(nosaic_portmode_apply(0) == 2, "nosaic_portmode_apply breaks out both cages");
 
-	/* S6000-ON cage 29 -> logical 29, 33, 34, 35 */
+	/* S6000-ON cage 29 -> logical 29, 33, 34, 35 named swp29s0..swp29s3 */
 	check(eq(nosaic_props_get_unit("portmap_29", 0), "93:10"), "port 29 -> 93:10");
 	check(eq(nosaic_props_get_unit("portmap_33", 0), "94:10"), "port 33 -> 94:10");
 	check(eq(nosaic_props_get_unit("portmap_34", 0), "95:10"), "port 34 -> 95:10");
 	check(eq(nosaic_props_get_unit("portmap_35", 0), "96:10"), "port 35 -> 96:10");
+	check(nosaic_props_get("tap_swp29") == NULL, "base tap_swp29 replaced by s0..s3");
+	check(eq(nosaic_props_get("tap_swp29s0"), "29:1029:1500"), "tap_swp29s0 -> port 29");
+	check(eq(nosaic_props_get("tap_swp29s1"), "33:1033:1500"), "tap_swp29s1 -> port 33");
+	check(eq(nosaic_props_get("tap_swp29s2"), "34:1034:1500"), "tap_swp29s2 -> port 34");
+	check(eq(nosaic_props_get("tap_swp29s3"), "35:1035:1500"), "tap_swp29s3 -> port 35");
+
+	/* Explicit per-lane taps (et49..et52) are preserved untouched. */
+	check(eq(nosaic_props_get("tap_et49"), "49:1049:1500"), "explicit tap_et49 preserved");
+	check(eq(nosaic_props_get("tap_et50"), "50:1050:1500"), "explicit tap_et50 preserved");
+	check(nosaic_props_get("tap_et49s0") == NULL, "no tap_et49s0 when explicit taps exist");
 
 	/* TX polarity 0x2 => lane 1 (port 33) flipped, lanes 0/2/3 unflipped */
 	check(eq(nosaic_props_get_unit("phy_xaui_tx_polarity_flip_29", 0), "0x0"), "port 29 TX polarity = 0x0");
