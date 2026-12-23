@@ -213,7 +213,13 @@ of. Frames to the CPU are:
   a global bit in `0x02040000` (23 for IPv4, 11 for IPv6). The frames are
   mirrored. IPv6 needs a third bit, the VLAN's word 3 bit 7 (IPv6 control to
   the CPU). Measured with OSPF hellos: none arrive with any one of the bits
-  missing, all of them with every bit set. NOSaic enables x = 5 and 6 (OSPF).
+  missing, all of them with every bit set. NOSaic enables x = 5, 6 (OSPF),
+  9 (RIP, RIPng), 13 (PIM) and 18 (VRRP); each reached the CPU 10 of 10.
+- IS-IS: the reserved-multicast table continues at `0x02001800` for
+  `…:10`–`…:1f`; NOSaic mirrors `…:14` and `…:15` (all level 1 and level 2
+  ISs, the broadcast-circuit hellos). Point-to-point hellos go to AllISs,
+  `09:00:2b:00:00:05`, outside that table: a static FDB entry to the CPU in
+  each routed port's VLAN takes them (0 of 10 without it).
 - Frames to a MAC the FDB marks as the CPU's: each tap's own address, per VLAN.
 - Packets the router won't forward: no route in the chip, TTL or hop limit 1,
   IPv6 link-local. See below.

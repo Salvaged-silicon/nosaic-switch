@@ -170,6 +170,14 @@ static int init(unsigned what)
 #define RSVD_MC_CMD       0x02000800
 #define RSVD_MC_TRAP(pp)  (2u << (2 * (pp)))
 /*
+ * The same table goes on: pp 0x10-0x1f in the next word, 0x1000 on, with the
+ * same encoding plus 1, mirror to the CPU. Measured: IS-IS's 01:80:c2:00:00:14
+ * and :15 (all level 1 and all level 2 ISs) reach the CPU 10 of 10 with mirror
+ * set and 0 of 10 without. Mirrored, so a bridged VLAN still floods them.
+ */
+#define RSVD_MC_CMD_HI    0x02001800
+#define RSVD_MC_MIRROR(pp) (1u << (2 * ((pp) & 15)))
+/*
  * Link-local multicast to the CPU: 224.0.0.x and ff02::x, one enable bit per
  * x (x = 0 is bit 0 of the first word; 32 per word, words 0x1000 apart), and
  * one global bit per family in BRIDGE_GLOBAL0. Measured with OSPF hellos
@@ -179,16 +187,15 @@ static int init(unsigned what)
  * the CPU (word 3 bit 7), as IPv4 needs word 0 bit 18. The frames are
  * mirrored, so a bridged VLAN's other members still get them.
  *
- * Only OSPF's two groups are on, the only link-local groups a daemon in the
- * image joins. A daemon that needs another (VRRP's 18, PIM's 13, RIP's 9)
- * needs its bit set here.
+ * On: OSPF (5, 6), RIP and RIPng (9), PIM (13) and VRRP (18), in both
+ * families. Measured with OSPF; the others are the same table, one bit each.
  */
 #define LLMC_V4_ON        (1u << 23)	/* in BRIDGE_GLOBAL0 */
 #define LLMC_V6_ON        (1u << 11)	/* in BRIDGE_GLOBAL0 */
 #define LLMC_V4(x)        (0x02020800u + ((uint32_t)(x) >> 5) * 0x1000)
 #define LLMC_V6(x)        (0x02028800u + ((uint32_t)(x) >> 5) * 0x1000)
 #define LLMC_BIT(x)       (1u << ((x) & 31))
-#define LLMC_OSPF         (LLMC_BIT(5) | LLMC_BIT(6))	/* all, designated routers */
+#define LLMC_GROUPS       (LLMC_BIT(5) | LLMC_BIT(6) | LLMC_BIT(9) | LLMC_BIT(13) | LLMC_BIT(18))
 #define CASCADE_CFG       0x0f000004	/* bit P: stacking port P (24-27) is a cascade port */
 /*
  * VLAN entries: 0x0a200000 + 0x20 per VID.
@@ -311,9 +318,11 @@ static void copper_up(void)
 		vlan_write(1, w);
 	}
 
-	/* OSPF's hellos and updates to the CPU (LLMC_ above). */
-	wr(LLMC_V4(5), LLMC_OSPF);
-	wr(LLMC_V6(5), LLMC_OSPF);
+	/* IS-IS's L1 and L2 PDUs, and the routing protocols' link-local groups
+	 * (RSVD_MC_CMD_HI, LLMC_ above). */
+	wr(RSVD_MC_CMD_HI, RSVD_MC_MIRROR(0x14) | RSVD_MC_MIRROR(0x15));
+	wr(LLMC_V4(0), LLMC_GROUPS);
+	wr(LLMC_V6(0), LLMC_GROUPS);
 	rmw(BRIDGE_GLOBAL0, 0, LLMC_V4_ON | LLMC_V6_ON);
 
 	/*
@@ -811,6 +820,35 @@ static void sync_fdb(void)
 	close(s);
 }
 
+/*
+ * IS-IS on a point-to-point circuit sends its hellos to AllISs,
+ * 09:00:2b:00:00:05, outside the reserved-multicast table: measured, they
+ * reach the CPU 0 of 10 without this static entry and form an adjacency with
+ * it. Written in each routed port's own VLAN, where the CPU is the only other
+ * member; a user VLAN is left to flood them.
+ */
+static void fdb_allis(void)
+{
+	static const unsigned char allis[6] = { 0x09, 0x00, 0x2b, 0x00, 0x00, 0x05 };
+	int i, j;
+
+	for (i = 0; i < ntap; i++) {
+		struct xcat_fdb e = { .vid = (uint16_t)taps[i].vid };
+
+		for (j = 0; j < i; j++)
+			if (taps[j].vid == taps[i].vid)
+				break;
+		if (taps[i].vid == 1 || j < i)
+			continue;
+		memcpy(e.mac, allis, 6);
+		if (ioctl(xfd, XCAT_IOC_FDB_CPU, &e) != 0) {
+			fprintf(stderr, TAG ": AllISs FDB entry: %s (xcat_kdrv too old?)\n",
+				strerror(errno));
+			return;
+		}
+	}
+}
+
 /* Linux's carrier follows the port's MAC link, so an unplugged port reads
  * NO-CARRIER rather than up and silent. */
 static void sync_carrier(void)
@@ -1176,6 +1214,7 @@ int main(int argc, char **argv)
 		 * written as router MACs once it is on. */
 		xcat_route_init();
 		sync_fdb();
+		fdb_allis();
 	}
 	rc = serve() == 0 ? 0 : 1;
 	/*

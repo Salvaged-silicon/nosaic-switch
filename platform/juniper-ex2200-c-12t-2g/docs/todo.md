@@ -71,8 +71,16 @@ Not done:
   the CPU ([hardware.md](hardware.md)). Proven with the 7050TX on both
   uplinks: both families Full on both after a chip reset, OSPFv3 also over an
   SVI, and the learned routes in the chip as two-path ECMP (32 transit flows
-  in, 16 out of each uplink, none to the CPU). Other link-local protocols
-  (VRRP, PIM, RIP) need their group's bit.
+  in, 16 out of each uplink, none to the CPU).
+- **IS-IS: done.** Level 1/2 PDUs are mirrored by the reserved-multicast
+  table, and point-to-point hellos (AllISs) by a static FDB entry per routed
+  port. Proven with the 7050TX: a point-to-point and a broadcast adjacency,
+  both Up after a chip reset, the learned route in the chip as ECMP. The
+  AllISs entry needs xcat-kdrv from the same tree (an older module refuses a
+  multicast MAC; nosd logs it and goes on without it).
+- **RIP, PIM, VRRP:** their link-local groups reach the CPU (measured with
+  frames, not with the daemons, which the image doesn't run). PIM's routing in
+  the chip is not done.
 - **User VLANs, SVIs, RSTP and MAC aging: done** (`datapath/xcat/vlan.c`,
   `common/rstp.c` built with `NOSAIC_RSTP_NO_BCM`). Same rules as the other
   datapaths ([vlan.md](../../../docs/vlan.md), [stp.md](../../../docs/stp.md)):
