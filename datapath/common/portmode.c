@@ -74,6 +74,49 @@ static int find_tap_for_port(int port, char *ifname, size_t n, int *vid, int *mt
 	return 0;
 }
 
+/* Return 1 if any declared tap_* property already uses service VLAN vid. */
+static int tap_vid_in_use(int vid)
+{
+	int i;
+
+	for (i = 0; i < nosaic_props_count(); i++) {
+		const char *k = nosaic_props_name(i);
+		const char *v = nosaic_props_value(i);
+		char *end;
+		long p;
+		int tv;
+
+		if (k == NULL || v == NULL || strncmp(k, "tap_", 4) != 0)
+			continue;
+		p = strtol(v, &end, 10);
+		if (end == v)
+			continue;
+		tv = (*end == ':') ? atoi(end + 1) : (int)(1000 + p);
+		if (tv == vid)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Pick a unique service VLAN for a breakout subport. On boards where front-panel
+ * port numbers differ from logical ASIC ports (e.g. Arista 7050SX2-72Q where
+ * et50 is logical 53 and et54 is logical 69 with VID 1054), 1000+subs[1]
+ * (= 1054) would collide with et54's service VLAN and silently bridge them.
+ */
+static int alloc_service_vid(int preferred)
+{
+	int v;
+
+	if (preferred > 0 && preferred < 4000 && !tap_vid_in_use(preferred))
+		return preferred;
+	for (v = 1200; v < 4000; v++) {
+		if (!tap_vid_in_use(v))
+			return v;
+	}
+	return preferred;
+}
+
 static int split_polarity(int unit, int base, const int subs[LANES], const char *prefix)
 {
 	char key[64];
@@ -253,7 +296,8 @@ int nosaic_portmode_apply(int unit)
 				nosaic_props_unset(key);
 			}
 			for (i = 0; i < LANES; i++) {
-				int svid = (i == 0) ? base_vid : (1000 + subs[i]);
+				int svid = (i == 0) ? base_vid
+						    : alloc_service_vid(1000 + subs[i]);
 				snprintf(key, sizeof(key), "tap_%ss%d", base_tap, i);
 				snprintf(val, sizeof(val), "%d:%d:%d",
 					 subs[i], svid, base_mtu);

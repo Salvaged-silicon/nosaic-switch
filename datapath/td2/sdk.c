@@ -1300,39 +1300,98 @@ static void tap_name_for_port(int port, char *out, size_t n)
 	snprintf(out, n, "swp%d", port);
 }
 
+static int tap_find_by_name(const char *name, int *port_out, int *vid_out, int *mtu_out)
+{
+	int i;
+
+	for (i = 0; i < nosaic_tap_count(); i++) {
+		const char *nm = NULL;
+		int p = -1, v = 0, m = 1500;
+		if (nosaic_tap_info(i, &nm, &p, &v, &m, NULL) == 0 &&
+		    nm != NULL && strcmp(nm, name) == 0) {
+			if (port_out != NULL)
+				*port_out = p;
+			if (vid_out != NULL)
+				*vid_out = v;
+			if (mtu_out != NULL)
+				*mtu_out = m;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int live_tap_vid_in_use(int vid)
+{
+	int i;
+
+	for (i = 0; i < nosaic_tap_count(); i++) {
+		int v = 0;
+		if (nosaic_tap_info(i, NULL, NULL, &v, NULL, NULL) == 0 && v == vid)
+			return 1;
+	}
+	return 0;
+}
+
+static int alloc_live_tap_vid(int preferred)
+{
+	int v;
+
+	if (preferred > 0 && preferred < 4000 && !live_tap_vid_in_use(preferred))
+		return preferred;
+	for (v = 1200; v < 4000; v++) {
+		if (!live_tap_vid_in_use(v))
+			return v;
+	}
+	return preferred;
+}
+
 int nosaic_sdk_port_breakout(int unit, const char *name, const char *mode,
 			     char *err, int errlen)
 {
-	int base, phys = 0, speed = 0, i, rv;
-	char key[48], *end;
+	int base = -1, base_vid = 0, base_mtu = 1500, phys = 0, speed = 0, i, rv;
+	char key[48], base_name[32], s0name[36];
 	const char *map;
-	long num;
+	size_t nlen;
 
-	if (strncmp(name, "swp", 3) != 0) {
-		snprintf(err, errlen, "invalid port %s (expected swp<N> or swp<N>s0)", name);
-		return -1;
-	}
-	num = strtol(name + 3, &end, 10);
-	if (end == name + 3 || num <= 0 || num > 128) {
-		snprintf(err, errlen, "invalid port %s (expected swp<N> or swp<N>s0)", name);
-		return -1;
-	}
-	if (*end != '\0') {
-		if (end[0] == 's' && end[1] >= '1' && end[1] <= '3' && end[2] == '\0') {
-			snprintf(err, errlen, "port %s is a breakout sub-port; "
-				 "specify the cage's base port (swp%ld or swp%lds0)",
-				 name, num, num);
-			return -1;
-		}
-		if (!(end[0] == 's' && end[1] == '0' && end[2] == '\0')) {
-			snprintf(err, errlen, "invalid port %s (expected swp<N> or swp<N>s0)", name);
-			return -1;
-		}
-	}
-	base = (int)num;
 	if (strcmp(mode, "4x10g") != 0 && strcmp(mode, "40g") != 0) {
 		snprintf(err, errlen, "unsupported breakout mode %s (use 40g or 4x10g)", mode);
 		return -1;
+	}
+
+	/*
+	 * Resolve front-panel port name through the TAP table rather than
+	 * assuming swp<N> == logical port N: on boards such as Arista
+	 * 7050TX-64 / 7050SX2-72Q, front-panel names (et50, et53) map to
+	 * non-matching logical ASIC ports (53, 65).
+	 */
+	nlen = strlen(name);
+	if (nlen >= 3 && name[nlen - 2] == 's' && name[nlen - 1] >= '1' && name[nlen - 1] <= '3') {
+		strip_subport_suffix(name, base_name, sizeof(base_name));
+		snprintf(err, errlen, "port %s is a breakout sub-port; "
+			 "specify the cage's base port (%s or %ss0)",
+			 name, base_name, base_name);
+		return -1;
+	}
+	if (tap_find_by_name(name, &base, &base_vid, &base_mtu)) {
+		strip_subport_suffix(name, base_name, sizeof(base_name));
+	} else {
+		snprintf(s0name, sizeof(s0name), "%.28ss0", name);
+		if (tap_find_by_name(s0name, &base, &base_vid, &base_mtu)) {
+			snprintf(base_name, sizeof(base_name), "%s", name);
+		} else {
+			/* Fallback for untapped ports referenced as swp<N>. */
+			char *end;
+			long num = (strncmp(name, "swp", 3) == 0) ? strtol(name + 3, &end, 10) : 0;
+			if (strncmp(name, "swp", 3) != 0 || end == name + 3 ||
+			    *end != '\0' || num <= 0 || num > 128) {
+				snprintf(err, errlen, "unknown port %s", name);
+				return -1;
+			}
+			base = (int)num;
+			base_vid = 1000 + base;
+			snprintf(base_name, sizeof(base_name), "%s", name);
+		}
 	}
 
 	snprintf(key, sizeof(key), "portmap_%d", base);
@@ -1418,19 +1477,19 @@ int nosaic_sdk_port_breakout(int unit, const char *name, const char *mode,
 				nosaic_l3_del_intf(oldname);
 		}
 		for (i = 0; i < 4; i++) {
-			char val[32], base_name[32], tname[32];
+			char val[32], tname[32];
 			unsigned char mac[6];
-			int vid = 1000 + subs[i];
+			int vid = (i == 0 && base_vid > 0) ? base_vid
+							   : alloc_live_tap_vid(1000 + subs[i]);
 
 			snprintf(key, sizeof(key), "portmap_%d.%d", subs[i], unit);
 			snprintf(val, sizeof(val), "%d:10", phys + i);
 			nosaic_props_set(key, val);
 			bcm_port_enable_set(unit, subs[i], 1);
 			bcm_linkscan_mode_set(unit, subs[i], BCM_LINKSCAN_MODE_SW);
-			strip_subport_suffix(name, base_name, sizeof(base_name));
 			snprintf(tname, sizeof(tname), "%.28ss%d", base_name, i);
-			if (nosaic_tap_port_add(unit, tname, subs[i], vid, 1500, mac) == 0)
-				nosaic_l3_add_intf(unit, tname, subs[i], vid, mac, 1500);
+			if (nosaic_tap_port_add(unit, tname, subs[i], vid, base_mtu, mac) == 0)
+				nosaic_l3_add_intf(unit, tname, subs[i], vid, mac, base_mtu);
 		}
 	} else {
 		bcm_port_resource_t res[5];
@@ -1511,16 +1570,15 @@ int nosaic_sdk_port_breakout(int unit, const char *name, const char *mode,
 			nosaic_props_unset(key);
 		}
 		{
-			char val[32], base_name[32];
+			char val[32];
 			unsigned char mac[6];
-			int vid = 1000 + base;
+			int vid = (base_vid > 0) ? base_vid : alloc_live_tap_vid(1000 + base);
 
 			snprintf(key, sizeof(key), "portmap_%d.%d", base, unit);
 			snprintf(val, sizeof(val), "%d:40", phys);
 			nosaic_props_set(key, val);
-			strip_subport_suffix(name, base_name, sizeof(base_name));
-			if (nosaic_tap_port_add(unit, base_name, base, vid, 1500, mac) == 0)
-				nosaic_l3_add_intf(unit, base_name, base, vid, mac, 1500);
+			if (nosaic_tap_port_add(unit, base_name, base, vid, base_mtu, mac) == 0)
+				nosaic_l3_add_intf(unit, base_name, base, vid, mac, base_mtu);
 		}
 		bcm_port_enable_set(unit, base, 1);
 		bcm_linkscan_mode_set(unit, base, BCM_LINKSCAN_MODE_SW);

@@ -64,7 +64,16 @@ int main(void)
 	nosaic_props_set("phy_xaui_tx_polarity_flip_49.0", "0xa");
 	nosaic_props_set("phy_xaui_rx_polarity_flip_49.0", "0x5");
 
-	check(nosaic_portmode_apply(0) == 2, "nosaic_portmode_apply breaks out both cages");
+	/* Also test an Arista-style cage where front-panel name does NOT match
+	 * logical ASIC port (et53 = logical 65, et54 = logical 69) and where
+	 * 1000+subs[1] (1066) collides with an existing tap's service VLAN. */
+	nosaic_props_set("portmap_65.0", "109:40");
+	nosaic_props_set("tap_et53", "65:1053:1600");
+	nosaic_props_set("portmap_69.0", "113:40");
+	nosaic_props_set("tap_et54", "69:1066:1600");
+	nosaic_props_set("nosaic_portmode_65", "4x10g");
+
+	check(nosaic_portmode_apply(0) == 3, "nosaic_portmode_apply breaks out all three cages");
 
 	/* S6000-ON cage 29 -> logical 29, 33, 34, 35 named swp29s0..swp29s3 */
 	check(eq(nosaic_props_get_unit("portmap_29", 0), "93:10"), "port 29 -> 93:10");
@@ -81,6 +90,15 @@ int main(void)
 	check(eq(nosaic_props_get("tap_et49"), "49:1049:1500"), "explicit tap_et49 preserved");
 	check(eq(nosaic_props_get("tap_et50"), "50:1050:1500"), "explicit tap_et50 preserved");
 	check(nosaic_props_get("tap_et49s0") == NULL, "no tap_et49s0 when explicit taps exist");
+
+	/* Mismatched front-panel vs logical port: et53 (logical 65) -> et53s0..s3,
+	 * preserving MTU 1600 and avoiding service VLAN 1066 collision with et54. */
+	check(nosaic_props_get("tap_et53") == NULL, "base tap_et53 replaced by et53s0..s3");
+	check(eq(nosaic_props_get("tap_et53s0"), "65:1053:1600"), "tap_et53s0 -> logical 65, VID 1053, MTU 1600");
+	check(eq(nosaic_props_get("tap_et53s1"), "66:1200:1600"), "tap_et53s1 -> logical 66, VID 1200 (avoids 1066)");
+	check(eq(nosaic_props_get("tap_et53s2"), "67:1067:1600"), "tap_et53s2 -> logical 67, VID 1067, MTU 1600");
+	check(eq(nosaic_props_get("tap_et53s3"), "68:1068:1600"), "tap_et53s3 -> logical 68, VID 1068, MTU 1600");
+	check(eq(nosaic_props_get("tap_et54"), "69:1066:1600"), "tap_et54 untouched with VID 1066");
 
 	/* TX polarity 0x2 => lane 1 (port 33) flipped, lanes 0/2/3 unflipped */
 	check(eq(nosaic_props_get_unit("phy_xaui_tx_polarity_flip_29", 0), "0x0"), "port 29 TX polarity = 0x0");
