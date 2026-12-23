@@ -66,7 +66,10 @@ enum {
 static pthread_mutex_t mib_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t total[MAXPORT][MIB_WORDS];	/* by ASIC port */
 
-/* The block's address, or 0 for a port without one here. */
+/* The block's address, or 0 for a port without one here. Ports 26 and 27
+ * were measured (see above); 24 and 25 share the same formula by extension,
+ * not by measurement -- there is no tap wired to either today to check it
+ * against. */
 uint32_t xcat_mib_base(int asic)
 {
 	if (asic >= 0 && asic < 6)
@@ -88,7 +91,10 @@ static void drain(int asic)
 		return;
 	for (w = 0; w < MIB_WORDS; w++) {
 		if (xcat_reg_read(base + (uint32_t)w * 4u, &v) != 0)
-			v = 0;
+			break;	/* a failed read desyncs the LO/HI read-to-clear
+				 * order for the rest of the block; folding in a
+				 * guessed zero would corrupt a permanent total,
+				 * so leave the rest for next second's drain() */
 		if (w == RX_OCT_LO || w == TX_OCT_LO) {
 			lo = v;		/* its high half is the next read */
 			continue;
@@ -150,32 +156,47 @@ int xcat_port_counters(int i, struct xcat_counters *c)
 }
 
 /* A tap's own statistics, from sysfs: what this port punted to Linux, and
- * what Linux sent back out it. */
-static unsigned long long tap_stat(const char *name, const char *stat)
+ * what Linux sent back out it. *ok starts true and a caller reading several
+ * of these leaves it true only if every one is a real read, so a missing or
+ * unreadable file is not mistaken for a legitimate zero. */
+static unsigned long long tap_stat(const char *name, const char *stat, int *ok)
 {
 	char path[128];
 	unsigned long long v = 0;
 	FILE *f;
 
 	snprintf(path, sizeof(path), "/sys/class/net/%s/statistics/%s", name, stat);
-	if ((f = fopen(path, "r")) == NULL)
+	if ((f = fopen(path, "r")) == NULL) {
+		*ok = 0;
 		return 0;
-	if (fscanf(f, "%llu", &v) != 1)
+	}
+	if (fscanf(f, "%llu", &v) != 1) {
+		*ok = 0;
 		v = 0;
+	}
 	fclose(f);
 	return v;
 }
 
-void xcat_port_cpu_counters(int i, FILE *out)
+int xcat_port_cpu_counters(int i, FILE *out)
 {
 	const char *n = xcat_port_name(i);
+	unsigned long long rp, rb, tp, tb, rd, te;
+	int ok = 1;
 
+	rp = tap_stat(n, "rx_packets", &ok);
+	rb = tap_stat(n, "rx_bytes", &ok);
+	tp = tap_stat(n, "tx_packets", &ok);
+	tb = tap_stat(n, "tx_bytes", &ok);
+	rd = tap_stat(n, "rx_dropped", &ok);
+	te = tap_stat(n, "tx_errors", &ok);
+	if (!ok)
+		return -1;
 	fprintf(out,
 		"{\"ok\":true,\"result\":{"
 		"\"ToCPUPackets\":%llu,\"ToCPUBytes\":%llu,"
 		"\"FromCPUPackets\":%llu,\"FromCPUBytes\":%llu,"
 		"\"ToCPUDrops\":%llu,\"FromCPUErrors\":%llu}}\n",
-		tap_stat(n, "rx_packets"), tap_stat(n, "rx_bytes"),
-		tap_stat(n, "tx_packets"), tap_stat(n, "tx_bytes"),
-		tap_stat(n, "rx_dropped"), tap_stat(n, "tx_errors"));
+		rp, rb, tp, tb, rd, te);
+	return 0;
 }

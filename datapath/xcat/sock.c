@@ -189,8 +189,10 @@ static void port_cpu_counters(FILE *out, const char *req)
 {
 	int i = port_arg(out, req);
 
-	if (i >= 0)
-		xcat_port_cpu_counters(i, out);
+	if (i < 0)
+		return;
+	if (xcat_port_cpu_counters(i, out) != 0)
+		fail(out, "no CPU counters for this port");
 }
 
 /*

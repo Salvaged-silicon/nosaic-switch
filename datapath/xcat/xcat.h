@@ -57,7 +57,7 @@ uint32_t    xcat_mib_base(int asic);		/* 0: no block known */
 void        xcat_counters_poll(void);		/* fold every block into the totals */
 int         xcat_counters_supported(void);
 int         xcat_port_counters(int i, struct xcat_counters *c);	/* 0, or -1 */
-void        xcat_port_cpu_counters(int i, FILE *out);
+int         xcat_port_cpu_counters(int i, FILE *out);	/* 0, or -1 */
 
 /* ----- main.c, for vlan.c --------------------------------------------------- */
 struct pollfd;
