@@ -38,6 +38,48 @@ static int parse_portmap(const char *v, int *phys, int *speed)
 	return 0;
 }
 
+/*
+ * Parse a per-port tap_<ifname>=<port>[:<vid>[:<mtu>]] property strictly.
+ * Rejects non-port tap_* properties such as tap_mac_base=29:aa:bb:cc:dd:ee
+ * (which has hex bytes and extra colon-separated fields).
+ */
+static int parse_tap_prop(const char *k, const char *v,
+			  int *port_out, int *vid_out, int *mtu_out)
+{
+	char *end;
+	long p, vid, mtu = 1500;
+
+	if (k == NULL || v == NULL || strncmp(k, "tap_", 4) != 0 ||
+	    strcmp(k, "tap_mac_base") == 0)
+		return 0;
+
+	p = strtol(v, &end, 10);
+	if (end == v || p <= 0 || (*end != '\0' && *end != ':'))
+		return 0;
+
+	vid = 1000 + p;
+	if (*end == ':') {
+		const char *vs = end + 1;
+		vid = strtol(vs, &end, 10);
+		if (end == vs || vid <= 0 || (*end != '\0' && *end != ':'))
+			return 0;
+		if (*end == ':') {
+			const char *ms = end + 1;
+			mtu = strtol(ms, &end, 10);
+			if (end == ms || mtu <= 0 || *end != '\0')
+				return 0;
+		}
+	}
+
+	if (port_out != NULL)
+		*port_out = (int)p;
+	if (vid_out != NULL)
+		*vid_out = (int)vid;
+	if (mtu_out != NULL)
+		*mtu_out = (int)mtu;
+	return 1;
+}
+
 /* Find a tap_<ifname>=<port>[:<vid>[:<mtu>]] declaration matching port. */
 static int find_tap_for_port(int port, char *ifname, size_t n, int *vid, int *mtu)
 {
@@ -46,29 +88,16 @@ static int find_tap_for_port(int port, char *ifname, size_t n, int *vid, int *mt
 	for (i = 0; i < nosaic_props_count(); i++) {
 		const char *k = nosaic_props_name(i);
 		const char *v = nosaic_props_value(i);
-		char *end;
-		long p;
+		int p = 0, tv = 0, tm = 0;
 
-		if (k == NULL || v == NULL || strncmp(k, "tap_", 4) != 0)
-			continue;
-		p = strtol(v, &end, 10);
-		if (end == v || p != port || (*end != '\0' && *end != ':'))
+		if (!parse_tap_prop(k, v, &p, &tv, &tm) || p != port)
 			continue;
 		if (ifname != NULL && n > 0)
 			snprintf(ifname, n, "%s", k + 4);
-		if (vid != NULL) {
-			*vid = 1000 + port;
-			if (*end == ':')
-				*vid = atoi(end + 1);
-		}
-		if (mtu != NULL) {
-			*mtu = 1500;
-			if (*end == ':') {
-				const char *c2 = strchr(end + 1, ':');
-				if (c2 != NULL && atoi(c2 + 1) > 0)
-					*mtu = atoi(c2 + 1);
-			}
-		}
+		if (vid != NULL)
+			*vid = tv;
+		if (mtu != NULL)
+			*mtu = tm;
 		return 1;
 	}
 	return 0;
@@ -82,16 +111,10 @@ static int tap_vid_in_use(int vid)
 	for (i = 0; i < nosaic_props_count(); i++) {
 		const char *k = nosaic_props_name(i);
 		const char *v = nosaic_props_value(i);
-		char *end;
-		long p;
-		int tv;
+		int tv = 0;
 
-		if (k == NULL || v == NULL || strncmp(k, "tap_", 4) != 0)
+		if (!parse_tap_prop(k, v, NULL, &tv, NULL))
 			continue;
-		p = strtol(v, &end, 10);
-		if (end == v)
-			continue;
-		tv = (*end == ':') ? atoi(end + 1) : (int)(1000 + p);
 		if (tv == vid)
 			return 1;
 	}
@@ -261,24 +284,25 @@ int nosaic_portmode_apply(int unit)
 		}
 
 		/*
-		 * Check whether subports 1..3 already have explicit tap_*
-		 * declarations (e.g. boards that pre-declare every subport).
-		 * Otherwise replace tap_<base_name> with Cumulus-style
-		 * tap_<base_name>s0..s3 (e.g. swp29 -> swp29s0..swp29s3) so
-		 * broken-out lanes clearly show which QSFP cage they belong to.
+		 * Track per-lane explicit tap_* declarations. If none of
+		 * subports 1..3 have explicit taps, replace tap_<base_name>
+		 * with Cumulus-style tap_<base_name>s0..s3 (e.g. swp29 ->
+		 * swp29s0..swp29s3). If some (or all) subports already have
+		 * explicit taps, preserve every declared tap and still fill in
+		 * any missing subports so no enabled lane is left without a tap.
 		 */
 		char base_tap[32];
 		int base_vid = 1000 + base, base_mtu = 1500;
-		int have_base_tap = find_tap_for_port(base, base_tap, sizeof(base_tap),
-						      &base_vid, &base_mtu);
-		int explicit_subs = 0;
-		if (!have_base_tap)
+		int have_tap[LANES];
+		int n_explicit_subs = 0;
+		have_tap[0] = find_tap_for_port(base, base_tap, sizeof(base_tap),
+						&base_vid, &base_mtu);
+		if (!have_tap[0])
 			snprintf(base_tap, sizeof(base_tap), "swp%d", base);
 		for (i = 1; i < LANES; i++) {
-			if (find_tap_for_port(subs[i], NULL, 0, NULL, NULL)) {
-				explicit_subs = 1;
-				break;
-			}
+			have_tap[i] = find_tap_for_port(subs[i], NULL, 0, NULL, NULL);
+			if (have_tap[i])
+				n_explicit_subs++;
 		}
 
 		for (i = 0; i < LANES; i++) {
@@ -290,21 +314,22 @@ int nosaic_portmode_apply(int unit)
 				return -1;
 			}
 		}
-		if (!explicit_subs) {
-			if (have_base_tap) {
-				snprintf(key, sizeof(key), "tap_%s", base_tap);
-				nosaic_props_unset(key);
-			}
-			for (i = 0; i < LANES; i++) {
-				int svid = (i == 0) ? base_vid
-						    : alloc_service_vid(1000 + subs[i]);
-				snprintf(key, sizeof(key), "tap_%ss%d", base_tap, i);
-				snprintf(val, sizeof(val), "%d:%d:%d",
-					 subs[i], svid, base_mtu);
-				if (nosaic_props_set(key, val) != 0) {
-					fprintf(stderr, "portmode: no room for tap %s\n", key);
-					return -1;
-				}
+		if (n_explicit_subs == 0 && have_tap[0]) {
+			snprintf(key, sizeof(key), "tap_%s", base_tap);
+			nosaic_props_unset(key);
+			have_tap[0] = 0;
+		}
+		for (i = 0; i < LANES; i++) {
+			if (have_tap[i])
+				continue;
+			int svid = (i == 0) ? base_vid
+					    : alloc_service_vid(1000 + subs[i]);
+			snprintf(key, sizeof(key), "tap_%ss%d", base_tap, i);
+			snprintf(val, sizeof(val), "%d:%d:%d",
+				 subs[i], svid, base_mtu);
+			if (nosaic_props_set(key, val) != 0) {
+				fprintf(stderr, "portmode: no room for tap %s\n", key);
+				return -1;
 			}
 		}
 		/* The unsuffixed form, if the generated map used one, would now

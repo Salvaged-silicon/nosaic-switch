@@ -1277,9 +1277,13 @@ static int persist_portmode(int base, const char *mode, char *err, int errlen)
 
 static void strip_subport_suffix(const char *name, char *out, size_t n)
 {
-	size_t len = strlen(name);
+	size_t len;
 
+	if (n == 0)
+		return;
 	snprintf(out, n, "%s", name);
+	/* Use the truncated length in out, never strlen(name). */
+	len = strnlen(out, n - 1);
 	if (len >= 3 && out[len - 2] == 's' && out[len - 1] >= '0' && out[len - 1] <= '3')
 		out[len - 2] = '\0';
 }
