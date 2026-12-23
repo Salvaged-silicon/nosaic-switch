@@ -40,7 +40,7 @@ static int parse_portmap(const char *v, int *phys, int *speed)
 
 static int split_polarity(int unit, int base, const int subs[LANES], const char *prefix)
 {
-	char key[64], val[16];
+	char key[64];
 	const char *raw;
 	unsigned long mask;
 	int i;
@@ -61,12 +61,18 @@ static int split_polarity(int unit, int base, const int subs[LANES], const char 
 	 */
 	for (i = 0; i < LANES; i++) {
 		snprintf(key, sizeof(key), "%s_%d.%d", prefix, subs[i], unit);
-		snprintf(val, sizeof(val), "0x%lu", (mask >> i) & 1UL);
-		if (nosaic_props_set(key, val) != 0)
+		if (nosaic_props_set(key, ((mask >> i) & 1UL) ? "0x1" : "0x0") != 0)
 			return -1;
 	}
-	snprintf(key, sizeof(key), "%s_%d", prefix, base);
-	nosaic_props_unset(key);
+	/*
+	 * Unset the bare (unit-less) 4-lane mask on unit 0 so it neither
+	 * disagrees with the split entry nor trips nosaic_props_report_unused().
+	 * Leave it intact for non-zero units in case other units share it.
+	 */
+	if (unit == 0) {
+		snprintf(key, sizeof(key), "%s_%d", prefix, base);
+		nosaic_props_unset(key);
+	}
 	return 0;
 }
 
