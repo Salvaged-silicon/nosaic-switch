@@ -70,6 +70,7 @@ int         xcat_fdb_cpu(const unsigned char mac[6], int vid);
 void        xcat_fdb_flush_port(int asic);	/* forget what it learned */
 int         xcat_fdb_aging_set(int seconds);	/* 10-630 in 10s; 0, or -1 */
 int         xcat_fdb_aging_get(void);
+int         xcat_fdb_dump(FILE *out);		/* l2.fdb reply; 0, or -1 */
 int         xcat_tap_create(const char *name, int index, int *fd, unsigned char mac[6]);
 
 /* ----- vlan.c --------------------------------------------------------------- */

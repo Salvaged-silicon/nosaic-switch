@@ -85,7 +85,7 @@ static void capabilities(FILE *out)
 		"\"STP\":%s,\"MLAG\":false,"
 		"\"VirtualGateway\":false,\"VirtualGateway6\":false,"
 		"\"MACAging\":true,\"QinQ\":false,"
-		"\"L2Learning\":false,\"MaxFDB\":0,"
+		"\"L2Learning\":true,\"MaxFDB\":16384,"
 		"\"L3\":%s,\"MaxV4\":%d,\"MaxV6\":%d,\"IPv6\":%s,"
 		"\"ECMP\":%s,\"MaxECMP\":%d,"
 		"\"ACL\":false,\"ACLSlices\":0,\"ACLEntries\":0,"
@@ -345,7 +345,10 @@ static void answer(FILE *out, const char *req)
 		port_status(out, req);
 	else if (!strcmp(op, "port.admin"))
 		port_admin(out, req);
-	else if (!strcmp(op, "port.counters"))
+	else if (!strcmp(op, "l2.fdb")) {
+		if (xcat_fdb_dump(out) != 0)
+			fail(out, "reading the MAC table failed");
+	} else if (!strcmp(op, "port.counters"))
 		port_counters(out, req);
 	else if (!strcmp(op, "port.cpu.counters"))
 		port_cpu_counters(out, req);
