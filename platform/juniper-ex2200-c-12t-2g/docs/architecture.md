@@ -211,6 +211,7 @@ and two-path ECMP.
 **Through the CPU.** The chip sends the CPU:
 - ARP and neighbour discovery;
 - LLDP and the other reserved multicast it is told to trap;
+- OSPF's link-local groups, 224.0.0.5/6 and ff02::5/6;
 - frames to the switch's own addresses (ssh, BGP, ping of the switch);
 - routed packets it won't forward itself: no route in the chip, TTL or hop
   limit 1, IPv6 link-local.

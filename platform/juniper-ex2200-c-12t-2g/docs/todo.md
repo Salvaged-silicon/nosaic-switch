@@ -66,6 +66,13 @@ Not done:
   agent (`datapath/common/lldp.c`, built without the Broadcom SDK) runs in
   nosd-xcat: `nosaic show lldp` lists the neighbours on all four cabled ports,
   and the neighbours list the switch.
+- **OSPF: done**, IPv4 and IPv6. FRR's ospfd and ospf6d need nothing of the
+  datapath but their hellos: nosd-xcat mirrors 224.0.0.5/6 and ff02::5/6 to
+  the CPU ([hardware.md](hardware.md)). Proven with the 7050TX on both
+  uplinks: both families Full on both after a chip reset, OSPFv3 also over an
+  SVI, and the learned routes in the chip as two-path ECMP (32 transit flows
+  in, 16 out of each uplink, none to the CPU). Other link-local protocols
+  (VRRP, PIM, RIP) need their group's bit.
 - **User VLANs, SVIs, RSTP and MAC aging: done** (`datapath/xcat/vlan.c`,
   `common/rstp.c` built with `NOSAIC_RSTP_NO_BCM`). Same rules as the other
   datapaths ([vlan.md](../../../docs/vlan.md), [stp.md](../../../docs/stp.md)):

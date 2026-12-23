@@ -75,6 +75,7 @@
 #define VLAN_WORDS        8
 #define VLAN_W0_VALID     0x00000003u	/* [0] valid, [1] as reset VLAN 1 has it */
 #define VLAN_W0_CPU       ((1u << 2) | (1u << 18))
+#define VLAN_W3_CPU       (1u << 7)	/* IPv6 control to the CPU (main.c) */
 #define VLAN_W3_RESET     0x000fff02u
 #define STG_ENTRY(g)      (0x0a080000u + (uint32_t)(g) * 0x10)
 #define BRG_PORT0(p)      (0x02000000u + (uint32_t)(p) * 0x1000)
@@ -115,6 +116,8 @@ static void entry_write(int vid)
 
 	if (user_vid[vid]) {
 		w[0] = VLAN_W0_VALID | (svi_of[vid] ? VLAN_W0_CPU : 0);
+		if (svi_of[vid])
+			w[3] |= VLAN_W3_CPU;
 		w[2] = (uint32_t)STG_USER << 24;
 		for (p = 0; p < NPORT; p++) {
 			int b = bit(p);

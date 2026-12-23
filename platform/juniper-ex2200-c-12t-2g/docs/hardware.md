@@ -208,6 +208,12 @@ of. Frames to the CPU are:
   `2` = trap. NOSaic traps BPDUs (`…:00`), LACP (`…:02`) and LLDP (`…:0e`),
   including untagged ones on a port that accepts only tagged frames and BPDUs
   on a blocking port.
+- Link-local multicast: `0x02020800` (224.0.0.x) and `0x02028800` (ff02::x),
+  one bit per x, 32 per word, words `0x1000` apart, each family switched on by
+  a global bit in `0x02040000` (23 for IPv4, 11 for IPv6). The frames are
+  mirrored. IPv6 needs a third bit, the VLAN's word 3 bit 7 (IPv6 control to
+  the CPU). Measured with OSPF hellos: none arrive with any one of the bits
+  missing, all of them with every bit set. NOSaic enables x = 5 and 6 (OSPF).
 - Frames to a MAC the FDB marks as the CPU's: each tap's own address, per VLAN.
 - Packets the router won't forward: no route in the chip, TTL or hop limit 1,
   IPv6 link-local. See below.

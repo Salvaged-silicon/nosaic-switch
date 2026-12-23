@@ -169,6 +169,26 @@ static int init(unsigned what)
  */
 #define RSVD_MC_CMD       0x02000800
 #define RSVD_MC_TRAP(pp)  (2u << (2 * (pp)))
+/*
+ * Link-local multicast to the CPU: 224.0.0.x and ff02::x, one enable bit per
+ * x (x = 0 is bit 0 of the first word; 32 per word, words 0x1000 apart), and
+ * one global bit per family in BRIDGE_GLOBAL0. Measured with OSPF hellos
+ * (224.0.0.5, ff02::5) on ge-0/0/0: none of them reach the CPU in 30 s with
+ * the global bit and not the address, or the address and not the global bit;
+ * with both, every one does. IPv6 needs a third: the VLAN's IPv6 control to
+ * the CPU (word 3 bit 7), as IPv4 needs word 0 bit 18. The frames are
+ * mirrored, so a bridged VLAN's other members still get them.
+ *
+ * Only OSPF's two groups are on, the only link-local groups a daemon in the
+ * image joins. A daemon that needs another (VRRP's 18, PIM's 13, RIP's 9)
+ * needs its bit set here.
+ */
+#define LLMC_V4_ON        (1u << 23)	/* in BRIDGE_GLOBAL0 */
+#define LLMC_V6_ON        (1u << 11)	/* in BRIDGE_GLOBAL0 */
+#define LLMC_V4(x)        (0x02020800u + ((uint32_t)(x) >> 5) * 0x1000)
+#define LLMC_V6(x)        (0x02028800u + ((uint32_t)(x) >> 5) * 0x1000)
+#define LLMC_BIT(x)       (1u << ((x) & 31))
+#define LLMC_OSPF         (LLMC_BIT(5) | LLMC_BIT(6))	/* all, designated routers */
 #define CASCADE_CFG       0x0f000004	/* bit P: stacking port P (24-27) is a cascade port */
 /*
  * VLAN entries: 0x0a200000 + 0x20 per VID.
@@ -188,13 +208,15 @@ static int init(unsigned what)
  * Word 0 for a VLAN of ours: valid (0), bit 1 as reset VLAN 1 has it, the CPU
  * a member (2) so it can send into the VLAN and hear what is flooded, and IPv4
  * control to the CPU (18), without which ARP never leaves the VLAN for the CPU.
+ * Word 3 bit 7 is the IPv6 one, without which ff02::5 never does (above).
  */
 #define VLAN_ENTRY(v)     (0x0a200000u + (uint32_t)(v) * 0x20)
 #define VLAN_WORDS        8
 #define VLAN_W0_OURS      0x00040007u
 #define VLAN_W2_IPV4UC    (1u << 14)
 #define VLAN_W2_IPV6UC    (1u << 16)	/* measured, findings/210 */
-#define VLAN_W3_OURS      0x000fff02u	/* flood VIDX 0xfff; as reset */
+#define VLAN_W3_IPV6CTRL  (1u << 7)
+#define VLAN_W3_OURS      (0x000fff02u | VLAN_W3_IPV6CTRL)	/* flood VIDX 0xfff, as reset */
 
 /* The port VLAN table: 4 words per port, PVID in word 0 bits 26:15. It too
  * commits on its last word, so it is written whole. */
@@ -285,8 +307,14 @@ static void copper_up(void)
 
 		vlan_read(1, w);
 		w[0] |= 1u << 18;
+		w[3] |= VLAN_W3_IPV6CTRL;
 		vlan_write(1, w);
 	}
+
+	/* OSPF's hellos and updates to the CPU (LLMC_ above). */
+	wr(LLMC_V4(5), LLMC_OSPF);
+	wr(LLMC_V6(5), LLMC_OSPF);
+	rmw(BRIDGE_GLOBAL0, 0, LLMC_V4_ON | LLMC_V6_ON);
 
 	/*
 	 * Each copper PHY: power up and restart auto-negotiation on the copper
