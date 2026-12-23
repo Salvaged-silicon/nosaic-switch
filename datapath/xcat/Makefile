@@ -16,7 +16,7 @@ CFLAGS  += -Wall -Wextra -Wno-unused-parameter
 CFLAGS  += -I../common -DNOSAIC_LLDP_NO_BCM -DLLDP_PORT_MIN=0 -DNOSAIC_RSTP_NO_BCM
 LDFLAGS ?=
 
-OBJS = main.o sock.o route.o vlan.o ../common/props.o ../common/lldp.o ../common/rstp.o
+OBJS = main.o sock.o route.o vlan.o counters.o ../common/props.o ../common/lldp.o ../common/rstp.o
 LDLIBS += -lpthread
 
 all: nosd-xcat
@@ -31,6 +31,7 @@ main.o: main.c xcat.h xcat_uapi.h ../common/props.h ../common/rstp.h
 sock.o: sock.c xcat.h ../common/rstp.h
 route.o: route.c xcat.h
 vlan.o: vlan.c xcat.h xcat_uapi.h ../common/rstp.h
+counters.o: counters.c xcat.h
 ../common/props.o: ../common/props.c ../common/props.h
 ../common/lldp.o: ../common/lldp.c ../common/lldp.h
 ../common/rstp.o: ../common/rstp.c ../common/rstp.h

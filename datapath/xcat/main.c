@@ -936,6 +936,7 @@ static int serve(void)
 			sync_carrier();
 			xcat_vlan_poll();
 			xcat_route_poll();
+			xcat_counters_poll();
 			last = now;
 		}
 		if (dump) {

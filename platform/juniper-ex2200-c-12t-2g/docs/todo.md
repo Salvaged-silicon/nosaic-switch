@@ -81,7 +81,14 @@ Not done:
   flushed on a topology change.
 - **SVIs are routed by the CPU.** The chip doesn't route into or out of a
   user VLAN yet.
-- **Counters, LACP:** not done.
+- **Counters: done** (`datapath/xcat/counters.c`). `nosaic show counters`
+  reads each port MAC's MIB block, which clears on read, so nosd-xcat folds
+  every block into 64-bit totals once a second and `asic.reg` refuses the
+  counter words. Packets are unicast + multicast + broadcast (the chip's frame
+  counters are unicast only). 50 pings of 166 bytes added 51 packets and
+  8,390 bytes each way on ge-0/0/0 (one neighbour discovery frame).
+  `nosaic show cpu` reads the taps. Bridge (egress) drops aren't counted yet.
+- **LACP:** not done.
 - **Restarting nosd-xcat needs the module reloaded.** After a plain stop and
   start the copper ports stay down (their PHYs have link, the MACs don't);
   `rmmod xcat_kdrv; insmod` first brings them up. A boot always loads the

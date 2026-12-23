@@ -17,6 +17,12 @@ rather than duplicated per chip: `bcm_stat_get` is already called directly
 from common code elsewhere (`tapbridge.c`, `lag.c`), so there is no
 per-chip variance to shim around.
 
+The one datapath without the Broadcom SDK that serves them is the Prestera
+xCat ([EX2200-C](../platform/juniper-ex2200-c-12t-2g/README.md)):
+`datapath/xcat/counters.c` reads each port MAC's MIB block itself. Those
+counters clear on read, so nosd-xcat reads every block once a second and
+keeps 64-bit totals; nothing else may read them.
+
 `PortCPUCounters`, new in switchapi 1.14, is traffic to and from the
 control plane: what a port sent up because the chip could not forward it
 itself (flooded unicast, ARP, a protocol hello) and what the control plane

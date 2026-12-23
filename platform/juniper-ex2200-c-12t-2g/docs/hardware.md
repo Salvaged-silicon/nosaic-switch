@@ -154,7 +154,7 @@ an access goes through the aperture at `(addr & 0xffffff) | 0x03000000`
 | Host decode windows | `0x30c + 8i` base, `0x310 + 8i` size, `0x34c` enable | Junos: two 256 MB windows, DRAM CS0 and CS1 | findings/180 |
 | SMI, copper | `0x04004054` | MDIO frames; reads come back shifted one bit until the chip is initialised, which is a useful test of init | findings/172 |
 | SMI, uplinks | `0x05004054` | second SMI | |
-| MIB counters | `0x04010000 + port*0x80` (0–5), `0x04018000 + (port-6)*0x80` (6–11) | | findings/132 |
+| MIB counters | `0x04010000 + port*0x80` (0–5), `0x04810000 + (port-6)*0x80` (6–11), `0x09300000 + (port-24)*0x20000` (26, 27); 32 words each, clear on read | | measured with known traffic on ports 1, 2, 6, 26, 27 (`datapath/xcat/counters.c`); `0x04018000` stays zero |
 | SerDes lanes | `0x09800000`, `…0400`, `…1000`, `…1400`, `…2000`, `…2400` | one per copper quad. `+0x00` config, `+0x08` status (`0x2e`/`0x2f` locked) | |
 | Uplink lane | `0x09803000` | a seventh lane block | findings/173 |
 | Port MAC | `0x0a800000 + port*0x400` | `+0x00` bit 0 port enable; `+0x08` bit 0 MAC reset; `+0x10` status, bit 0 link | findings/176, Marvell source |
