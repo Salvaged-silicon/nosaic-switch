@@ -746,6 +746,7 @@ static int fdb_entry_read(int idx, uint32_t w[4])
 			return -1;
 		if (!(r.val & 1))
 			break;
+		usleep(1000);	/* as xcat_fdb_flush_port's wait, above */
 	}
 	if (k == 100)
 		return -1;
@@ -753,7 +754,7 @@ static int fdb_entry_read(int idx, uint32_t w[4])
 		r.addr = FDB_TBL_DATA + (uint32_t)k * 4;
 		if (ioctl(xfd, XCAT_IOC_REG_READ, &r) < 0)
 			return -1;
-		w[k] = r.val;
+		w[k] = r.val;		/* w[3]: unused, undocumented on this chip */
 	}
 	return 0;
 }
@@ -777,7 +778,7 @@ int xcat_fdb_dump(FILE *out)
 			break;
 		}
 		if ((w[0] & 3u) != 1u || ((w[0] >> 3) & 3u) != 0 ||	/* valid, not skipped, a MAC */
-		    (w[2] >> 26 & 1u) || (w[2] >> 13 & 1u))		/* not VIDX, no trunks here */
+		    (w[2] >> 26 & 1u) || (w[2] >> 13 & 1u))		/* not multiple, no trunks here */
 			continue;
 		port = (int)(w[2] >> 14 & 0x7fu);
 		t = port < 64 ? tap_of_port[port] : -1;

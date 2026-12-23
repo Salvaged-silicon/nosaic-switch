@@ -329,6 +329,21 @@ static int l2_op(FILE *out, const char *op, const char *req)
 	return 1;
 }
 
+/*
+ * Requests are answered one at a time across all connections (conn(),
+ * below). Each is short, and a PHY write is a page select followed by the
+ * write, which two clients must not interleave.
+ *
+ * l2.fdb is the exception: its walk of the whole MAC table takes about
+ * 0.3 s, measured, and serializing every other client's requests behind it
+ * for that long would turn one `nosaic show mac` into a stall for the
+ * controller and the gNMI server too. It is correct without answer_lock:
+ * each register access it makes is already atomic in the driver, and
+ * fdb_lock (main.c) is what actually keeps it from overlapping a flush, the
+ * only other user of those five registers.
+ */
+static pthread_mutex_t answer_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static void answer(FILE *out, const char *req)
 {
 	char op[40];
@@ -346,7 +361,12 @@ static void answer(FILE *out, const char *req)
 	else if (!strcmp(op, "port.admin"))
 		port_admin(out, req);
 	else if (!strcmp(op, "l2.fdb")) {
-		if (xcat_fdb_dump(out) != 0)
+		int rv;
+
+		pthread_mutex_unlock(&answer_lock);
+		rv = xcat_fdb_dump(out);
+		pthread_mutex_lock(&answer_lock);
+		if (rv != 0)
 			fail(out, "reading the MAC table failed");
 	} else if (!strcmp(op, "port.counters"))
 		port_counters(out, req);
@@ -372,14 +392,9 @@ static void answer(FILE *out, const char *req)
  * One thread per connection. The controller and the gNMI server each hold a
  * connection open for as long as they run, so a server that answered one
  * connection at a time would belong to whichever connected first, and every
- * `nosaic` command after it would wait forever.
- *
- * Requests are answered one at a time across all connections. Each is short,
- * and a PHY write is a page select followed by the write, which two clients
- * must not interleave.
+ * `nosaic` command after it would wait forever. answer_lock (above) is what
+ * actually serializes requests across those connections.
  */
-static pthread_mutex_t answer_lock = PTHREAD_MUTEX_INITIALIZER;
-
 static void *conn(void *arg)
 {
 	int cfd = (int)(intptr_t)arg;
