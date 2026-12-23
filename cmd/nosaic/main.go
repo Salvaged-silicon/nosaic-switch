@@ -1010,6 +1010,10 @@ func showCmd(c *nosdclient.Client, what string, rest []string) error {
 		} else {
 			fmt.Fprintf(w, "ecmp\tno\n")
 		}
+		// What `show counters` and `show cpu` will answer, before they are
+		// asked (docs/portstats.md).
+		fmt.Fprintf(w, "counters\t%v\n", caps.Counters)
+		fmt.Fprintf(w, "cpu counters\t%v\n", caps.CPUCounters)
 		return nil
 
 	case "dma":

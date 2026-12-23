@@ -337,7 +337,7 @@ Not proven, or not done:
 - **Routing through an SVI in the chip.** An SVI works, but the CPU routes
   for it; only routed ports are routed by the chip.
 - LACP, MLAG, QinQ, VXLAN.
-- Multicast routing, ACLs, QoS, per-port counters through the CLI.
+- Multicast routing, ACLs, QoS.
 - **Fibre in the uplink cages.** The uplinks were tested as copper RJ45.
 - Long-term running. Status is `experimental`.
 

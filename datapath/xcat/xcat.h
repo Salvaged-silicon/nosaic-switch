@@ -48,6 +48,17 @@ void        xcat_route6_dump(FILE *out);
 
 void        xcat_sock_start(const char *path);
 
+/* counters.c: switchapi.Counters from the port MACs' MIB blocks. */
+struct xcat_counters {
+	uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
+	uint64_t rx_errors, tx_errors, rx_drops, tx_drops;
+};
+uint32_t    xcat_mib_base(int asic);		/* 0: no block known */
+void        xcat_counters_poll(void);		/* fold every block into the totals */
+int         xcat_counters_supported(void);
+int         xcat_port_counters(int i, struct xcat_counters *c);	/* 0, or -1 */
+int         xcat_port_cpu_counters(int i, FILE *out);	/* 0, or -1 */
+
 /* ----- main.c, for vlan.c --------------------------------------------------- */
 struct pollfd;
 int         xcat_xmit(int asic, int vid, unsigned flags, const unsigned char *f, int len);

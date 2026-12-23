@@ -936,6 +936,10 @@ static int serve(void)
 			sync_carrier();
 			xcat_vlan_poll();
 			xcat_route_poll();
+			/* Up to MIB_WORDS ioctls per port, once a second, same as
+			 * the syncs above: a bump in forwarding latency once a
+			 * second, not a stall, following the same pattern. */
+			xcat_counters_poll();
 			last = now;
 		}
 		if (dump) {

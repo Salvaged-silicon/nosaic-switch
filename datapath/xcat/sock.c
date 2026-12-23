@@ -90,13 +90,14 @@ static void capabilities(FILE *out)
 		"\"ECMP\":%s,\"MaxECMP\":%d,"
 		"\"ACL\":false,\"ACLSlices\":0,\"ACLEntries\":0,"
 		"\"ACL6\":false,\"ACL6Entries\":0,"
-		"\"Counters\":false,\"SFP\":false,\"Breakout\":false,"
-		"\"VXLAN\":false,\"CPUCounters\":false}}\n",
+		"\"Counters\":%s,\"SFP\":false,\"Breakout\":false,"
+		"\"VXLAN\":false,\"CPUCounters\":true}}\n",
 		xcat_nports(), nosaic_rstp_supported() ? "true" : "false",
 		xcat_route_enabled() ? "true" : "false",
 		xcat_route_capacity(), xcat_route6_capacity(),
 		xcat_route6_capacity() ? "true" : "false",
-		xcat_route_max_paths() ? "true" : "false", xcat_route_max_paths());
+		xcat_route_max_paths() ? "true" : "false", xcat_route_max_paths(),
+		xcat_counters_supported() ? "true" : "false");
 }
 
 static void ports(FILE *out)
@@ -161,6 +162,39 @@ static void port_admin(FILE *out, const char *req)
 	fprintf(out, "{\"ok\":true,\"result\":{}}\n");
 }
 
+static void port_counters(FILE *out, const char *req)
+{
+	struct xcat_counters c;
+	int i = port_arg(out, req);
+
+	if (i < 0)
+		return;
+	if (xcat_port_counters(i, &c) != 0) {
+		fail(out, "no counters for this port");
+		return;
+	}
+	fprintf(out,
+		"{\"ok\":true,\"result\":{"
+		"\"RxPackets\":%llu,\"TxPackets\":%llu,"
+		"\"RxBytes\":%llu,\"TxBytes\":%llu,"
+		"\"RxErrors\":%llu,\"TxErrors\":%llu,"
+		"\"RxDrops\":%llu,\"TxDrops\":%llu}}\n",
+		(unsigned long long)c.rx_packets, (unsigned long long)c.tx_packets,
+		(unsigned long long)c.rx_bytes, (unsigned long long)c.tx_bytes,
+		(unsigned long long)c.rx_errors, (unsigned long long)c.tx_errors,
+		(unsigned long long)c.rx_drops, (unsigned long long)c.tx_drops);
+}
+
+static void port_cpu_counters(FILE *out, const char *req)
+{
+	int i = port_arg(out, req);
+
+	if (i < 0)
+		return;
+	if (xcat_port_cpu_counters(i, out) != 0)
+		fail(out, "no CPU counters for this port");
+}
+
 /*
  * asic.reg -- one chip register, read-only, through the module's guard.
  * This board's diagnostic, not part of the contract: a refusal with a reason
@@ -169,8 +203,19 @@ static void port_admin(FILE *out, const char *req)
 static void asic_reg(FILE *out, const char *req)
 {
 	uint32_t addr = (uint32_t)req_int(req, "addr", -1), v = 0;
-	int rv = xcat_reg_read(addr, &v);
+	int i, rv;
 
+	/* A counter word clears when read: a look at one would take its counts
+	 * from the port's totals (counters.c). */
+	for (i = 0; i < xcat_nports(); i++) {
+		uint32_t base = xcat_mib_base(xcat_port_asic(i));
+
+		if (base != 0 && addr >= base && addr < base + 0x80) {
+			fail(out, "refused: a port counter clears on read; use port.counters");
+			return;
+		}
+	}
+	rv = xcat_reg_read(addr, &v);
 	if (rv == -EPERM)
 		fail(out, "refused: reading that register hangs the chip");
 	else if (rv != 0)
@@ -300,6 +345,10 @@ static void answer(FILE *out, const char *req)
 		port_status(out, req);
 	else if (!strcmp(op, "port.admin"))
 		port_admin(out, req);
+	else if (!strcmp(op, "port.counters"))
+		port_counters(out, req);
+	else if (!strcmp(op, "port.cpu.counters"))
+		port_cpu_counters(out, req);
 	else if (!strcmp(op, "asic.reg"))
 		asic_reg(out, req);
 	else if (!strcmp(op, "l3.routes"))
