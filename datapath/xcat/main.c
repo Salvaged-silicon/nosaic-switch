@@ -160,7 +160,10 @@ static int init(unsigned what)
 #define GLOBAL_CTRL       0x58		/* device number in [8:4] */
 #define DEVNUM            0
 #define BRIDGE_GLOBAL0    0x02040000	/* [7] ARP broadcast: mirror to CPU;
-					 * [5] IEEE reserved multicast commands on */
+					 * [5] IEEE reserved multicast commands on;
+					 * [11] IPv6, [23] IPv4 link-local
+					 * multicast to the CPU (LLMC_V6_ON,
+					 * LLMC_V4_ON, below) */
 /*
  * IEEE reserved multicast (01:80:c2:00:00:pp, pp < 0x10), one 2-bit command
  * per pp, pp = 0 in bits 1:0: 0 forward, 2 trap to the CPU. Measured from a
@@ -842,9 +845,10 @@ static void fdb_allis(void)
 			continue;
 		memcpy(e.mac, allis, 6);
 		if (ioctl(xfd, XCAT_IOC_FDB_CPU, &e) != 0) {
-			fprintf(stderr, TAG ": AllISs FDB entry: %s (xcat_kdrv too old?)\n",
-				strerror(errno));
-			return;
+			fprintf(stderr, TAG ": vid %d: AllISs FDB entry: %s%s\n",
+				taps[i].vid, strerror(errno),
+				errno == ENOTTY ? " (xcat_kdrv too old?)" : "");
+			continue;
 		}
 	}
 }

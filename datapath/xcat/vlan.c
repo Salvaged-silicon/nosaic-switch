@@ -18,7 +18,8 @@
  *                   order (main.c says why). Word 0 [0] valid, [2] the CPU a
  *                   member, [18] IPv4 control to the CPU; a port's member bit
  *                   then its tagged bit from bit 24 + 2 * port, port 27's at
- *                   119 and 120; word 2 [31:24] the spanning-tree group.
+ *                   119 and 120; word 2 [31:24] the spanning-tree group;
+ *                   word 3 [7] IPv6 control to the CPU (VLAN_W3_CPU).
  *   STG entry       0x0a080000 + stg * 0x10, written whole: two bits a port,
  *                   0 disabled, 1 blocking, 2 learning, 3 forwarding. A
  *                   blocking port neither receives nor sends in the group's
