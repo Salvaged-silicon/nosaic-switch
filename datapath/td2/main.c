@@ -329,6 +329,32 @@ static int load_confs(char **confs, int n)
 	return total;
 }
 
+/*
+ * Trident II (BCM56850/BCM56855) bulk L2 aging (bcmL2age.0) sets
+ * L2_BULK_CONTROLr.L2_MOD_FIFO_RECORDf=1 whenever l2xmsg_mode=1 (L2MODE_FIFO).
+ * Because nosd-td2 never registers an L2X callback or starts bcmL2MOD to drain
+ * L2_MOD_FIFOm, the 256-entry hardware FIFO fills up and every 300s aging pass
+ * stalls in soc_l2x_port_age() for l2x_age_timeout (15s) while holding L2Xm,
+ * TABLE_DMA_LOCK, SOC_SBUSDMA_DM_LOCK, and SCHAN_LOCK -- freezing LACP, MLAG
+ * peer-link hellos, and UDP heartbeats for ~16.5s every ~315.6s.
+ *
+ * Force l2xmsg_mode=0 (L2MODE_POLL, OpenBCM's own default for TD2) before
+ * soc_attach so hardware bulk aging clears aged entries directly in <1ms even
+ * if a switch carries a legacy l2xmsg_mode=1 in /mnt/data/config/asic.conf.
+ */
+static void ensure_l2x_poll_mode(int unit)
+{
+	const char *v = nosaic_props_get_unit("l2xmsg_mode", unit);
+	char key[32];
+
+	if (v == NULL || atoi(v) == 0)
+		return;
+	printf("nosd-td2: overriding l2xmsg_mode=%s -> 0 (L2MODE_POLL; no L2_MOD_FIFO consumer)\n", v);
+	snprintf(key, sizeof(key), "l2xmsg_mode.%d", unit);
+	if (nosaic_props_set(key, "0") == 0 && unit == 0)
+		nosaic_props_unset("l2xmsg_mode");
+}
+
 static int attach(const char *bdf, char **confs, int nconf, int full)
 {
 	struct nosaic_bde *b = &attached_dev;
@@ -359,6 +385,7 @@ static int attach(const char *bdf, char **confs, int nconf, int full)
 		nosaic_bde_close(b);
 		return 1;
 	}
+	ensure_l2x_poll_mode(0);
 
 	unit = nosaic_sdk_attach(b, b->dev_id, b->rev_id);
 	if (unit < 0) {
@@ -518,6 +545,7 @@ static int run_daemon(const char *bdf, char **confs, int nconf)
 	 */
 	if (nosaic_portmode_apply(0) < 0)
 		return 1;
+	ensure_l2x_poll_mode(0);
 
 	unit = nosaic_sdk_attach(b, b->dev_id, b->rev_id);
 	if (unit < 0)
