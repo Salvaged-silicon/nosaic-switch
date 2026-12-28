@@ -515,11 +515,10 @@ static void hb_open(void)
 	}
 }
 
-static void hb_tick(long long now)
+static void hb_send(void)
 {
 	struct sockaddr_in a;
-	unsigned char b[64];
-	ssize_t r;
+	unsigned char b[16];
 
 	if (peer_addr[0] == '\0')
 		return;
@@ -534,6 +533,22 @@ static void hb_tick(long long now)
 		memcpy(b + 4, my_mac, 6);
 		sendto(hb_fd, b, 10, 0, (struct sockaddr *)&a, sizeof(a));
 	}
+}
+
+/* Drain incoming UDP heartbeats on every 200 ms tick rather than only once a
+ * hello (1000 ms), so peer.last_hb tracks arrival closely instead of lagging
+ * behind peer.last_link by up to a full hello interval and tripping a false
+ * split-brain shutdown when a peer genuinely goes silent. */
+static void hb_recv(long long now)
+{
+	unsigned char b[64];
+	ssize_t r;
+
+	if (peer_addr[0] == '\0')
+		return;
+	hb_open();
+	if (hb_fd < 0)
+		return;
 	while ((r = recv(hb_fd, b, sizeof(b), 0)) > 0) {
 		if (r >= 10 && memcmp(b, "NMHB", 4) == 0 && memcmp(b + 4, my_mac, 6) != 0)
 			peer.last_hb = now;
@@ -885,9 +900,10 @@ static void *mlag_thread(void *arg)
 			bcm_pbmp_t plp;
 			int plk = peer_link_key(&plp);
 
+			hb_recv(now);
 			if (now >= next_hello || trigger) {
 				trigger = 0;
-				hb_tick(now);
+				hb_send();
 				if (plk >= 0)
 					send_frames(plk);
 				next_hello = now + hello_ms;
